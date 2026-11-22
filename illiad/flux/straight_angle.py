@@ -281,7 +281,7 @@ class StraightAnglePlots:
                         if nested and offset == previous_offset:
                             points[2*surface-1] = (previous[level]+values[level])/2
                 ax.plot(points[:, 0], points[:, 1], color=plt.cm.hsv(level/self.n_angles),
-                        lw=.9, marker='.', ms=2)
+                        lw=.9, marker='.', ms=1) #
         accepted = len(records)
         rejected = sum(row['status']=='rejected' for row in report['surfaces'])
         ax.set(aspect='equal', xlabel=r'$R-R_0$ [m]', ylabel='$Z$ [m]',
@@ -297,7 +297,7 @@ class StraightAnglePlots:
         if not accepted:
             ax.text(.5, .5, 'No reliable straight-angle reconstruction', transform=ax.transAxes, ha='center')
         calc.simIO.saveFig(f'{self.output}/Coordinates_{phi:03.0f}.png', dpi=220)
-        calc.simIO.saveFig(f'{self.output}/Coordinates_{phi:03.0f}.pdf')
+        #calc.simIO.saveFig(f'{self.output}/Coordinates_{phi:03.0f}.pdf')
         plt.close(fig)
         directory = Path(calc.simIO._outputPath(calc.simIO.data_dir, self.output))
         directory.mkdir(parents=True, exist_ok=True)

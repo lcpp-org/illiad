@@ -165,7 +165,7 @@ def prepare_profiles(calc):
             ax.text(.02, .02, reference, transform=ax.transAxes, fontsize=8)
             dest = f'{calc.anlys_subdir}/surface_parameter/Profiles_{phi:03.0f}'
             calc.simIO.saveFig(dest+'.png', dpi=220)
-            calc.simIO.saveFig(dest+'.pdf')
+            #calc.simIO.saveFig(dest+'.pdf')
             plt.close(fig)
     return normalized, blended
 
@@ -215,5 +215,5 @@ def plot_parameters(calc):
                        title=fr'{label}, $\phi={phi:g}^\circ$')
                 dest = f'{calc.anlys_subdir}/surface_parameter/{name}_{mode}_{phi:03.0f}'
                 calc.simIO.saveFig(dest+'.png', dpi=220)
-                calc.simIO.saveFig(dest+'.pdf')
+                #calc.simIO.saveFig(dest+'.pdf')
                 plt.close(fig)
