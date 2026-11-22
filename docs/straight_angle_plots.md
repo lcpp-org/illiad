@@ -1,5 +1,8 @@
 # Straight-field-line coordinate plots
 
+For a rotatable 3D height mesh with flux/iota selection and a blend slider, see
+[Interactive straight-angle height mesh](straight_angle_mesh.md).
+
 The additional diagnostic plots show periodic Fourier cross-sections and
 `SL_NTHETA` lines of constant straight-field-line poloidal angle. Enable them
 in the normal flux calculator JSON:
