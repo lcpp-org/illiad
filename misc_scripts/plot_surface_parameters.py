@@ -33,6 +33,8 @@ def main():
         axis = calc.find_axis(*surfaces[-1].copy(), calc.field)
         smallest, counts, subsets, centers, iota = calc.identify_surface_subsets(surfaces, axis)
         calc.iota_array[:, plane] = iota[0]
+        calc.region_array[:, plane] = calc.region_labels
+        calc.axes_by_phi[float(phi)] = calc.axis_metadata
         reverse = axis.copy()
         reverse[0] += np.pi
         lcfs = None

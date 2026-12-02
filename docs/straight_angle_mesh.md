@@ -80,3 +80,7 @@ conda run --no-capture-output -n testenv \
 
 `--save` writes only the requested image. The viewer does not modify any saved
 coordinates, fluxes, profiles, logs, or calculation inputs.
+
+Saved coefficients remain available for every accepted plane/surface, independent
+of the interactive viewer. See [persistent exports and disk caching](straight_angle_plots.md#many-phi-planes-and-persistent-exports)
+for the coverage index and uniformly sampled straight-angle STL export.

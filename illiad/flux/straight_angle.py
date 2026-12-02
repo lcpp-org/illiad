@@ -57,7 +57,7 @@ def return_frequency(xy):
 
 
 def reconstruct(xy, *, modes=8, regularization=1e-8, tolerance=.03,
-                phase_offset=0., frequency=None):
+                phase_offset=0., frequency=None, axis_xy=None):
     """Fit a periodic XY curve against an affine return-index phase.
 
     Requires ordered, consecutive, single-direction crossings. Frequencies
@@ -82,8 +82,12 @@ def reconstruct(xy, *, modes=8, regularization=1e-8, tolerance=.03,
         except ValueError as exc:
             return_note = f'Return estimate unavailable: {exc}'
     # Eq. (3) supplies only the initial frequency basin, never the final angle.
-    centered = xy-(xy.min(axis=0)+xy.max(axis=0))/2
-    geometric = np.unwrap(np.arctan2(centered[:, 1], centered[:, 0]))
+    center = (xy.min(axis=0)+xy.max(axis=0))/2 if axis_xy is None else np.asarray(axis_xy)
+    if center.shape != (2,) or not np.isfinite(center).all():
+        raise ValueError("Unresolved axis reference")
+    centered = xy-center
+    from .regions import winding_phase
+    geometric = winding_phase(np.arctan2(centered[:, 1], centered[:, 0]))
     initial = abs(np.polyfit(np.arange(count), geometric, 1)[0])/TAU
     if frequency is None and (not 0 < initial < .48 or initial*count < 4):
         raise ValueError('Unresolved, aliased, or insufficient local poloidal turns')
@@ -137,6 +141,9 @@ class StraightAnglePlots:
 
     def __init__(self, calculator, params):
         from illiad.sol.tracer import load_poincare_settings
+        from .regions import validate_regions
+        validate_regions(params)
+        self.params = dict(params)
         self.calc = calculator
         self.n_angles = params.get('SL_NTHETA', 16)
         self.modes = params.get('SL_MODES', 8)
@@ -170,7 +177,9 @@ class StraightAnglePlots:
                            launch_phi_deg=self.launch_phi, planes=[])
 
     def plot_plane(self, phi, surfaces, mag_axis, subset_counts):
+        from .regions import classify_regions, region_value, plot_axes
         calc = self.calc
+        regions = classify_regions(subset_counts)
         levels = np.linspace(0, TAU, self.n_angles, endpoint=False)
         grid = np.linspace(0, TAU, max(512, 32*self.modes))
         fig, ax = plt.subplots(figsize=(8, 8), layout='constrained')
@@ -197,6 +206,11 @@ class StraightAnglePlots:
         report = dict(phi_deg=float(phi), surfaces=[])
         report['geometric_contours'] = geometric_count
         report['vessel_radius_m'] = float(vessel_radius)
+        axis_xy = mag_axis[1]*np.array([np.cos(mag_axis[0]), np.sin(mag_axis[0])])
+        metadata = getattr(calc, 'axis_metadata', dict(magnetic_axis_xy=axis_xy.tolist(),
+                           magnetic_axis_surface=len(surfaces)-1, island_axes=[]))
+        report['axes'] = metadata
+        plot_axes(ax, metadata)
         self.report['planes'].append(report)
         lines = {}
         records = []
@@ -210,18 +224,23 @@ class StraightAnglePlots:
             ids = np.flatnonzero(finite)
             q = int(subset_counts[surface])
             if not len(ids):
+                report['surfaces'].append(dict(surface=surface, region=str(regions[surface]),
+                    subsets=q, status='rejected', reason='No finite crossings'))
                 continue
             if not np.array_equal(ids, np.arange(len(ids))):
-                report['surfaces'].append(dict(surface=surface, status='rejected', reason='Missing crossing indices'))
+                report['surfaces'].append(dict(surface=surface, region=str(regions[surface]), subsets=q, status='rejected', reason='Missing crossing indices'))
                 continue
             xy = np.column_stack((radius[finite]*np.cos(theta[finite]), radius[finite]*np.sin(theta[finite])))
             # Keep consecutive crossings before splitting q-return lobes,
             # preserving original transit offsets while shortening history.
-            xy = xy[:self.max_points]
+            region = str(regions[surface])
+            base_cap = region_value(self.params, 'SL_MAX_POINTS', region)
+            cap = None if base_cap is None else int(q)*base_cap
+            xy = xy[:cap]
             # Match lobes spatially across neighbouring surfaces within this section.
             groups = [xy[offset::q] for offset in range(q)]
             if any(len(g) == 0 for g in groups):
-                report['surfaces'].append(dict(surface=surface, status='rejected',
+                report['surfaces'].append(dict(surface=surface, region=region, subsets=q, status='rejected',
                                               reason='Too few capped crossings to populate island lobes'))
                 continue
             centers = np.array([np.mean(g, axis=0) for g in groups])
@@ -229,15 +248,25 @@ class StraightAnglePlots:
             order = np.argsort(np.arctan2(centers[:, 1]-axis_xy[1], centers[:, 0]-axis_xy[0]))
             for lobe, offset in enumerate(order):
                 data = groups[offset]
-                row = dict(surface=surface, subsets=q, lobe=lobe, crossing_offset=int(offset))
+                row = dict(surface=surface, subsets=q, region=region, lobe=lobe, crossing_offset=int(offset),
+                           requested_max_points=cap, lobe_point_cap=base_cap)
                 report['surfaces'].append(row)
                 key = (surface, q)
                 try:
                     # First accepted lobe establishes frequency, then all lobes/planes
                     # are tested against that same return frequency.
                     frequency = self.frequencies.get(key)
+                    references = [a['xy'] for a in metadata['island_axes'] if a['subsets'] == q]
+                    center = axis_xy
+                    if q > 1:
+                        if references:
+                            center = np.asarray(references)[np.argmin(np.linalg.norm(
+                                np.asarray(references)-centers[offset], axis=1))]
+                        else:
+                            center = (data.min(axis=0)+data.max(axis=0))/2
+                    row['axis_xy'] = np.asarray(center).tolist()
                     coeff, diag = reconstruct(data, modes=self.modes, regularization=self.regularization,
-                                               tolerance=self.tolerance, frequency=frequency)
+                                               tolerance=self.tolerance, frequency=frequency, axis_xy=center)
                     frequency = diag['frequency_per_return']
                     # Eq. (6), using actual original crossing offset and launch phase.
                     phase_offset = TAU*frequency*(offset+delta)/q
@@ -291,7 +320,9 @@ class StraightAnglePlots:
                      f'\n{geometric_count} geometric contours; angle maps: {accepted} accepted / {rejected} rejected')
         ax.legend(handles=[Line2D([], [], color='0.75', label='Geometric fit'),
                            Line2D([], [], color='0.45', label='Accepted straight-angle fit'),
-                           Line2D([], [], color='black', label='Vacuum vessel')], fontsize=8, loc='upper right')
+                           Line2D([], [], color='black', label='Vacuum vessel'),
+                           Line2D([], [], color='red', marker='+', ls='', label='Magnetic axis'),
+                           Line2D([], [], color='cyan', marker='x', ls='', label='Island axes')], fontsize=8, loc='upper right')
         colorbar = fig.colorbar(plt.cm.ScalarMappable(norm=plt.Normalize(0, 360), cmap='hsv'), ax=ax, shrink=.7)
         colorbar.set_label(r'$\theta_{sl}$ [deg]')
         if not accepted:
@@ -301,9 +332,53 @@ class StraightAnglePlots:
         plt.close(fig)
         directory = Path(calc.simIO._outputPath(calc.simIO.data_dir, self.output))
         directory.mkdir(parents=True, exist_ok=True)
-        np.savez(directory/f'Coordinates_{phi:03.0f}.npz', theta_sl=levels,
+        np.savez(directory/f'Coordinates_{phi:03.0f}.npz', phi_deg=float(phi),
+                 major_radius_m=getattr(calc.field, 'R0', .72) if hasattr(calc, 'field') else .72,
+                 axes_json=json.dumps(metadata),
+                 region=np.asarray([str(regions[r[0]]) for r in records]),
+                 theta_sl=levels,
                  surface_lobe=np.asarray([r[:3] for r in records], dtype=int).reshape(-1, 3),
                  coefficients=np.asarray([r[3] for r in records]).reshape(-1, 2*self.modes+1, 2),
                  coordinate_points=np.asarray([r[4] for r in records]).reshape(-1, self.n_angles, 2))
-        (directory/'diagnostics.json').write_text(json.dumps(self.report, indent=2, allow_nan=False)+'\n')
+        # Lightweight coverage index: all accepted lobes, plus complete surfaces.
+        complete = None
+        for plane in self.report['planes']:
+            groups = {}
+            for row in plane['surfaces']:
+                groups.setdefault(row['surface'], []).append(row)
+            valid = {surface for surface, rows in groups.items()
+                     if all(r['status'] == 'accepted' for r in rows)
+                     and len(rows) == rows[0].get('subsets', 0)}
+            complete = valid if complete is None else complete & valid
+        (directory/'coverage.json').write_text(json.dumps(dict(
+            phi_deg=[p['phi_deg'] for p in self.report['planes']],
+            complete_surfaces=sorted(complete or [])), indent=2)+'\n')
+        with (directory/'diagnostics.json').open('w') as stream:
+            json.dump(self.report, stream, indent=2, allow_nan=False)
+            stream.write('\n')
         calc.simIO.log.info('Straight-angle phi=%g: %d accepted, %d rejected', phi, accepted, rejected)
+
+    def summarize(self):
+        from collections import Counter
+        rows = []
+        surfaces = sorted({r['surface'] for p in self.report['planes'] for r in p['surfaces']})
+        for surface in surfaces:
+            success, failure, reasons, regions = 0, 0, Counter(), set()
+            for plane in self.report['planes']:
+                lobes = [r for r in plane['surfaces'] if r['surface'] == surface]
+                regions.update(r.get('region', 'unknown') for r in lobes)
+                if lobes and len(lobes) == lobes[0].get('subsets', 0) and all(r['status'] == 'accepted' for r in lobes):
+                    success += 1
+                else:
+                    failure += 1
+                    reasons.update(r.get('reason', 'Missing lobes') for r in lobes if r['status'] != 'accepted')
+            row = dict(surface=surface, regions=sorted(regions), succeeded=success, failed=failure,
+                       reasons=dict(reasons))
+            rows.append(row)
+            message = f'Surface {surface} [{"/".join(sorted(regions))}]: straight angle {success} phi succeeded / {failure} failed'
+            from .regions import announce
+            announce(self.calc.simIO.log, message)
+        directory = Path(self.calc.simIO._outputPath(self.calc.simIO.data_dir, self.output))
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory/'surface_statistics.json').write_text(json.dumps(rows, indent=2)+'\n')
+        return rows

@@ -28,6 +28,7 @@ def main():
     logging.basicConfig(level=logging.INFO)
     io = IOHandler(params['ANLYS_DIR'])
     io.setActiveSubDir(params['ANLYS_SUBDIR'])
+    io.startLog(log_name='straightAngle.log', subdir=params['ANLYS_SUBDIR'], logger_name='StraightAngle')
     calc = FluxCalculator(io, Mesh(R0=.72, a=.19), params)
     for phi in calc.phi_gens:
         surfaces = calc.load_poincare_data(phi)
@@ -35,6 +36,8 @@ def main():
         axis = calc.find_axis(*surfaces[-1].copy(), calc.field)
         counts = calc.identify_surface_subsets(surfaces, axis)[1]
         calc.straight_angle_plots.plot_plane(phi, surfaces, axis, counts)
+
+    calc.straight_angle_plots.summarize()
 
 
 if __name__ == '__main__':

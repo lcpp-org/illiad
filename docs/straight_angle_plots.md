@@ -94,12 +94,12 @@ this gauge, so use the same plane order when comparing runs.
 | `SL_MODES` | `8` | Highest Fourier harmonic in each Cartesian cross-section coordinate. |
 | `SL_REGULARIZATION` | `1e-8` | m^4 curvature penalty, with sample-count normalization. |
 | `SL_MAX_REL_ERROR` | `0.03` | Maximum held-out RMS position error divided by the bounding-box diagonal. |
-| `SL_MAX_POINTS` | `null` | Uncapped by default; a positive integer keeps only the first N consecutive crossings per field line and phi plane for straight-angle fitting. Applied before island-lobe splitting. |
+| `SL_MAX_POINTS` | `null` | Uncapped by default; a positive integer keeps only the first N consecutive crossings per field line and phi plane for straight-angle fitting. Applied before island-lobe splitting, multiplied by the lobe count for islands. |
 | `SL_TOROIDAL_DIRECTION` | `1` | Sign of computational toroidal progression in the saved ordered trace. |
 
 The cap affects only straight-angle reconstruction, including frequency estimation and
 held-out validation. Geometric contours and flux integration continue to use all
-points. Each island lobe receives approximately N/q crossings; insufficient
+points. Each island lobe receives up to its regional cap (the chain cap is M times that value); insufficient
 samples still cause rejection. This truncates history, rather than thinning it.
 For example, set `"SL_MAX_POINTS": 512` to use the first 512 crossings, or
 `null` to use all crossings. `"SL_MAX_REL_ERROR": 0.03` means 3%.
@@ -169,3 +169,137 @@ Tests in `tests/test_straight_angle.py` cover a known nonlinear geometric-angle
 mapping, a concave contour, sparse/unstable input rejection, merged-direction
 rejection, and three-lobe coordinate output. Use the same dependency-complete
 environment as the flux calculator.
+
+## Many phi planes and persistent exports
+
+`FLUX_DISK_CACHE` defaults to `true`. Flux-calc retains one geometric contour
+plane and one surface point-mesh block at a time, spilling the remaining data
+to temporary files under the run's data directory. Poincare inputs are read via
+read-only memory mapping. This trades disk space and I/O for RAM without changing
+sample counts, float64 precision, fitting, or final POINTmesh array formats.
+Set it to `false` to restore in-memory storage. Use an output directory on a real
+disk rather than a RAM-backed filesystem. Cache directories are removed when the
+calculator is released or the process exits normally; after a forced kill,
+leftover `illiad-flux-*` directories may be removed once no run is using them.
+The magnetic field and current plane's fitting/plotting still consume RAM.
+
+Every accepted surface/lobe is already persisted per plane in
+`data/<subanalysis>/straight_angle/Coordinates_NNN.npz`. The full Fourier
+coefficients, surface/q/lobe IDs, and uniform theta_sl samples are saved, so
+later tools can resample at any poloidal resolution without tracing or fitting.
+New files also include explicit `phi_deg` and `major_radius_m` metadata.
+`diagnostics.json` retains acceptance reasons, frequency, and phase references.
+It is streamed to disk to avoid a second large serialized copy in RAM.
+`coverage.json` lists processed phi planes and surfaces whose entire lobe set
+was accepted at every processed plane. This means every requested/processed
+plane, not necessarily full 360-degree coverage. Existing per-plane files remain
+readable. Reusing a subanalysis can leave old files for unrequested planes;
+consult the current diagnostics/coverage index rather than inferring coverage
+from directory contents alone.
+
+The STL exporter now defaults to saved straight-angle coordinates:
+
+```bash
+python misc_scripts/export_flux_surface.py \
+  output/IOTA3_1000sp_atol1e-9/data/LCFS36_f32_4err500/straight_angle \
+  --surface-index 45 --nphi 20 --ntheta 180 --output output/surface45_sl.stl
+```
+
+It evaluates the Fourier map at `theta_sl = 2*pi*k/ntheta` and connects identical
+angle indices across planes. It retains the established clockwise computational
+phi convention, 18-degree CAD rotation, and millimeter STL coordinates. All
+selected planes must have an accepted single-loop (`q=1`) map. Missing fits,
+missing planes, and island chains are errors; no geometric fallback or missing
+plane interpolation occurs. `--nphi` must divide 360; `Coordinates_360.npz` can
+supply the periodic zero plane. `--angle geometric` with a Poincare directory
+explicitly restores the previous geometric-angle spline export.
+
+Validation: targeted cache round-trip and analytic Fourier-sampling/closed-mesh
+tests, plus a real saved 20-plane IOTA3 surface export. A synthetic 40-surface,
+360-plane, 1080-point storage check reduced process peak RSS from about 650 MiB
+to 419 MiB in testenv. This is not a full 360-plane flux/field memory benchmark.
+
+## Regions, axes, and run statistics
+
+Each plane is classified using detected lobe multiplicity: `island` means M > 1;
+regular contours outside the island interval are `outer`, and those inside the
+last island surface are `inner` (surface indices increase inward). With no
+islands all contours are `inner`. Regular contours between multiple detected
+chains use outer-region controls. Classification can change with phi; it is
+recorded rather than presumed identical across all sections.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `FOURIER_MODES` | 24 | Base geometric Fourier harmonics. |
+| `FOURIER_MODES_INNER` | null | Inherit base modes unless explicitly set. |
+| `FOURIER_MODES_OUTER` | null | Inherit base modes unless explicitly set. |
+| `FOURIER_MODES_ISLAND` | 48 | Geometric Fourier harmonics per island lobe. |
+| `SL_MAX_POINTS_INNER` | null | Inherit `SL_MAX_POINTS`. |
+| `SL_MAX_POINTS_OUTER` | null | Inherit `SL_MAX_POINTS`. |
+| `SL_MAX_POINTS_ISLAND` | null | Inherit `SL_MAX_POINTS`, interpreted per lobe. |
+
+For an M-lobe island, the selected island cap is multiplied by M **before**
+chronological splitting. Available points naturally limit the resulting count.
+For example, base `SL_MAX_POINTS=600`, inner/outer overrides of 200, and a null
+island override give 200 crossings for regular contours and up to M*600 for an
+island chain. Null base plus null regional override is uncapped. This replaces
+the former cap-per-whole-chain behavior. Minimum sample and acceptance checks
+still apply. `SL_MODES` remains a separate parameter for the parametric
+straight-angle Fourier map, default 8; `FOURIER_MODES_*` controls geometric
+radius fits. Higher resolution is not guaranteed to improve acceptance.
+
+With `SURFACE_FIT=fourier`, island lobes now also use the periodic geometric
+Fourier fitter about their shared island-axis estimates. They must be
+star-shaped in that local frame and satisfy coverage/rank/positivity checks.
+There is no silent spline fallback. `SURFACE_FIT=spline` retains spline fitting
+for all regions. This supersedes the older regular-surface-only Fourier policy.
+
+The magnetic-axis estimate comes from the axis trace. Island-axis estimates
+come from the smallest detected contour for each lobe multiplicity, as in the
+geometric reconstruction. They are proxies for O-points, not independently
+solved periodic orbits. Straight-angle frequency initialization uses these
+shared axes (matching lobes spatially); the final frequency is still refined
+and validated against chronological crossings. The measured global iota profile
+now winds about the shared magnetic axis rather than each contour's bounding-box
+center. The global normalization remains LCFS=0 and magnetic axis=1; island axes
+are marked at their reference surface indices, not separately renormalized.
+
+Axes are marked on normal polar contour plots, straight-angle plots, parameter
+cross-sections, and profile comparisons. Axis metadata and region labels are
+saved alongside coordinate/profile data; full flux runs also save `axes.json`.
+
+At completion, both terminal and log receive per-surface counts across phi:
+geometry fit success/failure and interpolation validity for flux-calc, plus
+straight-angle success/failure (a plane succeeds only if **all** lobes succeed).
+The final axis trace is excluded from straight-angle solves. Machine-readable
+`surface_statistics.json` files are saved in the subanalysis data directory and
+its `straight_angle` directory; the latter includes rejection reasons. The
+plot-only straight-angle script writes `straightAngle.log` and the same angle
+statistics without rerunning flux integration.
+
+### Winding and island-axis regression correction
+
+For strongly distorted cross-sections, consecutive geometric angle changes can
+exceed pi even when rotational transform is below 0.5. Direct `unwrap(theta)`
+can then count the wrong number of turns and spuriously classify a regular
+surface as a low-order island chain. Winding initialization now uses empirical
+angular ranks about the **same shared axis** for contours covering that axis;
+this changes the phase estimate, not the axis location. For contours with an
+angular gap of at least pi, ordinary unwrapping is retained. The rank transform
+is only a frequency initializer, not the final straight-angle coordinate.
+Cartesian training/held-out errors and frequency-stability checks remain active.
+The same winding estimator is used for the global iota diagnostic. A near-rational
+iota alone no longer establishes islands: q-strided groups must also be angularly
+localized rather than each covering the magnetic axis.
+
+Axis estimation retains the Cartesian centroid; it no longer overwrites its
+radius with samples near the contour boundary. Unsplit contours have zero local
+center in the magnetic-axis frame. Island lobes are matched one-to-one to reference
+axes by spatial distance, rather than assuming identical chronological lobe indices
+on every surface. Straight-angle fits still keep original crossing indices.
+
+Requested geometric Fourier modes now act as a ceiling when the sampled angular
+basis is rank deficient. The calculator halves the count until the basis passes
+or the minimum is reached; every reduction is logged and diagnostics record
+`requested_modes` and effective `modes`. This does not relax coverage, input-count,
+or positive-radius checks, nor change SL_MODES or straight-angle tolerances.

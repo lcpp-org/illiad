@@ -1,4 +1,5 @@
 """Scalar contours on adjacent nested geometric surface bands."""
+import json
 from pathlib import Path as FilePath
 import numpy as np
 import matplotlib.pyplot as plt
@@ -147,7 +148,9 @@ def prepare_profiles(calc):
              phi_deg=calc.phi_gens, flux=calc.total_flux_norm, iota=calc.iota_array,
              iota_normalized=normalized, iota_normalized_unclipped=raw, blend=blended,
              iota_weight=weight, iota_axis_reference=references, iota_axis_surface_index=indices,
-             lcfs_index=calc.lcfs_index)
+             lcfs_index=calc.lcfs_index,
+             regions=getattr(calc, 'region_array', np.empty((0, 0), dtype=str)),
+             axes_json=json.dumps(getattr(calc, 'axes_by_phi', {})))
     if options.get('PLOT_PARAMETER_PROFILES', False):
         ids = np.arange(calc.lcfs_index, len(normalized))
         for plane, phi in enumerate(calc.phi_gens):
@@ -158,6 +161,13 @@ def prepare_profiles(calc):
                 ax.plot(ids, values[ids, plane], style, label=label)
             ax.set(xlabel='Surface index', ylabel='Normalized parameter', ylim=(-.03, 1.03),
                    title=fr'Surface profiles, $\phi={phi:g}^\circ$')
+            metadata = getattr(calc, 'axes_by_phi', {}).get(float(phi))
+            if metadata:
+                ax.axvline(metadata['magnetic_axis_surface'], color='red', lw=.8, label='Magnetic axis')
+                refs = sorted({entry['surface'] for entry in metadata['island_axes']})
+                for j, reference_index in enumerate(refs):
+                    ax.axvline(reference_index, color='teal', lw=.8, ls='-.',
+                               label='Island-axis reference surface' if j == 0 else None)
             ax.grid(alpha=.3)
             ax.legend()
             reference = (f'Axis iota estimated from surface {indices[plane]}' if indices[plane] >= 0
@@ -208,6 +218,11 @@ def plot_parameters(calc):
                 else:
                     ax.text(.5, .5, 'No adjacent valid nested surface bands',
                             transform=ax.transAxes, ha='center')
+                metadata = getattr(calc, 'axes_by_phi', {}).get(float(phi))
+                if metadata:
+                    from .regions import plot_axes
+                    plot_axes(ax, metadata)
+                    ax.legend(fontsize=8)
                 radius = calc.field.a
                 ax.add_patch(Circle((0, 0), radius, fill=False, color='black', lw=1.2))
                 ax.set(aspect='equal', xlim=(-1.05*radius, 1.05*radius),

@@ -121,18 +121,25 @@ class StraightAngleTests(unittest.TestCase):
             io.saveFig.side_effect = check_vessel
             plotter = StraightAnglePlots(calc, dict(ANLYS_DIR='test', ANLYS_SUBDIR='run',
                                                     SL_NTHETA=12, SL_MODES=4,
-                                                    SL_MAX_POINTS=901, SL_MAX_REL_ERROR=.04))
+                                                    SL_MAX_POINTS=301, SL_MAX_REL_ERROR=.04))
             plotter.plot_plane(180., np.array(surfaces), np.array([0., 0.]), [3, 3, 1])
             accepted = [r for r in plotter.report['planes'][0]['surfaces'] if r['status']=='accepted']
             self.assertEqual(len(accepted), 6)
             self.assertEqual(sorted(r["sample_count"] for r in accepted),
-                             [300, 300, 300, 300, 301, 301])
-            self.assertEqual(plotter.report["options"]["SL_MAX_POINTS"], 901)
+                             [301]*6)
+            self.assertEqual(plotter.report["options"]["SL_MAX_POINTS"], 301)
             self.assertEqual(plotter.tolerance, .04)
             self.assertTrue(all(abs(r['iota_sl']-frequency/q) < 1e-8 for r in accepted))
             data = np.load(Path(directory)/'run/straight_angle/Coordinates_180.npz')
             self.assertEqual(data['coordinate_points'].shape, (6, 12, 2))
-            self.assertEqual(io.saveFig.call_count, 2)
+            self.assertEqual(io.saveFig.call_count, 1)
+            import json
+            coverage = json.loads((Path(directory)/'run/straight_angle/coverage.json').read_text())
+            self.assertEqual(coverage['complete_surfaces'], [0, 1])
+            self.assertTrue(all(r['requested_max_points'] == 903 for r in accepted))
+            summary = plotter.summarize()
+            self.assertTrue(all(r['succeeded'] == 1 and r['failed'] == 0 for r in summary))
+            self.assertEqual(float(data['phi_deg']), 180.)
             origins = plotter.phase_origins.copy()
             for surface, radius in enumerate([.025, .015]):
                 xy = np.empty((q*count, 2))
