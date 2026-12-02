@@ -1,9 +1,9 @@
-"""Export a saved Poincare surface as an untextured, closed binary STL.
+"""Export a saved straight-field-line surface as an untextured, closed binary STL.
 
 From the repository root, for example::
 
     python misc_scripts/export_flux_surface.py \
-        output/IOTA4_1000sp_atol1e-9/data/Poincare --surface-index 40 \
+        output/RUN/data/SUBRUN/straight_angle --surface-index 40 \
         --output output/lcfs_iota4.stl
 
 Select millimeters when importing into Inventor. STL imports as a mesh, not
@@ -11,20 +11,19 @@ an editable STEP/B-rep solid. Defaults: 60 toroidal planes, 180 poloidal
 vertices, 21,600 triangles, and the 18-degree CAD rotation used by
 inventor_output.py. Use --cad-rotation-deg 0 for computational Cartesian axes.
 
-Input: Poincare_DDD.npy arrays shaped (surfaces, 2, samples), storing theta
-in radians and minor radius in meters. --surface-index is zero-based; choose
-the LCFS index for your run or another nested surface. Planes must cover a
-complete 360 degrees; no field tracing or field-file loading is performed.
-
-The vectorized contour fit follows generateSeedShells at dr=0: bounding-box
-center, angular sorting, pseudo-periodic cubic smoothing spline (s=8e-6).
-It omits wall clipping, plots, normals, Torch, and simulation output files.
-Each contour must be a single loop, star-shaped about its bounding-box center.
-Island chains, stochastic layers, and self-intersecting contours are unsupported;
-topological closure alone does not establish physical surface validity.
+Default input: Coordinates_DDD.npz saved by straight-angle reconstruction.
+Every selected plane must contain an accepted single-loop (q=1) surface. Fourier
+coefficients are evaluated at theta_sl = 2*pi*k/ntheta. Island-chain export is
+not supported; missing planes/fits cause an error, never geometric fallback.
+Use --angle geometric with a Poincare directory for the legacy spline export.
+In that mode, input arrays have shape (surfaces, 2, samples), theta in radians
+and minor radius in meters. No field tracing or field loading is performed.
+Both modes require full toroidal coverage; closure alone does not establish
+physical surface validity. The existing CAD transform and millimeter units apply.
 """
 
 import argparse
+import json
 from pathlib import Path
 import struct
 
@@ -70,8 +69,27 @@ def fit_contour(path, surface_index, ntheta, smoothing):
     return np.column_stack((xc + radius * np.cos(theta), zc + radius * np.sin(theta)))
 
 
+def straight_contour(path, surface_index, ntheta):
+    """Evaluate a saved q=1 map at uniform theta_sl, preserving its phase gauge."""
+    with np.load(path, allow_pickle=False) as saved:
+        ids, coefficients = saved['surface_lobe'], saved['coefficients']
+        rows = np.flatnonzero(ids[:, 0] == surface_index)
+        if len(rows) != 1 or ids[rows[0], 1] != 1:
+            raise ValueError(f'{path}: surface {surface_index} has no single accepted q=1 map; '
+                             'missing fits and island chains cannot be exported as one torus')
+        coeff = coefficients[rows[0]]
+        if coeff.ndim != 2 or coeff.shape[1] != 2 or len(coeff) < 3 or len(coeff) % 2 != 1 or not np.isfinite(coeff).all():
+            raise ValueError(f'{path}: invalid Fourier coefficients')
+        if 'phi_deg' in saved and not np.isclose(float(saved['phi_deg']), float(path.stem.split('_')[-1])):
+            raise ValueError(f'{path}: phi metadata does not match filename')
+    modes = (len(coeff)-1)//2
+    phase = (2*np.pi*np.arange(ntheta)/ntheta)[:, None]*np.arange(1, modes+1)
+    design = np.column_stack((np.ones(ntheta), np.cos(phase), np.sin(phase)))
+    return design @ coeff
+
+
 def build_mesh(poincare_dir, surface_index, nphi=60, ntheta=180,
-               major_radius=0.72, smoothing=8e-6, cad_rotation_deg=18.0):
+               major_radius=0.72, smoothing=8e-6, cad_rotation_deg=18.0, angle="straight"):
     """Fit uniform planes and connect both periodic axes without duplicate seams."""
     if nphi < 3 or 360 % nphi or ntheta < 3:
         raise ValueError("nphi must divide 360 and be >= 3; ntheta must be >= 3")
@@ -79,15 +97,32 @@ def build_mesh(poincare_dir, surface_index, nphi=60, ntheta=180,
         raise ValueError("major-radius must be finite and positive")
     if not np.isfinite(smoothing) or smoothing < 0 or not np.isfinite(cad_rotation_deg):
         raise ValueError("smoothing must be finite and nonnegative; rotation must be finite")
+    if angle not in ('straight', 'geometric'):
+        raise ValueError('angle must be straight or geometric')
+    prefix, suffix = ('Coordinates', 'npz') if angle == 'straight' else ('Poincare', 'npy')
     phi_degrees = np.arange(nphi) * (360 // nphi)
-    paths = [Path(poincare_dir) / f"Poincare_{phi:03d}.npy" for phi in phi_degrees]
+    paths = [Path(poincare_dir) / f"{prefix}_{phi:03d}.{suffix}" for phi in phi_degrees]
     # Saved runs commonly label their periodic endpoint 360 instead of 000.
     if not paths[0].is_file():
-        paths[0] = Path(poincare_dir) / "Poincare_360.npy"
+        paths[0] = Path(poincare_dir) / f"{prefix}_360.{suffix}"
     missing = [str(path) for path in paths if not path.is_file()]
     if missing:
         raise FileNotFoundError(f"Missing {len(missing)} required planes; first: {missing[0]}")
-    contours = np.stack([fit_contour(path, surface_index, ntheta, smoothing) for path in paths])
+    if angle == 'straight':
+        diagnostics = Path(poincare_dir)/'diagnostics.json'
+        if diagnostics.exists():
+            report = json.loads(diagnostics.read_text())
+            for path in paths:
+                phi = float(path.stem.split('_')[-1])
+                planes = [p for p in report['planes'] if np.isclose(p['phi_deg'], phi, rtol=0, atol=1e-8)]
+                if len(planes) != 1 or not any(
+                        r['surface'] == surface_index and r['status'] == 'accepted'
+                        and r.get('subsets') == 1 for r in planes[0]['surfaces']):
+                    raise ValueError(f'{path}: current diagnostics do not contain an accepted q=1 '
+                                     f'map for surface {surface_index}; file may be stale')
+        contours = np.stack([straight_contour(path, surface_index, ntheta) for path in paths])
+    else:
+        contours = np.stack([fit_contour(path, surface_index, ntheta, smoothing) for path in paths])
     cylindrical_radius = major_radius + contours[..., 0]
     if np.any(cylindrical_radius <= 0):
         raise ValueError("Surface reaches the cylindrical axis; expected a toroidal surface")
@@ -132,7 +167,9 @@ def write_stl(path, vertices, faces):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("poincare_dir", type=Path, help="Directory containing Poincare_DDD.npy")
+    parser.add_argument("poincare_dir", type=Path, help="Directory containing straight_angle/Coordinates files (pass straight_angle itself); geometric mode uses Poincare directory")
+    parser.add_argument("--angle", choices=("straight", "geometric"), default="straight",
+                        help="Uniform angle coordinate (default: straight, uses saved Fourier maps)")
     parser.add_argument("--surface-index", type=int, required=True, help="Zero-based surface index (LCFS or inner surface)")
     parser.add_argument("--output", type=Path, required=True, help="Destination .stl; existing file is replaced")
     parser.add_argument("--nphi", type=int, default=60, help="Toroidal plane count; divisor of 360 (default: 60)")
@@ -145,7 +182,7 @@ def main():
         parser.error("--output must end in .stl")
     try:
         vertices, faces = build_mesh(args.poincare_dir, args.surface_index, args.nphi,
-                                    args.ntheta, args.major_radius, args.smoothing, args.cad_rotation_deg)
+                                    args.ntheta, args.major_radius, args.smoothing, args.cad_rotation_deg, args.angle)
         volume = write_stl(args.output, vertices, faces)
     except (ValueError, OSError) as exc:
         parser.exit(1, f"Error: {exc}\n")

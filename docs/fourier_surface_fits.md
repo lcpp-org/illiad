@@ -1,3 +1,8 @@
+> Update: regional Fourier fitting now includes island lobes (default 48 modes),
+> with inner/outer defaults of 24. See the regions section in
+> [straight-angle controls](straight_angle_plots.md#regions-axes-and-run-statistics).
+> Earlier regular-only comparisons below describe the original implementation.
+
 # Regular-surface Fourier reconstruction experiment
 
 This tests periodic fitting of geometric contours before attempting a full flux

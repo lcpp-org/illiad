@@ -54,10 +54,20 @@ class FourierContourTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fit_fourier_contour(np.arange(40), np.full(40, .1), modes=modes, regularization=reg)
 
+    def test_calculator_reduces_unsupported_modes_without_relaxing_gap_guard(self):
+        params = dict(DEFAULT_INPUTS, PHI_GENs=[180], SURFACE_FIT='fourier', FOURIER_MODES=64)
+        calc = FluxCalculator(SimpleNamespace(log=logging.getLogger('test')), None, params)
+        theta = np.r_[np.linspace(0, 2*np.pi, 32, endpoint=False), np.linspace(.001, .01, 200)]
+        fit, _, failed, _ = calc.fit_surface_data(theta, np.full(len(theta), .1))
+        self.assertFalse(failed)
+        self.assertLess(fit.modes, 64)
+        self.assertEqual(fit.diagnostics['requested_modes'], 64)
+        self.assertTrue(calc.fit_surface_data(np.linspace(0, .5, 200), np.full(200, .1))[2])
+
     def test_calculator_opt_in_routing_and_failed_fit(self):
         params = dict(DEFAULT_INPUTS, PHI_GENs=[180])
         calc = FluxCalculator(SimpleNamespace(log=logging.getLogger('test')), None, params)
-        theta = np.linspace(0, 2*np.pi, 80, endpoint=False)
+        theta = np.linspace(0, 2*np.pi, 160, endpoint=False)
         radius = .1+.01*np.cos(theta)
         baseline = calc.spline_data(theta, radius, calc.smooth_fctr)
         actual = calc.fit_surface_data(theta, radius)
@@ -66,7 +76,7 @@ class FourierContourTests(unittest.TestCase):
         fit, _, fail, _ = calc.fit_surface_data(theta, radius)
         self.assertFalse(fail)
         self.assertIsInstance(fit, FourierContour)
-        self.assertFalse(isinstance(calc.fit_surface_data(theta, radius, num_subsets=3)[0], FourierContour))
+        self.assertEqual(calc.fit_surface_data(theta, radius, num_subsets=3)[0].modes, 48)
         self.assertTrue(calc.fit_surface_data(theta[:8], radius[:8])[2])
         calc.integrate_flux = Mock(return_value=1.0)
         output = calc.fit_and_integrate_surface_subsets(
@@ -112,7 +122,7 @@ class FourierContourTests(unittest.TestCase):
         self.assertFalse(any(record['wall_hit'] for record in records))
 
     def test_fourier_flux_bound_matches_analytic_area(self):
-        theta = np.linspace(0, 2*np.pi, 80, endpoint=False)
+        theta = np.linspace(0, 2*np.pi, 160, endpoint=False)
         fit = fit_fourier_contour(theta, .1+.02*np.cos(2*theta), modes=2, regularization=0)
         calc = FluxCalculator(SimpleNamespace(log=logging.getLogger('test')), None,
                               dict(DEFAULT_INPUTS, PHI_GENs=[0]))

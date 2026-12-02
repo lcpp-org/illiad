@@ -37,7 +37,14 @@ DEFAULT_INPUTS = {
     "MAX_SUBSETS": 4,
     "SMOOTH_FCTR": 1e-6,
     "SURFACE_FIT": "spline",
-    "FOURIER_MODES": 8,
+    "FOURIER_MODES": 24,
+    "FOURIER_MODES_INNER": None,
+    "FOURIER_MODES_ISLAND": 48,
+    "FOURIER_MODES_OUTER": None,
+    "SL_MAX_POINTS_INNER": None,
+    "SL_MAX_POINTS_ISLAND": None,
+    "SL_MAX_POINTS_OUTER": None,
+
     "FOURIER_REGULARIZATION": 1e-6,
     "FOURIER_MAX_GAP_DEG": 90.0,
     "INTEGRATE_EPSABS": 1e-2,
@@ -60,6 +67,7 @@ DEFAULT_INPUTS = {
     "PLOT_PARAMETER_PROFILES": False,
     "IOTA_WEIGHT": 0.5,
     "IOTA_AXIS_VALUE": None,
+    "FLUX_DISK_CACHE": True,
     "BIG_MESH": True,
 }
 
@@ -126,6 +134,13 @@ def main(input_overrides=_CLI_INPUTS):
             "SMOOTH_FCTR",
             "SURFACE_FIT",
             "FOURIER_MODES",
+            "FOURIER_MODES_INNER",
+            "FOURIER_MODES_ISLAND",
+            "FOURIER_MODES_OUTER",
+            "SL_MAX_POINTS_INNER",
+            "SL_MAX_POINTS_ISLAND",
+            "SL_MAX_POINTS_OUTER",
+
             "FOURIER_REGULARIZATION",
             "FOURIER_MAX_GAP_DEG",
             "INTEGRATE_EPSABS",
@@ -148,6 +163,7 @@ def main(input_overrides=_CLI_INPUTS):
             "PLOT_PARAMETER_PROFILES",
             "IOTA_WEIGHT",
             "IOTA_AXIS_VALUE",
+            "FLUX_DISK_CACHE",
             "BIG_MESH",
         ],
     )

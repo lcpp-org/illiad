@@ -52,7 +52,11 @@ class FluxCalculator:
         self.island_algorithm = input_params['ISLAND_ALGORITHM']
         self.hist_bins = input_params['HIST_BINS']
         self.plot_all = input_params['PLOT_ALL']
+        self.disk_cache = input_params.get("FLUX_DISK_CACHE", True)
         self.big_mesh = input_params['BIG_MESH']
+        from .regions import validate_regions
+        validate_regions(input_params)
+        self.axes_by_phi = {}
         self.surface_parameter_options = dict(input_params)
         self.plot_surface_parameter = input_params.get("PLOT_SURFACE_PARAMETER", False)
         if self.plot_surface_parameter or self.surface_parameter_options.get("PLOT_PARAMETER_PROFILES", False):
@@ -65,7 +69,7 @@ class FluxCalculator:
         self.surface_fit = input_params.get('SURFACE_FIT', 'spline')
         if self.surface_fit not in ('spline', 'fourier'):
             raise ValueError("SURFACE_FIT must be 'spline' or 'fourier'")
-        self.fourier_modes = input_params.get('FOURIER_MODES', 8)
+        self.fourier_modes = input_params.get('FOURIER_MODES', 24)
         self.fourier_regularization = input_params.get('FOURIER_REGULARIZATION', 1e-6)
         self.fourier_max_gap = np.deg2rad(input_params.get('FOURIER_MAX_GAP_DEG', 90.0))
         if self.surface_fit == 'fourier':
@@ -136,6 +140,10 @@ class FluxCalculator:
             if self.plot_all:
                 self.finalize_plotting(fig, ax_rect, ax_hist, ax_polar, phi_deg)
 
+            if self.disk_cache:
+                self.parameter_contours.flush()
+                if self.big_mesh:
+                    self.flat_point_meshes.flush()
             del flux_surfaces
             if phi_index % 5 == 0:
                 gc.collect()
@@ -216,7 +224,7 @@ class FluxCalculator:
     def load_poincare_data(self, phi_deg):
         """Loads Poincare data for a specific toroidal angle."""
         filename = 'Poincare_{:03.0f}.npy'.format(phi_deg)
-        flux_surfaces = self.simIO.loadNumpyData(filename, subdir="Poincare")
+        flux_surfaces = self.simIO.loadNumpyData(filename, subdir="Poincare", mmap_mode="r")
         return flux_surfaces
 
 
@@ -224,13 +232,28 @@ class FluxCalculator:
         """Initializes the output arrays."""
         self.tot_flux_array = np.zeros([self.nsurfaces, len(self.phi_gens)])
         self.total_flux_norm = np.zeros([self.nsurfaces, len(self.phi_gens)])
+        self.fit_success = np.zeros_like(self.tot_flux_array, dtype=bool)
+        self.region_array = np.full(self.tot_flux_array.shape, "", dtype="<U6")
         self.iota_array = np.full_like(self.tot_flux_array, np.nan)
         self.parameter_contours = [[None]*self.nsurfaces for _ in self.phi_gens]
         self.centers_array = np.zeros([self.nsurfaces, len(self.phi_gens), self.max_subsets, 2])
-        if self.big_mesh:
+        if self.big_mesh and not self.disk_cache:
             self.flat_point_meshes = np.full([self.nsurfaces, len(self.phi_gens), self.ntheta*self.max_subsets, 2], np.nan)
-        else:
+        elif not self.big_mesh:
             self.lcfs_flat_point = np.full([len(self.phi_gens), self.ntheta*self.max_subsets, 2], np.nan)
+
+        if self.disk_cache:
+            from .storage import GeometryRows
+            directory = self.simIO.data_dir
+            if isinstance(directory, (str, os.PathLike)):
+                os.makedirs(directory, exist_ok=True)
+            else:
+                directory = None  # Supports lightweight test IO adapters.
+            self.parameter_contours = GeometryRows(len(self.phi_gens), surfaces=self.nsurfaces,
+                                                   directory=directory)
+            if self.big_mesh:
+                self.flat_point_meshes = GeometryRows(self.nsurfaces,
+                    shape=(len(self.phi_gens), self.ntheta*self.max_subsets, 2), directory=directory)
 
         self.valid_surfs = np.zeros([self.nsurfaces, len(self.phi_gens)], dtype=bool)
         self.valid_surfs[self.lcfs_index:][:] = True
@@ -267,6 +290,8 @@ class FluxCalculator:
         surface_fluxes = []
         iota_values, rational_iotas, wrap_flag = iota_output
         self.iota_array[:, phi_index] = iota_values
+        self.region_array[:, phi_index] = self.region_labels
+        self.axes_by_phi[float(phi_deg)] = self.axis_metadata
         for surf_index in range(self.lcfs_index, self.nsurfaces):
             n_subsets = num_subsets[surf_index]
             # loop to spline, calculate flux, and create regularly-spaced points
@@ -274,6 +299,7 @@ class FluxCalculator:
                                                             smallest_island_index, n_subsets, wrap_flag,
                                                             mag_axis_rev, phi_deg)
             points_tr_geoAxis, spline_tr_magAxis, subCenters_geo, subset_flux_list, valid_surface = output
+            self.fit_success[surf_index, phi_index] = valid_surface
             # storing flux, center data, and validity
             surface_fluxes += [subset_flux_list]
             self.centers_array[surf_index][phi_index][:n_subsets] = subCenters_geo
@@ -403,9 +429,12 @@ class FluxCalculator:
         ax_polar.set_rgrids([0.025, 0.05, 0.075, 0.1, 0.125, 0.15, 0.175],
                         labels=['', '5cm', '', '10cm', '', '15cm', ''], angle=0, fontsize=4)
 
+        from .regions import plot_axes
+        plot_axes(ax_polar, self.axis_metadata, polar=True)
+        ax_polar.legend(fontsize=5, loc='upper right')
         self.simIO.log.info('Plotting Flux Surfaces @ phi={}'.format(phi_deg))
         self.simIO.saveFig(self.plot_subdir + '/Splines_{:03d}deg.png'.format(int(phi_deg)), dpi=300)
-        plt.close()
+        plt.close(fig)
 
 
     def find_axis(self, theta_vals: np.ndarray, r_vals: np.ndarray, field: Mesh) -> np.ndarray:
@@ -433,14 +462,6 @@ class FluxCalculator:
 
         axis_xyz = np.mean(coords_3d, axis=0)
         axis_thetar = XYZ_to_RTP(axis_xyz, field.R0)[1::-1]
-
-        # find the indices of all theta_vals within 20 degrees of axis_thetar[0]
-        theta_bins = np.deg2rad(20.0)  # 20 degree in radians
-        dtheta_to_axis = np.minimum(np.abs(theta_vals - axis_thetar[0]), 2 * np.pi - np.abs(theta_vals - axis_thetar[0]))
-        theta_indices = np.where(dtheta_to_axis < theta_bins)[0]
-
-        # Compute the average radius for the selected indices
-        axis_thetar[1] = np.mean(r_vals[theta_indices])
 
         return axis_thetar
 
@@ -477,7 +498,7 @@ class FluxCalculator:
             unique_indices = np.unique(theta_r_pts[:, 0], return_index=True)[1]
             surface_points = theta_r_pts[unique_indices]
             surface_points = surface_points[np.argsort(surface_points[:, 0])]
-            return [surface_points], np.atleast_2d(mag_axis[:2])
+            return [surface_points], np.zeros((1, 2))  # Origin in the magnetic-axis frame.
 
         toroidal_transits = len(theta_r_pts) - 1
         if toroidal_transits < 1:
@@ -486,16 +507,11 @@ class FluxCalculator:
 
         theta = theta_r_pts[:, 0]
         radius = theta_r_pts[:, 1]
-        x = radius*np.cos(theta)
-        z = radius*np.sin(theta)
-        surface_center_x = 0.5*(x.min() + x.max())
-        surface_center_z = 0.5*(z.min() + z.max())
-        surface_center_theta = np.arctan2(surface_center_z, surface_center_x)
-        surface_center_radius = np.hypot(surface_center_x, surface_center_z)
-
-
-        surface_theta = axisShift(theta, radius, surface_center_theta, surface_center_radius)[0]
-        unwrapped_theta = np.unwrap(surface_theta)
+        # Input theta is already about the shared magnetic axis. Use that
+        # reference for the winding/iota profile, not a per-contour bbox center.
+        surface_theta = theta
+        from .regions import winding_phase
+        unwrapped_theta = winding_phase(surface_theta)
         
         iota = abs((unwrapped_theta[-1] - unwrapped_theta[0]) / (2*np.pi*toroidal_transits))
         rational_iota = Fraction(float(iota)).limit_denominator(self.max_subsets)
@@ -514,6 +530,14 @@ class FluxCalculator:
         if any(len(subset_points) <= 3 for subset_points in split_data_magAxis):
             split_data_magAxis, found_centers = unsplit_surface()
             return split_data_magAxis, found_centers, iota, np.nan, wrapped_flag
+
+        # A near-rational regular surface can also stride into q subsequences.
+        # Actual island lobes must be angularly localized about the magnetic axis.
+        for group in split_data_magAxis:
+            angles = np.sort(group[:, 0] % (2*np.pi))
+            if np.max(np.diff(np.r_[angles, angles[0]+2*np.pi])) <= np.pi:
+                split_data_magAxis, found_centers = unsplit_surface()
+                return split_data_magAxis, found_centers, iota, np.nan, wrapped_flag
 
         found_centers = np.zeros([num_sets, 2])
         for subset_index, subset_points in enumerate(split_data_magAxis):
@@ -599,6 +623,18 @@ class FluxCalculator:
         if np.any(np.isnan(surface_axes_magAxis[smallest_island_index])):
             print('NaN detected in smallest island centers!!!!')
             print(f'{surface_axes_magAxis[smallest_island_index]=}' )
+        from .regions import classify_regions
+        self.region_labels = classify_regions(num_subsets)
+        axis_xy = mag_axis[1]*np.array([np.cos(mag_axis[0]), np.sin(mag_axis[0])])
+        islands = []
+        for q, reference in self.smallest_island_indices.items():
+            for offset, (theta, radius) in enumerate(surface_axes_magAxis[reference]):
+                xy = axis_xy + radius*np.array([np.cos(theta), np.sin(theta)])
+                if np.isfinite(xy).all():
+                    islands.append(dict(subsets=int(q), crossing_offset=offset,
+                                        surface=int(reference), xy=xy.tolist()))
+        self.axis_metadata = dict(magnetic_axis_xy=axis_xy.tolist(),
+                                  magnetic_axis_surface=self.nsurfaces-1, island_axes=islands)
         iota_data = (iota_values, rational_iotas, wrap_flag)
         return smallest_island_index, num_subsets, split_data_magAxis, surface_axes_magAxis, iota_data
 
@@ -687,15 +723,29 @@ class FluxCalculator:
         """Evaluate either the legacy spline or a periodic Fourier contour."""
         return contour(theta) if isinstance(contour, FourierContour) else splev(theta, contour)
 
-    def fit_surface_data(self, theta, radius, num_subsets=1):
-        """Fourier is opt-in for unsplit contours; island subsets keep splines."""
-        if self.surface_fit == 'fourier' and num_subsets == 1:
-            try:
-                fit = fit_fourier_contour(theta, radius, modes=self.fourier_modes,
-                                          regularization=self.fourier_regularization,
-                                          max_gap=self.fourier_max_gap)
-            except ValueError as exc:
-                return None, np.nan, True, str(exc)
+    def fit_surface_data(self, theta, radius, num_subsets=1, region=None):
+        """Fit in local geometric angle using the selected region resolution."""
+        if self.surface_fit == 'fourier':
+            from .regions import region_value
+            region = region or ('island' if num_subsets > 1 else 'inner')
+            params = dict(getattr(self, 'surface_parameter_options', {}))
+            params.setdefault('FOURIER_MODES', self.fourier_modes)
+            modes = region_value(params, 'FOURIER_MODES', region)
+            requested_modes = modes
+            while True:
+                try:
+                    fit = fit_fourier_contour(theta, radius, modes=modes,
+                                              regularization=self.fourier_regularization,
+                                              max_gap=self.fourier_max_gap)
+                    break
+                except ValueError as exc:
+                    if 'rank deficient' not in str(exc) or modes <= 2:
+                        return None, np.nan, True, str(exc)
+                    # A mode ceiling is not a reason to discard a resolved contour.
+                    modes = max(2, modes//2)
+                    self.simIO.log.warning('Reducing %s geometric Fourier modes %d -> %d: %s',
+                                           region, requested_modes, modes, exc)
+            fit.diagnostics['requested_modes'] = requested_modes
             residual = float(np.sum((fit(theta) - radius)**2))
             self.simIO.log.info('Fourier fit: %s', fit.diagnostics)
             return fit, residual, False, 'Periodic Fourier fit'
@@ -774,9 +824,12 @@ class FluxCalculator:
         # align current island subsets with the smallest island reference set
         if num_subsets > 1:
             reference_island_index = self.smallest_island_indices[num_subsets]
-            shifted_subcenters, shiftint = self.shift_the_subcenters(surf_index, reference_island_index,
-                                                                     subset_centers, num_subsets, wrap_flag[surf_index] )
-        else: shiftint = 0
+            from scipy.optimize import linear_sum_assignment
+            current = np.asarray(subset_centers[surf_index])
+            reference = np.asarray(subset_centers[reference_island_index])
+            current_xy = current[:, 1, None]*np.column_stack((np.cos(current[:, 0]), np.sin(current[:, 0])))
+            reference_xy = reference[:, 1, None]*np.column_stack((np.cos(reference[:, 0]), np.sin(reference[:, 0])))
+            _, reference_order = linear_sum_assignment(np.linalg.norm(current_xy[:, None]-reference_xy[None], axis=2))
         # loop through subsets to spline, calculate flux, create regularly-spaced points
         subset_flux_list = []
         valid_surface = True
@@ -786,17 +839,16 @@ class FluxCalculator:
 
             # shift data points from [rel. to magaxis] to [rel. to the centers of the smallest islands]
             if num_subsets > 1:
+                current_center = subset_centers[reference_island_index][reference_order[subset_idx]]
                 current_data = axisShift(current_data[:, 0], current_data[:, 1], *current_center).T
-                current_data = axisShift(current_data[:, 0], current_data[:, 1], *shifted_subcenters[subset_idx]).T
-
                 current_data = current_data[np.argsort(current_data[:, 0])]
-                current_center = subset_centers[reference_island_index][subset_idx-shiftint]
                 subCenters_geo[subset_idx][:] = axisShift(*current_center, *mag_axis_rev)
             else:
                 subCenters_geo[subset_idx] = current_center
 
             # fit spline to the current subset.
-            surface_spline_params, res, fail, msg = self.fit_surface_data(*current_data.T, num_subsets=num_subsets)
+            surface_spline_params, res, fail, msg = self.fit_surface_data(*current_data.T, num_subsets=num_subsets,
+                region=self.region_labels[surf_index] if hasattr(self, 'region_labels') else None)
 
             if fail:
                 valid_surface = False # not a valid surface for interpolation
@@ -863,6 +915,29 @@ class FluxCalculator:
         self.process_all_phi_angles()
         self.normalize_fluxes()
         self.save_output()
+        self.report_surface_statistics()
+        if self.straight_angle_plots is not None:
+            self.straight_angle_plots.summarize()
         if self.plot_surface_parameter or self.surface_parameter_options.get("PLOT_PARAMETER_PROFILES", False):
             from .surface_parameter_plots import plot_parameters
             plot_parameters(self)
+
+    def report_surface_statistics(self):
+        import json
+        from pathlib import Path
+        rows = []
+        for surface in range(self.lcfs_index, self.nsurfaces):
+            ok = int(self.fit_success[surface].sum())
+            valid = int(self.valid_surfs[surface].sum())
+            regions = sorted(set(self.region_array[surface]))
+            row = dict(surface=surface, regions=regions, phi_count=len(self.phi_gens),
+                       fit_success=ok, fit_failed=len(self.phi_gens)-ok, valid=valid)
+            rows.append(row)
+            message = (f'Surface {surface} [{"/".join(regions)}]: geometry '
+                       f'{ok} succeeded / {len(self.phi_gens)-ok} failed; {valid} valid for interpolation')
+            from .regions import announce
+            announce(self.simIO.log, message)
+        path = Path(self.simIO._outputPath(self.simIO.data_dir, self.anlys_subdir+'/surface_statistics.json'))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(rows, indent=2)+'\n')
+        (path.parent/'axes.json').write_text(json.dumps(self.axes_by_phi, indent=2)+'\n')
