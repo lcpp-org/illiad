@@ -421,3 +421,7 @@ Surface-parameter contour lines and colormaps are controlled by
 surface index. `IOTA_WEIGHT` (default 0.5, range 0–1) sets the blend, and
 `IOTA_AXIS_VALUE` optionally supplies the axis reference (default null: innermost
 finite non-axis surface). See the normalization conventions in the plot guide.
+
+Region-specific `FOURIER_MODES_INNER/ISLAND/OUTER` and
+`SL_MAX_POINTS_INNER/ISLAND/OUTER` control geometric resolution and per-lobe
+straight-angle history. See [regions, axes, and statistics](straight_angle_plots.md#regions-axes-and-run-statistics).
