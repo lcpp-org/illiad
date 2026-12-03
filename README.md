@@ -309,6 +309,13 @@ Runs that reuse directory and subdirectory names may overwrite earlier
 products. Retain the input JSON, package version, dependency environment, and
 provenance for separately distributed scientific inputs with each result.
 
+## Contributing and Support
+
+Bug reports, enhancement requests, and support questions are welcome through
+[GitHub Issues](https://github.com/lcpp-org/illiad/issues). See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow and guidance
+on pull requests.
+
 ## License
 
 ILLIAD is licensed under the GNU General Public License, version 3.0 only
