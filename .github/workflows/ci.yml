@@ -1,0 +1,28 @@
+name: CPU tests
+
+on:
+  pull_request:
+    branches: [release/2.0, main]
+  push:
+    branches: [release/2.0, main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install CPU PyTorch
+        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+      - name: Install ILLIAD and its test dependencies
+        run: python -m pip install ".[test]"
+      - name: Test the installed package outside the source tree
+        working-directory: ${{ runner.temp }}
+        run: python -m pytest "$GITHUB_WORKSPACE/tests"
