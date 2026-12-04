@@ -223,10 +223,13 @@ def _flux(config, raw, base, available, detected, nplanes):
                   "when GRADIENT.FILTER_OUTSIDE_LCFS is false")
 
     if "INPUT_FIELD_FILE" in grad:
+        grad.setdefault("INPUT_FIELD_UNITS", "normalized")
         grad["INPUT_FIELD_FILE"] = _external_file(grad["INPUT_FIELD_FILE"], base, "GRADIENT.INPUT_FIELD_FILE")
         _inactive(interp, options, (*schema.FIT, *schema.FIT_3D), "INTERPOLATION",
                   "with GRADIENT.INPUT_FIELD_FILE")
     else:
+        if "INPUT_FIELD_UNITS" in grad:
+            raise ConfigError("GRADIENT.INPUT_FIELD_UNITS requires GRADIENT.INPUT_FIELD_FILE")
         if interp["MODE"] == "2d":
             _inactive(interp, options, schema.FIT_3D, "INTERPOLATION", "in 2d mode")
         elif 2 * interp["RBF_PHI_HALF_WINDOW"] + 1 > nplanes:

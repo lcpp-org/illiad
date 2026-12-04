@@ -108,12 +108,13 @@ pip install -e ".[fitting,viewer,export]"
 
 ## Commands
 
-Installing ILLIAD provides the nine supported `illiad-*` commands. Each accepts
+Installing ILLIAD provides the following `illiad-*` commands. Each accepts
 JSON inputs.
 
 ```bash
 illiad-fieldsolver --inputs input_files/fieldsolver_inputs.example.json
 illiad-poincare --inputs input_files/v2_magnetic.example.json
+illiad-flux-profile --inputs input_files/v2_flux_profile.example.json
 illiad-flux-calc --inputs input_files/flux_calc_inputs.example.json
 illiad-flux-grad --inputs input_files/flux_grad_inputs.example.json
 illiad-sol-trace --inputs input_files/sol_trace_inputs.example.json
@@ -170,43 +171,30 @@ illiad-poincare --inputs input_files/v2_magnetic.example.json
 
 The v2 command writes indexed NumPy planes, plots, a log and a manifest to
 `output/<ANALYSIS.NAME>/` by default. The manifest records the available
-launch surfaces and detected LCFS. The installed flux and transport commands
-below still consume legacy products. See the
-[magnetic stage contract](docs/IO_ARCHITECTURE.md#running-and-reading-a-magnetic-stage)
-for the nested inputs, plane reader and rerun behavior.
+launch surfaces and detected LCFS. See the
+[magnetic stage contract](docs/IO_ARCHITECTURE.md#running-and-reading-a-magnetic-stage).
 
-### 2. Calculate toroidal flux
+### 2. Reconstruct a profile and generate fields
 
-Configure `ANLYS_DIR`, `ANLYS_SUBDIR`, `LCFS_INDEX`, and sampling in
-`input_files/flux_calc_inputs.example.json` or an ignored working copy:
+Use the same `ANALYSIS.NAME` as the completed magnetic stage. Give the profile
+its own `ANALYSIS.PROFILE`, for example `LCFS32`.
 
 ```bash
-illiad-flux-calc --inputs input_files/flux_calc_inputs.example.json
+illiad-flux-profile --inputs input_files/v2_flux_profile.example.json
 ```
 
-Island detection measures rotational transform from ordered Poincare
-crossings, compares it with low-order rational values whose denominator is no
-larger than `MAX_SUBSETS`, and splits matched chains with strided subsets.
-`ISLAND_ALGORITHM` and `HIST_BINS` remain accepted legacy inputs but no longer
-select the active detector.
+The default `FLUX.PRODUCT="fields"` saves the reconstructed surface flux,
+interpolated normalized flux, shaped scalar, and Cartesian negative gradient.
+Set `FLUX.PRODUCT="reconstruction"` and omit `INTERPOLATION` and `GRADIENT`
+to save just the surface products. Set `FLUX.LCFS_INDEX` to any available
+launch index, or use `null` to accept the detected LCFS.
 
-### 3. Interpolate the interior scalar field and calculate its gradient
+Results, figures, and logs appear under `output/<NAME>/profiles/<PROFILE>/`.
+Use the completed manifest to locate the arrays. The legacy flux commands
+remain available for flat inputs. See the [profile contract](docs/IO_ARCHITECTURE.md#flux-profile)
+for array layouts, alpha scans, voltage scaling, and supplied potentials.
 
-```bash
-illiad-flux-grad --inputs input_files/flux_grad_inputs.example.json
-```
-
-With `RUN_INTERPOLATOR` set to `true`, `FLUX_INTERPOLATION_MODE` selects
-independent `2d` fits or a periodically wrapped local `3d` fit. The
-interpolator writes a float64 `nField_<OUTPUT_FILE_NAME>.npy`, and the gradient
-stage writes `Efield_<OUTPUT_FILE_NAME>.npy` using periodic centered angular
-derivatives in radians.
-
-To generate an electric field from an existing regular scalar field, set
-`RUN_INTERPOLATOR` to `false` and set `INPUT_FIELD_NAME` to a path relative to
-`output/<ANLYS_DIR>/data/`.
-
-### 4. Trace the SOL
+### 3. Trace the SOL
 
 Configure the magnetic field, LCFS, seed grid, integration, device, and plots
 in `input_files/sol_trace_inputs.example.json` or an ignored working copy:
@@ -236,7 +224,7 @@ fills unsampled exterior cells in seam-free poloidal `(x, z)` coordinates.
 It writes `connection_length_field_m.npy` and its coordinate arrays for the
 density and potential stages.
 
-### 5. SOL density and potential
+### 4. SOL density and potential
 
 Build the density and normalized electrostatic-potential fields from the
 linear interior profile, the regular SOL connection-length field, and saved
@@ -261,7 +249,7 @@ geometry metadata. Unless explicitly configured, `L_PARALLEL_0_M` comes from
 the SOL trace-length metadata when available and otherwise falls back to the
 Poincare spin count for legacy artifacts.
 
-### 6. Run lithium ion transport
+### 5. Run lithium ion transport
 
 Point `input_files/boris_inputs.example.json` or an ignored working copy at the
 prepared density and electric fields:

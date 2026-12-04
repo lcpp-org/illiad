@@ -11,9 +11,9 @@ The wheel contains:
   `illiad.sol`, `illiad.workflows`, and the Poincare, Boris, collision, IO, particle,
   utility and plotting modules.
 - `fastplotlib_tests` standalone viewer modules.
-- Distribution metadata, dependencies, the GPL-3.0-only license, and nine
+- Distribution metadata, dependencies, the GPL-3.0-only license, and ten
   command entry points:
-  `illiad-fieldsolver`, `illiad-poincare`, `illiad-flux-calc`,
+  `illiad-fieldsolver`, `illiad-poincare`, `illiad-flux-profile`, `illiad-flux-calc`,
   `illiad-flux-grad`, `illiad-sol-trace`, `illiad-sol-regularize`,
   `illiad-sol-density`, `illiad-sol-potential`, and `illiad-boris`.
 
@@ -38,7 +38,7 @@ The source archive includes:
   `sol_density_inputs.example.json`, `sol_potential_inputs.example.json`,
   `boris_inputs.example.json`, and `animation_inputs.example.json`.
   The three `v2_*.example.json` templates demonstrate the Python stage resolver.
-  The installed Poincaré command uses the magnetic template.
+  The installed Poincaré and flux-profile commands use the magnetic and profile templates.
 - Python sources under `illiad/` and `fastplotlib_tests/`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
 

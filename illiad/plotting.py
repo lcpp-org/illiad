@@ -1503,3 +1503,22 @@ def boris_plotTraceAnim(ion_traces, b_hidra, runString='default', simIO=None,
         simIO.log.info('OUTPUT PLOT: {} (serial GIF, steps_per_frame={}, fps={})'.format(
             plotname_gif, steps_per_frame, fps))
     plt.close()
+
+
+def profile_field_figure(gradient, scalar, index, phi_deg, units):
+    """Prepared potential and its negative gradient on one target cross-section."""
+    fig, axes = plt.subplots(1, 5, subplot_kw={"projection": "polar"},
+                             figsize=(15, 3.7), layout="constrained")
+    phi_unit, e_unit = ("V", "V/m") if units == "volts" else ("normalized", "1/m")
+    panels = [(scalar, f"Potential [{phi_unit}]"),
+              (gradient.flux_grad_magnitude[index], f"|E| [{e_unit}]"),
+              (gradient.flux_grad_radial[index], f"$E_r$ [{e_unit}]"),
+              (gradient.flux_grad_poloidal[index], rf"$E_\theta$ [{e_unit}]"),
+              (gradient.flux_grad_toroidal[index], rf"$E_\phi$ [{e_unit}]")]
+    theta = np.r_[0.0, gradient.thetas]
+    for ax, (values, label) in zip(axes, panels):
+        mesh = ax.pcolormesh(theta, gradient.rads, np.vstack((values[-1], values)).T, shading="gouraud")
+        ax.set(title=label, yticks=[])
+        fig.colorbar(mesh, ax=ax, location="bottom")
+    fig.suptitle(f"Computational toroidal angle {phi_deg:g}°")
+    return fig

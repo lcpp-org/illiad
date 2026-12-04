@@ -18,6 +18,7 @@ def test_core_imports():
 @pytest.mark.parametrize("command", [
     "illiad-fieldsolver",
     "illiad-poincare",
+    "illiad-flux-profile",
     "illiad-flux-calc",
     "illiad-flux-grad",
     "illiad-sol-trace",

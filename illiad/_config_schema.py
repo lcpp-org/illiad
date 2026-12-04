@@ -139,6 +139,7 @@ PROFILE = {
     "GRADIENT": {
         "FILTER_OUTSIDE_LCFS": (boolean, True), "FILTER_BUFFER_M": (nonnegative, 0.005),
         "INPUT_FIELD_FILE": (string, OMIT),
+        "INPUT_FIELD_UNITS": (choices("normalized", "volts"), OMIT),
     },
 }
 

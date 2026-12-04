@@ -2,6 +2,6 @@
 
 from .calculator import FluxCalculator
 from .gradient import FluxGradientor
-from .interpolator import FluxInterpolator
+from .interpolator import FluxInterpolator, shape_profile
 
-__all__ = ["FluxCalculator", "FluxInterpolator", "FluxGradientor"]
+__all__ = ["FluxCalculator", "FluxInterpolator", "FluxGradientor", "shape_profile"]

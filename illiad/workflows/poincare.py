@@ -4,7 +4,6 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from functools import partial
-from pathlib import Path
 from time import perf_counter
 import traceback
 
@@ -14,42 +13,12 @@ from tqdm import tqdm
 
 from ..config import ResolvedConfig
 from ..manifest import start_stage
-from ..mesh import Mesh, load_magnetic_field
+from ._magnetic import load_field
 from ..plotting import connection_length_figure, poincare_figure
 from ..poincare import Poincare, pack_plane
 from ..poincare_io import PHI_FILENAME, plane_path
 from ..stages import StageType
 from ..utilities.physical_constants import HELICAL_ATTENUATION, TOROIDAL_ATTENUATION
-
-
-def _load_field(config, stage_directory):
-    magnetic = config["MAGNETIC"]
-    shape = None
-    for key in ("FIELD_FILE_TOR", "FIELD_FILE_HEL"):
-        path = Path(magnetic[key])
-        if path.is_relative_to(stage_directory):
-            raise ValueError(f"MAGNETIC.{key} must survive stage replacement: {path}")
-        try:
-            basis = np.load(path, mmap_mode="r", allow_pickle=False)
-            if not isinstance(basis, np.ndarray):
-                basis.close()  # An NPZ archive
-                raise ValueError("expected a single NPY array")
-            if (basis.ndim != 4 or basis.shape[0] != 3 or basis.shape[1] < 2
-                    or min(basis.shape[2:]) < 1 or basis.dtype.kind not in "fiu"):
-                raise ValueError("expected a real (3, nr >= 2, ntheta, nphi) basis field")
-            if shape is not None and basis.shape != shape:
-                raise ValueError(f"basis shape {basis.shape} differs from toroidal basis {shape}")
-            if not all(np.isfinite(component).all() for component in basis):
-                raise ValueError("basis contains nonfinite values")
-            shape = basis.shape
-        except (ValueError, EOFError, OSError) as exc:
-            raise ValueError(f"MAGNETIC.{key} ({path}): {exc}") from exc
-
-    geometry = config["GEOMETRY"]
-    mesh = Mesh(R0=geometry["RMAJOR_M"], a=geometry["RMINOR_M"])
-    with np.errstate(over="raise", invalid="raise"):
-        load_magnetic_field(mesh, magnetic)
-    return mesh
 
 
 def _save_figure(figure, path):
@@ -150,7 +119,7 @@ def run_poincare(resolved: ResolvedConfig, *, rerun=False):
     started_at = datetime.now(UTC)
     started = perf_counter()
     config = resolved.configuration
-    field = _load_field(config, paths.directory)
+    field = load_field(config, paths.directory)
     sampling = config["SAMPLING"]
     integration = config["INTEGRATION"]
     phi_deg = np.asarray(sampling["PHI_DEG"])
