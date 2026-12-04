@@ -317,7 +317,7 @@ from illiad import plotting
 | `IOHandler` | `IOHandler(run_name)`; logging, subdirectory, NumPy, CSV, figure, and input-boilerplate methods |
 | `Mesh` | `Mesh(R0=0.72, a=0.19)`; field/scalar loading, perturbation, rotation, and interpolation methods |
 | `TorchMesh` | `TorchMesh(R0=0.0, a=0.0)`; torch field/scalar loading, interpolation, weight, and return methods |
-| `Poincare` | `Poincare(field, *, solver, rtol, atol, workers)` traces lines with `trace_line` or `trace_lines`. `run(seeds_rtp, spins, nplanes, *, double_line=False)` returns ordered crossings, connection lengths, available launch indices and the detected inner LCFS. |
+| `Poincare` | `Poincare(field, *, solver, rtol, atol, workers)` traces lines with `trace_line` or `trace_lines`. `run(seeds_rtp, spins, nplanes, *, double_line=False, on_trace=None)` returns ordered crossings, connection lengths, available launch indices and the detected inner LCFS. The optional `on_trace(trace)` callback runs in the parent process once per consumed directional integration. |
 | `FluxCalculator` | `FluxCalculator(io_handler, field, input_params)`; `run` |
 | `FluxInterpolator` | `FluxInterpolator(io_handler, field, input_params)`; `run` |
 | `FluxGradientor` | `FluxGradientor(io_handler, field, input_params)`; `run` |

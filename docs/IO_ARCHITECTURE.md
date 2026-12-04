@@ -143,6 +143,11 @@ both basis files contain finite real arrays on matching grids with shape
 to 1 kA in the mesh's component and sector conventions. These physical input
 properties require provenance from the field producer.
 
+The terminal shows one progress bar when stderr is a TTY. It advances as the
+parent process consumes each directional trace in launch order. A bidirectional
+run counts two integrations per surface. Batch runs with redirected stderr
+print the same stage messages and omit the bar.
+
 For the example, the stage is `output/EXAMPLE_BFIELD/`. Its products are
 
 | Path inside the magnetic stage | Contents |
@@ -151,8 +156,8 @@ For the example, the stage is `output/EXAMPLE_BFIELD/`. Its products are
 | `data/poincare_phi_deg.npy` | Angle for each zero-based file index, in degrees. |
 | `plots/poincare_0000.png`, … | Poloidal section for the corresponding data file. |
 | `plots/connectLengths.png` | Connection length in metres versus launch radius, with the detected LCFS marked. |
-| `logs/poincare.log` | Trace settings, worker counts, LCFS and number of planes written, or a run error. |
-| `manifest.json` | Resolved configuration and, after a successful run, calculated results. |
+| `logs/poincare.log` | Human-readable run record with field and solver settings, timings, integration and wall-event counts, LCFS, and output locations. Failures include a traceback. |
+| `manifest.json` | Authoritative record of the resolved configuration, completion state and published results. |
 
 Index `i` represents `360 * (i + 1) / NPLANES` degrees. The last index is
 360°, the periodic image of 0°. For four planes, index 0 is 90° and index 3

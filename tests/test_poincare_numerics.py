@@ -77,6 +77,22 @@ def test_both_directions_preserve_order_and_one_sided_hits():
                 np.testing.assert_allclose(points, np.concatenate(expected), atol=2e-8, rtol=0)
 
 
+@pytest.mark.parametrize("double_line, expected", [(False, 2), (True, 4)])
+def test_parent_callback_preserves_results(double_line, expected):
+    solver = Poincare(HelicalField(0.003), workers=2)
+    seeds = [[0.10, 0, 0.2], [0.05, 0, 0.2]]
+    baseline = solver.run(seeds, 0.5, 4, double_line=double_line)
+    consumed = []
+    result = solver.run(seeds, 0.5, 4, double_line=double_line, on_trace=consumed.append)
+    assert len(consumed) == expected
+    assert result.available_surface_indices == baseline.available_surface_indices
+    assert result.detected_lcfs_index == baseline.detected_lcfs_index
+    np.testing.assert_array_equal(result.connection_lengths, baseline.connection_lengths, strict=True)
+    for actual, reference in zip(result.crossings, baseline.crossings, strict=True):
+        for plane, expected_plane in zip(actual, reference, strict=True):
+            np.testing.assert_array_equal(plane, expected_plane, strict=True)
+
+
 def test_one_wall_terminated_direction_excludes_the_launch_surface():
     pitch = 0.005
     field = HelicalField(pitch)
