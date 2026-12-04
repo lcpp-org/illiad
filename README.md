@@ -113,7 +113,7 @@ JSON inputs.
 
 ```bash
 illiad-fieldsolver --inputs input_files/fieldsolver_inputs.example.json
-illiad-poincare --inputs input_files/poincare_inputs.example.json
+illiad-poincare --inputs input_files/v2_magnetic.example.json
 illiad-flux-calc --inputs input_files/flux_calc_inputs.example.json
 illiad-flux-grad --inputs input_files/flux_grad_inputs.example.json
 illiad-sol-trace --inputs input_files/sol_trace_inputs.example.json
@@ -128,7 +128,7 @@ analyses still require their documented upstream field or run data. Before
 customizing a template, copy it to the same directory without `.example`:
 
 ```bash
-cp input_files/poincare_inputs.example.json input_files/poincare_inputs.json
+cp input_files/v2_magnetic.example.json input_files/poincare_inputs.json
 illiad-poincare --inputs input_files/poincare_inputs.json
 ```
 
@@ -161,15 +161,19 @@ public imports.
 
 ### 1. Trace Poincare surfaces
 
-Start from `input_files/poincare_inputs.example.json` and copy it before
+Start from `input_files/v2_magnetic.example.json` and copy it before
 changing run-specific values:
 
 ```bash
-illiad-poincare --inputs input_files/poincare_inputs.example.json
+illiad-poincare --inputs input_files/v2_magnetic.example.json
 ```
 
-The command saves Poincare planes, wall intersections, plots, and a log under
-`output/<OUTPUT_DIR>/`. Downstream analyses read the selected LCFS.
+The v2 command writes indexed NumPy planes, plots, a log and a manifest to
+`output/<ANALYSIS.NAME>/` by default. The manifest records the available
+launch surfaces and detected LCFS. The installed flux and transport commands
+below still consume legacy products. See the
+[magnetic stage contract](docs/IO_ARCHITECTURE.md#running-and-reading-a-magnetic-stage)
+for the nested inputs, plane reader and rerun behavior.
 
 ### 2. Calculate toroidal flux
 

@@ -200,15 +200,13 @@ def _parse_solver_output(solver_output, nlines, magnetic_field, max_length):
     wall_xyz = np.full((nlines, 2, 3), np.nan)
     hit_wall = np.zeros((nlines, 2), dtype=bool)
 
-    for output_index, (length, _plane_output, wall_output) in enumerate(
-        solver_output
-    ):
+    for output_index, trace in enumerate(solver_output):
         direction_index = 0 if output_index < nlines else 1
         line_index = output_index % nlines
-        direction_length[line_index, direction_index] = length
+        direction_length[line_index, direction_index] = trace.length
 
-        if isinstance(wall_output, np.ndarray) and wall_output.size:
-            wall_xyz[line_index, direction_index] = wall_output[0]
+        if trace.wall_xyz.size:
+            wall_xyz[line_index, direction_index] = trace.wall_xyz[0]
             hit_wall[line_index, direction_index] = True
 
     reached_limit = np.isclose(
@@ -238,27 +236,14 @@ def _parse_solver_output(solver_output, nlines, magnetic_field, max_length):
     }
 
 
-def trace_field_lines(initial_conditions_rtp, params, magnetic_field, sim_io):
+def trace_field_lines(initial_conditions_rtp, params, magnetic_field):
     """Trace every launch point in both field directions to the wall or limit."""
-    tracer = Poincare(
-        sim_io,
-        solvr=params["SOLVER"],
-        r_tol=params["RTOL"],
-        a_tol=params["ATOL"],
-        workers=resolve_workers(params["NTHREADS"]),
-        double_line=True,
-        anlys_name="",
-    )
-
-    nlines = initial_conditions_rtp.shape[0]
+    tracer = Poincare(magnetic_field, solver=params["SOLVER"], rtol=params["RTOL"],
+                      atol=params["ATOL"], workers=resolve_workers(params["NTHREADS"]))
+    nlines = len(initial_conditions_rtp)
     max_length = 2.0 * np.pi * magnetic_field.R0 * params["SPINS"]
-    tracer.set_conditions(
-        initial_conditions_rtp,
-        spins=params["SPINS"],
-        field=magnetic_field,
-        events=[inVV],
-    )
-    solver_output = list(tracer.parallel_solver())
+    solver_output = list(tracer.trace_lines(initial_conditions_rtp, params["SPINS"], 0,
+                                            double_line=True, events=[inVV]))
     return _parse_solver_output(
         solver_output,
         nlines,
@@ -520,7 +505,6 @@ def main(input_overrides=_CLI_INPUTS):
         initial_conditions_rtp,
         params,
         magnetic_field,
-        sim_io,
     )
     data_path, plot_path = save_outputs(
         sim_io,

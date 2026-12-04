@@ -174,7 +174,7 @@ def _read_magnetic_metadata(config, paths):
     config["GEOMETRY"] = _read_geometry(parent)
     sampling = parent.get("SAMPLING")
     nlines = schema.seed_lines(_member(sampling, "NLINES", "SAMPLING"), "SAMPLING.NLINES")
-    nplanes = _saved_grid(sampling, "SAMPLING", "NPLANES", schema.planes)
+    nplanes = _saved_grid(sampling, "SAMPLING", "NPLANES", schema.count)
     available = schema.array(schema.index)(results.get("AVAILABLE_SURFACE_INDICES"),
                                            "results.AVAILABLE_SURFACE_INDICES")
     if len(set(available)) != len(available) or any(i >= nlines for i in available):

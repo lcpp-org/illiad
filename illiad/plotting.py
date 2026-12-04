@@ -761,56 +761,31 @@ def boris_plotTracesPoincare(ion_traces, b_hidra, runString='default', simIO=Non
     plt.close()
     #plt.show()
 
-def poincare_plotPoincareBW(radtheta_pts, point_total, phi_deg, b_hidra, analysis_name='default', simIO=None, plot_args=None):
-    """Plots a black and white Poincare plot of the magnetic field lines."""
-
-    if plot_args:
-        title_on = plot_args['title_on']
-        dpi = plot_args['dpi']
-    else:
-        title_on = True
-        dpi = 300
-
-    rho_max = b_hidra.a
-    num_sets = len(radtheta_pts)
-
-    plt.rcParams.update({'font.size': 10})
-    fig = plt.figure(figsize=(6, 6))
-    ax = fig.add_subplot(111, polar=True)
-    for i in range(num_sets):
-        plt.scatter(radtheta_pts[i][0][:point_total[i]], radtheta_pts[i][1][:point_total[i]],
-                     marker='.', s=1.00, c='k', linewidths=0.0)
-        # #check if more efficient for marge datasets!?
-        # plt.plot(radtheta_pts[i][0][:point_total[i]], radtheta_pts[i][1][:point_total[i]],
-        #      marker='.', markersize=1.00, color='k', linestyle='none')
-    ax.set_rmax(rho_max)
-    # ax.set_rticks(np.arange(0.0, rho_max, 0.02))
-    # ax.yaxis.set_tick_params(labelsize=5)
-    ax.grid(linewidth = 0.25, linestyle=':', c='k')
-
-    ax.set_rgrids([0.025, 0.05, 0.075, 0.1, 0.125, 0.15, 0.175],
-                labels=['', '', '', '', '', '', ''], angle=0, fontsize=4)
-
-    ax.set_thetagrids([0, 45, 90, 135, 180, 225, 270, 315],
-                    #labels=['Low\nField', '', '', '', 'High\nField', '', '', ''], fontsize=12)
-                    labels=['', '', '', '', '', '', '', ''], fontsize=12)
-
-    #ax.grid(False)
+def poincare_figure(radtheta_pts, phi_deg, minor_radius):
+    """Draw one padded Poincaré section in the computational poloidal coordinates."""
+    fig, ax = plt.subplots(figsize=(6, 6), subplot_kw={"projection": "polar"})
+    for theta, radius in radtheta_pts:
+        ax.scatter(theta, radius, marker=".", s=1, c="k", linewidths=0)
+    ax.set_rmax(minor_radius)
+    ax.grid(linewidth=0.25, linestyle=":", c="k")
+    ax.set_rgrids(np.arange(0.025, 0.18, 0.025), labels=[""] * 7, angle=0, fontsize=4)
+    ax.set_thetagrids(range(0, 360, 45), labels=[""] * 8, fontsize=12)
+    phi_phys_deg = (phi_deg + 198.0) % 360.0
+    ax.set_title(rf"$\phi_{{phy}}$={phi_phys_deg:g}° CW from North Split" + "\n"
+                 + rf"$\phi_c$={phi_deg:g}°", loc="left")
+    fig.tight_layout()
+    return fig
 
 
-    phi_phys_deg = (phi_deg + 198.) % 360.
-    phi_phy_string = '$\phi_{{phy}}$={:02.0f}$\degree$ CW from North Split\n'.format(phi_phys_deg)
-    phy_comp_string = '$\phi_c$={:02.0f}$\degree$'.format(phi_deg)
-    if title_on: ax.set_title(phi_phy_string + phy_comp_string, loc='left')
-
-    plot_name = analysis_name + '/poincare_{:03.0f}.png'.format(phi_deg)
-    plt.tight_layout()
-    simIO.saveFig(plot_name, dpi=dpi)
-    plt.close(fig)
-    del fig, ax, radtheta_pts
-    gc.collect()
-
-    #simIO.log.info('\tPHI: {:.2f} degrees'.format(phi_deg))
+def connection_length_figure(radii, lengths, detected, launch_phi_deg):
+    """Mark the detected launch surface on the connection-length diagnostic."""
+    fig, ax = plt.subplots()
+    ax.plot(radii, lengths, "-o", color="black")
+    ax.plot(radii[detected], lengths[detected], "^", color="blue")
+    ax.set(title=f"Connection length at launch φ = {launch_phi_deg:g}°",
+           xlabel="Launch minor radius [m]", ylabel="Connection length [m]", yscale="log")
+    ax.grid(True, which="both")
+    return fig
 
 
 # ANIMATION & SUPPORT FUNCTIONS

@@ -8,8 +8,8 @@ Python package. Release artifacts are narrower than the research working tree.
 The wheel contains:
 
 - The `illiad` package, including `illiad.cli`, `illiad.flux`, `illiad.mesh`,
-  `illiad.sol`, and the Poincare, Boris, collision, IO, particle, utility, and
-  plotting modules.
+  `illiad.sol`, `illiad.workflows`, and the Poincare, Boris, collision, IO, particle,
+  utility and plotting modules.
 - `fastplotlib_tests` standalone viewer modules.
 - Distribution metadata, dependencies, the GPL-3.0-only license, and nine
   command entry points:
@@ -38,6 +38,7 @@ The source archive includes:
   `sol_density_inputs.example.json`, `sol_potential_inputs.example.json`,
   `boris_inputs.example.json`, and `animation_inputs.example.json`.
   The three `v2_*.example.json` templates demonstrate the Python stage resolver.
+  The installed Poincaré command uses the magnetic template.
 - Python sources under `illiad/` and `fastplotlib_tests/`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
 

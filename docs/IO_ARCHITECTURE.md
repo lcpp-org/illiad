@@ -3,10 +3,9 @@
 **Implementation status.** The Python modules `illiad.stages` and `illiad.manifest`
 implement stage paths, exclusive stage creation, parent manifest checks and
 manifest publication. The Python API in `illiad.config` resolves nested JSON,
-stage defaults and selective inheritance. The Poincaré, flux and Boris commands still use their existing inputs and
-I/O conventions. PRs #6–8 will integrate the new infrastructure and remove the
-original mutable `illiad.io.IOHandler` after its callers migrate. The migration
-preserves the existing numerical array layouts, units and file formats.
+stage defaults and selective inheritance. The installed Poincaré command produces a v2 magnetic stage.
+The installed flux and Boris commands still require their legacy inputs and
+products. Their v2 workflow integrations are pending.
 
 ## Stage Directories
 
@@ -66,10 +65,9 @@ in configuration retain their recorded values.
 The v2 resolver accepts three stage labels. Each input requires an `ANALYSIS`
 object with `NAME` for `magnetic`, `NAME` and `PROFILE` for `flux_profile`, and
 all three identifiers (`NAME`, `PROFILE`, `RUN`) for `ion_transport`.
-The other input fields are optional. The examples in
-[input_files](../input_files) prefixed with `v2_` target the Python resolver.
-The v2 examples match the stage defaults for their scientific settings.
-The installed commands still read their existing flat examples.
+The other input fields are optional. The three `v2_*.example.json` files
+in [input_files](../input_files) illustrate the stage defaults. The magnetic
+example runs with the installed command once the basis fields are available.
 
 ```python
 from illiad.config import resolve_config
@@ -109,11 +107,13 @@ locates either a profile field or an absolute external override after relocation
 The seed line samples both radius endpoints from outside inward. The current
 inner-LCFS detector needs at least two seeds. Each spin spans a path length
 of 2π times the major radius. Positive worker counts specify workers, zero requests all
-CPUs and negative values subtract from the host count. The workflow must
-resolve the worker count on its execution host. Double lines combine forward
-and reverse traces for each seed. Computed toroidal planes in `SAMPLING.PHI_DEG`
+CPUs and negative values subtract from the host count, with a minimum of one.
+The workflow limits solver processes to the number of directional launches
+and plane output processes to the smaller of nine or the plane count.
+Double lines integrate the full length in each direction and sum the two
+connection lengths for each seed. Computed toroidal planes in `SAMPLING.PHI_DEG`
 span one spacing through 360° inclusive, in computational coordinates.
-Counts are limited to 360 for the current degree-labelled plane files.
+Index-based filenames also support subdegree magnetic sampling.
 
 The fixed HIDRA `GEOMETRY` records `RMAJOR_M=0.72`, `RMINOR_M=0.19` and
 magnetic periodicity `[0,1,5]` in radial, poloidal and toroidal order.
@@ -128,6 +128,79 @@ At a fixed current, reversing a preset flips the sign of that coil's field.
 The v2 adapter `illiad.mesh.load_magnetic_field(mesh, configuration["MAGNETIC"])`
 passes each basis filename, signed multiplier and current in kA to the mesh loader.
 The standalone Biot–Savart fieldsolver takes coil currents in amperes.
+
+#### Running and reading a magnetic stage
+
+From the directory containing the example's `input_files/` basis arrays, run
+
+```bash
+illiad-poincare --inputs input_files/v2_magnetic.example.json
+```
+
+The command also accepts the JSON path positionally. The workflow checks that
+both basis files contain finite real arrays on matching grids with shape
+`(3, nr, ntheta, nphi)` and at least two radial nodes. Supply fields normalized
+to 1 kA in the mesh's component and sector conventions. These physical input
+properties require provenance from the field producer.
+
+For the example, the stage is `output/EXAMPLE_BFIELD/`. Its products are
+
+| Path inside the magnetic stage | Contents |
+| --- | --- |
+| `data/poincare_0000.npy`, `data/poincare_0001.npy`, … | One float64 array per computational toroidal plane. |
+| `data/poincare_phi_deg.npy` | Angle for each zero-based file index, in degrees. |
+| `plots/poincare_0000.png`, … | Poloidal section for the corresponding data file. |
+| `plots/connectLengths.png` | Connection length in metres versus launch radius, with the detected LCFS marked. |
+| `logs/poincare.log` | Trace settings, worker counts, LCFS and number of planes written, or a run error. |
+| `manifest.json` | Resolved configuration and, after a successful run, calculated results. |
+
+Index `i` represents `360 * (i + 1) / NPLANES` degrees. The last index is
+360°, the periodic image of 0°. For four planes, index 0 is 90° and index 3
+is 360°. Each array has shape `(NLINES, 2, max_hits_on_this_plane)`. Channel
+0 is poloidal angle in radians and channel 1 is minor radius in metres. Row
+indices follow launch order from `START_RADIUS` inward to `END_RADIUS`.
+Each row starts with chronological forward hits, followed by chronological
+reverse hits when enabled. Both channels use trailing NaNs up to the largest
+row count on that plane. A surface with zero hits has an empty or all-NaN row.
+
+```python
+from illiad.manifest import read_manifest
+from illiad.poincare_io import load_plane, load_plane_coordinates
+
+magnetic = resolved.paths  # Paths for a magnetic configuration
+results = read_manifest(magnetic)["results"]
+angles = load_plane_coordinates(magnetic.data)
+section = load_plane(magnetic.data, len(angles) - 1, mmap_mode="r")
+theta, radius = section[results["DETECTED_LCFS_INDEX"]]
+```
+
+`AVAILABLE_SURFACE_INDICES` lists every seed that completed the prescribed
+length in every requested direction. Each direction must finish with solver
+status 0, no wall event, and a final arc length within
+`1e-12 m + 1e-12 * prescribed_length` of the endpoint. A terminal wall event
+takes precedence even at that endpoint. Full integration is an operational
+proxy for confinement. Independent evidence is needed to establish magnetic
+surface closure.
+
+`DETECTED_LCFS_INDEX` follows the existing inner-LCFS launch-order rule.
+It is one index inward from the innermost wall-terminated seed. When all
+launches complete, the procedure selects index 1. If every launch terminates
+at the wall, or the innermost launch terminates there, the workflow reports an
+unresolved LCFS and leaves the manifest incomplete. A numerical solver failure
+in any direction fails the entire stage.
+
+`results.NPLANES` records the number of planes written. `results.PHI_DEG_FILE` is
+the coordinate filename relative to `data/`. Flux can inherit the detected
+index or select another available launch index. For a reconstruction count
+`M` dividing the magnetic count `N`, reconstruction plane `j` reads magnetic
+file index `(j + 1) * (N // M) - 1`. A flux fit must check the number and
+distribution of usable crossings on its selected rows and planes.
+
+Malformed configuration and missing or incompatible basis files fail preflight
+before stage creation. An existing target requires an explicit `--rerun` and
+must pass the [rerun checks](#reruns-and-writer-claims). Solver, write and plotting
+errors after stage creation leave `complete: false`.
+Readers should require the completed manifest before opening numerical files.
 
 ### Flux profile
 
@@ -219,10 +292,11 @@ numbers, invalid types or ranges and contradictory options raise
 `illiad.config.ConfigError`. Errors identify the relevant key or manifest.
 Counts require JSON integers. Inheritance checks stage and schema version,
 completion, identity, metadata consistency, surface membership, plane
-coordinates and file readability. PRs #6–8 must verify usable crossings on
-each required plane, actual LCFS availability, basis normalization, array axis
-order, shapes, extents and periodicity, including compatibility of external
-overrides with the chosen profile. The scalar field layout is (phi, theta, r)
+coordinates and file readability. The magnetic stage publishes completion after all
+output workers finish and the workflow saves the coordinate array and
+connection-length plot. The future flux and transport workflows must verify usable crossings for the requested fits,
+field array axis order, shapes, extents and periodicity, including
+compatibility of external overrides with the chosen profile. The scalar field layout is (phi, theta, r)
 and the electric field layout is (XYZ component, r, theta, phi). Boris reuses
 magnetic interpolation weights and sector indices for full-torus plasma fields.
 A list of valid metadata values alone cannot establish these array properties.
@@ -240,9 +314,8 @@ copies on a 120 × 60 grid and tracks one copy on a 60 × 30 grid every 15 updat
 
 ### Differences found in the v1 inventory
 
-- The Poincaré constructor defaults to `RTOL=1e-6`, `ATOL=1e-16` and 100 spins.
-  The CLI supplies the values above. Its example uses 324°, 105 lines, 1000
-  spins and `ATOL=1e-9`.
+- The longer Poincaré example preserves the 324° launch, 105 lines, 1000
+  spins and `ATOL=1e-9` used by the original flat example.
 - The flux commands default to a helical current of 0.790 kA and LCFS 30.
   The flux examples use 0.900 kA and LCFS 19. In v2 both currents and the
   detection come from the magnetic stage. The reconstruction example uses
@@ -277,7 +350,7 @@ and test its effective value. Add an explicit handoff in `illiad/config.py`
 when another stage needs it. Keep runtime scientific results in the producer's
 manifest. The staged CLI helper `illiad.cli._config.parse_stage_args` captures
 the invocation directory and parses an input path and optional intentional
-rerun flag for future entry points.
+rerun flag for the staged commands.
 
 ## Manifests and Completion
 

@@ -79,7 +79,7 @@ index = bounded(integer, minimum=0)
 positive = bounded(number, positive=True)
 nonnegative = bounded(number, minimum=0)
 seed_lines = bounded(integer, minimum=2)
-planes = bounded(integer, minimum=1, maximum=360)  # degree-labelled Poincaré files
+planes = bounded(integer, minimum=1, maximum=360)  # existing flux and transport sampling limits
 interpolation_planes = bounded(integer, minimum=3)
 REQUIRED = object()
 OMIT = object()
@@ -106,7 +106,7 @@ POINCARE = {
     "SAMPLING": {
         "IC_PHI_DEG": (number, 306.0), "IC_THETA_DEG": (number, 180.0),
         "START_RADIUS": (nonnegative, 0.150), "END_RADIUS": (nonnegative, 0.020),
-        "NLINES": (seed_lines, 53), "NPLANES": (planes, 360),
+        "NLINES": (seed_lines, 53), "NPLANES": (count, 360),
     },
 }
 

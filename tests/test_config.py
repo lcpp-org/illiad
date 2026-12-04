@@ -107,7 +107,7 @@ def test_bad_json(tmp_path, contents, key):
     ("magnetic", "SAMPLING", "NLINES", True),
     ("magnetic", "SAMPLING", "NLINES", 5.1),
     ("magnetic", "SAMPLING", "NPLANES", 0),
-    ("magnetic", "SAMPLING", "NPLANES", 720),
+    ("magnetic", "SAMPLING", "NPLANES", 7.5),
     ("magnetic", "INTEGRATION", "ATOL", -1),
     ("magnetic", "INTEGRATION", "RTOL", False),
     ("magnetic", "MAGNETIC", "ENABLE_ERRFIELD", 1),
