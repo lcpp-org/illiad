@@ -15,7 +15,17 @@ def test_core_imports():
     assert illiad.__version__ == version("illiad-fieldlines")
 
 
-@pytest.mark.parametrize("command", ["illiad-fieldsolver", "illiad-poincare"])
+@pytest.mark.parametrize("command", [
+    "illiad-fieldsolver",
+    "illiad-poincare",
+    "illiad-flux-calc",
+    "illiad-flux-grad",
+    "illiad-sol-trace",
+    "illiad-sol-regularize",
+    "illiad-sol-density",
+    "illiad-sol-potential",
+    "illiad-boris",
+])
 def test_cli_help(command, tmp_path):
     result = subprocess.run(
         [command, "--help"], cwd=tmp_path, capture_output=True, text=True, check=True

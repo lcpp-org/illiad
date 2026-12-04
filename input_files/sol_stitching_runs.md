@@ -30,8 +30,8 @@ From the repository root, after preparing the interior profiles:
 ```bash
 for iota in 3 4 5; do
   for island in full flat; do
-    python runSOLPotential.py --inputs "input_files/sol_potential_inputs_iota${iota}_${island}.json"
-    python runSOLDensity.py --inputs "input_files/sol_density_inputs_iota${iota}_${island}.json"
+    illiad-sol-potential --inputs "input_files/sol_potential_inputs_iota${iota}_${island}.json"
+    illiad-sol-density --inputs "input_files/sol_density_inputs_iota${iota}_${island}.json"
   done
 done
 ```

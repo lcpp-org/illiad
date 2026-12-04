@@ -1,6 +1,6 @@
 # ILLIAD Public API
 
-This document defines the public interface of ILLIAD version 1.1.0. Interfaces
+This document defines the public interface on the ILLIAD v2.0 release branch. Interfaces
 not listed here are implementation details even when they are importable from
 a source checkout.
 
@@ -38,38 +38,30 @@ bitwise-identical output.
 | `illiad-flux-grad` | Active | Interpolate a scalar profile and/or generate its Cartesian electric field. | `input_files/flux_grad_inputs.example.json` |
 | `illiad-sol-trace` | Active | Trace open SOL field lines with the PyTorch solver. | `input_files/sol_trace_inputs.example.json` |
 | `illiad-sol-regularize` | Active | Regularize saved SOL crossings onto a scalar-field mesh. | `input_files/sol_regularize_inputs.example.json` |
-| `illiad-sol-connection-length` | Active | Select retained tracing, existing-raw regularization, or direct bounded-memory trace regularization. | `input_files/sol_connection_length_inputs.example.json` |
 | `illiad-sol-density` | Active | Construct a piecewise core/SOL plasma-density field. | `input_files/sol_density_inputs.example.json` |
 | `illiad-sol-potential` | Active | Construct a piecewise core/SOL electrostatic-potential field. | `input_files/sol_potential_inputs.example.json` |
 | `illiad-boris` | Active | Run full-orbit lithium-ion transport. | `input_files/boris_inputs.example.json` |
 
-The ten active commands accept:
+The nine active commands accept:
 
 ```text
 --inputs PATH
 ```
 
 `PATH` is a UTF-8 JSON file whose top-level value is an object. Supplied values
-override built-in defaults. Omitting `--inputs` uses those defaults. The
-unified connection-length command first requires one of `trace`, `regularize`,
-or `trace_regularize`; its input object contains separate `TRACE` and
-`REGULARIZE` sections. For the other active commands, the same path may instead
-be supplied as the optional positional `INPUTS` argument. Supplying both forms
-is an input error; neither form takes precedence.
+override built-in defaults. Omitting the path uses those defaults. Each
+command also accepts the path as the positional `INPUTS` argument. Supplying
+both forms is an input error.
 Relative input paths and `output/` are resolved from the process working
 directory.
-
-Root `run*.py` launchers mirror the command modules for source-checkout use.
-Installed commands are canonical; `illiad.cli`, launcher modules, and their
-`main()` functions are not public Python API.
 
 Large generated scientific inputs and outputs are not bundled. See
 [Release Contents](RELEASE_CONTENTS.md).
 
 ## JSON Configuration Interface
 
-Tracked `input_files/*.example.json` files are complete templates for their
-commands. Copy a template to a filename ending in `.json` before customizing
+The templates in the command table above contain complete example inputs.
+Copy a template to a filename ending in `.json` before customizing
 it; ordinary JSON files are ignored so run-specific inputs are not committed
 accidentally. Values use JSON types, array-like values use arrays, and optional
 values use `null`.
@@ -196,22 +188,6 @@ interface. It preserves the nearest-node accumulation, optional linear or
 logarithmic averaging, and seam-free exterior fill used by the research
 interpolator. Output is a float64 `(phi, theta, rho)` field plus matching
 coordinate arrays.
-
-### `sol_connection_length_inputs.example.json`
-
-The unified input contains independent `TRACE` and `REGULARIZE` objects so the
-sparse seed grid and final regular grid retain separate `N_RHO`, `N_THETA`,
-`RHO_MIN`, and `RHO_MAX` settings. The required CLI mode defines the products:
-
-- `trace` retains raw plane shards and compact trace metadata.
-- `regularize` reads existing raw crossings and does not remove them.
-- `trace_regularize` retains the regular field and compact trace metadata but
-  does not create a complete raw crossing dataset.
-
-Direct mode pairs both directions for each field-line batch. Its temporary
-records contain only regular-cell and field-line IDs and are consumed after
-the batch connection lengths resolve. The accumulator size is fixed by the
-configured regular field shape.
 
 ### `sol_density_inputs.example.json`
 
@@ -362,7 +338,7 @@ of the same ILLIAD release, not yet stable cross-version interchange formats.
 
 ## Explicitly Non-Public Interfaces
 
-- Modules under `illiad.cli`, root launchers, and their globals.
+- Modules under `illiad.cli` and their `main()` functions.
 - `misc_scripts`, including the current density and potential prototypes.
 - `fastplotlib_tests`, notebooks, scratch scripts, and unpublished helpers.
 - Generated arrays not explicitly documented above and local output trees.
