@@ -1,0 +1,35 @@
+{
+  "ANALYSIS": {
+    "NAME": "EXAMPLE_BFIELD",
+    "PROFILE": "EXAMPLE_PROFILE",
+    "RUN": "trace-001"
+  },
+  "ION": {
+    "ION_MASS": 6.941,
+    "ION_TEMP": 2.0,
+    "CHARGE_NUM": 1
+  },
+  "PLASMA": {
+    "ELECTRON_TEMP_EV": 50.0,
+    "BACKGROUND_GAS_SPECIES": "He"
+  },
+  "INTEGRATION": {
+    "DT": 1e-8,
+    "TMAX": 0.001
+  },
+  "SAMPLING": {
+    "NPHI": 120,
+    "NTHETA": 60,
+    "NPARTICLES_PER_EMITTER": 10
+  },
+  "TRACKING": {
+    "NPHI": 60,
+    "NTHETA": 30,
+    "NPARTICLES_PER_EMITTER": 1,
+    "STRIDE": 15
+  },
+  "COLLISIONS": {
+    "ION_NEUTRAL": null,
+    "ION_ION": null
+  }
+}

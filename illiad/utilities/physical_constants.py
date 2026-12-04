@@ -1,8 +1,12 @@
-"""Physical constants and background-species data used by ILLIAD."""
+"""Physical constants, HIDRA coil attenuations and background-species data."""
 
 KG_PER_AMU       = 1.660_539_068e-27  # kg/amu
 JOULES_PER_EV    = 1.602_176_634e-19  # J/eV
 ELECTRON_MASS_KG = 9.109_383_701e-31  # kg
+
+# Signed, dimensionless multipliers for the two 1 kA HIDRA basis fields.
+TOROIDAL_ATTENUATION = {"default_toroidal": 0.9448, "reverse_toroidal": -0.9448}
+HELICAL_ATTENUATION = {"default_helical": -0.955 * 0.9448, "reverse_helical": 0.955 * 0.9448}
 
 SPECIES_MASS_AMU = {
         # Hydrogen isotopes

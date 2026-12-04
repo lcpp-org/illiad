@@ -37,6 +37,7 @@ The source archive includes:
   `sol_trace_inputs.example.json`, `sol_regularize_inputs.example.json`,
   `sol_density_inputs.example.json`, `sol_potential_inputs.example.json`,
   `boris_inputs.example.json`, and `animation_inputs.example.json`.
+  The three `v2_*.example.json` templates demonstrate the Python stage resolver.
 - Python sources under `illiad/` and `fastplotlib_tests/`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
 

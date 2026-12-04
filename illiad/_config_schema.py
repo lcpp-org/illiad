@@ -1,0 +1,190 @@
+"""User-writable v2 fields. Each section maps a key to (validator, default)."""
+
+import math
+
+from .stages import StageType
+from .utilities.physical_constants import HELICAL_ATTENUATION, SPECIES_MASS_AMU, TOROIDAL_ATTENUATION
+
+
+class ConfigError(ValueError):
+    """Invalid stage input or ancestor metadata."""
+
+# Basic data type validators for configuration fields
+def string(value, key):
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise ConfigError(f"{key} requires a nonempty string")
+    return value
+
+
+def integer(value, key):
+    if type(value) is not int:
+        raise ConfigError(f"{key} requires an integer")
+    return value
+
+
+def number(value, key):
+    if type(value) not in (int, float):
+        raise ConfigError(f"{key} requires a finite number")
+    try:
+        if math.isfinite(value):
+            return float(value)
+    except OverflowError:
+        pass
+    raise ConfigError(f"{key} requires a finite number")
+
+
+def boolean(value, key):
+    if type(value) is not bool:
+        raise ConfigError(f"{key} requires a boolean")
+    return value
+
+
+def bounded(check, *, minimum=None, maximum=None, positive=False):
+    def validate(value, key):
+        value = check(value, key)
+        if positive and value <= 0:
+            raise ConfigError(f"{key} must be positive")
+        if minimum is not None and value < minimum:
+            raise ConfigError(f"{key} must be at least {minimum}")
+        if maximum is not None and value > maximum:
+            raise ConfigError(f"{key} must be at most {maximum}")
+        return value
+    return validate
+
+
+def choices(*options):
+    def validate(value, key):
+        if value not in options:
+            raise ConfigError(f"{key} expects one of {options}")
+        return value
+    return validate
+
+
+def nullable(check):
+    def validate(value, key):
+        return None if value is None else check(value, key)
+    return validate
+
+
+def array(check):
+    def validate(value, key):
+        if not isinstance(value, list):
+            raise ConfigError(f"{key} requires an array")
+        return [check(item, f"{key}[{index}]") for index, item in enumerate(value)]
+    return validate
+
+
+count = bounded(integer, positive=True)
+index = bounded(integer, minimum=0)
+positive = bounded(number, positive=True)
+nonnegative = bounded(number, minimum=0)
+seed_lines = bounded(integer, minimum=2)
+planes = bounded(integer, minimum=1, maximum=360)  # degree-labelled Poincaré files
+interpolation_planes = bounded(integer, minimum=3)
+REQUIRED = object()
+OMIT = object()
+
+# Names follow the consumer's physical quantity. Geometry is fixed by the
+# current HIDRA workflow and recorded separately as read-only metadata.
+MAGNETIC = {
+    "CURRENT_TOR": (number, 0.486),
+    "CURRENT_HEL": (number, 0.900),
+    "CONFIG_TOR": (choices(*TOROIDAL_ATTENUATION), "default_toroidal"),
+    "CONFIG_HEL": (choices(*HELICAL_ATTENUATION), "default_helical"),
+    "ENABLE_ERRFIELD": (boolean, True),
+    "FIELD_FILE_TOR": (string, "input_files/It1000_Ih000_Iv000_1p000_1p000_64bit.npy"),
+    "FIELD_FILE_HEL": (string, "input_files/It000_Ih1000_Iv000_1p000_1p000_64bit.npy"),
+}
+
+POINCARE = {
+    "MAGNETIC": MAGNETIC,
+    "INTEGRATION": {
+        "SOLVER": (choices("LSODA", "RK45", "RK23", "DOP853", "Radau", "BDF"), "LSODA"),
+        "RTOL": (positive, 2.49e-12), "ATOL": (positive, 1e-8),
+        "SPINS": (count, 600), "NTHREADS": (integer, -1), "DOUBLE_LINE": (boolean, False),
+    },
+    "SAMPLING": {
+        "IC_PHI_DEG": (number, 306.0), "IC_THETA_DEG": (number, 180.0),
+        "START_RADIUS": (nonnegative, 0.150), "END_RADIUS": (nonnegative, 0.020),
+        "NLINES": (seed_lines, 53), "NPLANES": (planes, 360),
+    },
+}
+
+FIT = {
+    "MODE": (choices("2d", "3d"), "3d"), "ALPHA": (positive, 1.0),
+    "GUESS_PHI_INDEX": (integer, -3), "INV_SURF_INDICES": (array(index), []),
+    "RBF_KERNEL": (choices("linear", "thin_plate_spline", "cubic", "quintic", "multiquadric",
+                           "inverse_multiquadric", "inverse_quadratic", "gaussian"), "multiquadric"),
+    "RBF_NEIGHBORS": (nullable(count), 128), "RBF_SMOOTHING": (nonnegative, 1.0),
+    "RBF_EPSILON": (positive, 1000.0), "RBF_QUERY_BATCH_SIZE": (count, 512),
+    "DEBUG": (boolean, True),
+}
+
+FIT_3D = {
+    "RBF_PHI_HALF_WINDOW": (count, 2), "RBF_PHI_SCALE": (positive, 0.72),
+    "RBF_POINTS_PER_SURFACE_PER_PHI": (count, 72),
+}
+
+flux_product = choices("fields", "reconstruction")
+
+PROFILE = {
+    "FLUX": {
+        "PRODUCT": (flux_product, "fields"),
+        "LCFS_INDEX": (nullable(index), None), "NPHI": (planes, 20), "NTHETA": (count, 180),
+        "MAX_SUBSETS": (count, 4), "SPLINE_SMOOTHING": (nonnegative, 1e-6),
+        "INTEGRATE_EPSABS": (positive, 1e-2), "INTEGRATE_EPSREL": (positive, 1e-2),
+        "PLOT_ALL": (boolean, True), "BIG_MESH": (boolean, True),
+    },
+    "INTERPOLATION": {"NPHI": (interpolation_planes, 360), **FIT, **FIT_3D},
+    "GRADIENT": {
+        "FILTER_OUTSIDE_LCFS": (boolean, True), "FILTER_BUFFER_M": (nonnegative, 0.005),
+        "INPUT_FIELD_FILE": (string, OMIT),
+    },
+}
+
+TRANSPORT = {
+    "ION": {"ION_MASS": (positive, 6.941), "ION_TEMP": (positive, 2.0), "CHARGE_NUM": (count, 1)},
+    "PLASMA": {
+        "BACKGROUND_GAS_SPECIES": (choices(*SPECIES_MASS_AMU), "He"),
+        "ELECTRON_TEMP_EV": (positive, 50.0), "ION_ELECTRON_SAT_CURRENT_RATIO": (positive, 0.5),
+        "PLASMA_POTENTIAL": (number, OMIT), "NEUTRAL_GAS_TEMP_EV": (nonnegative, 0.025),
+        "NEUTRAL_GAS_DENSITY": (nonnegative, 3e18), "PLASMA_DENSITY": (nonnegative, 5e18),
+        "FIELD_FILE_ELECTRIC": (string, OMIT), "FIELD_FILE_DENSITY": (string, OMIT),
+    },
+    "COLLISIONS": {
+        "ION_NEUTRAL": (nullable(choices("viscous_drag", "langevin")), None),
+        "ION_ION": (nullable(choices("linear_fp", "fokker_planck")), None),
+    },
+    "INTEGRATION": {"DT": (positive, 1e-8), "TMAX": (positive, 0.001)},
+    "SAMPLING": {
+        "NPHI": (planes, 120), "NTHETA": (count, 60), "NPARTICLES_PER_EMITTER": (count, 10),
+        "DELTRS": (array(number), [0.0]),
+    },
+    "TRACKING": {
+        "NPHI": (planes, 60), "NTHETA": (count, 30), "NPARTICLES_PER_EMITTER": (count, 1),
+        "STRIDE": (count, 15),
+    },
+}
+
+STAGES = {
+    StageType.MAGNETIC: POINCARE,
+    StageType.FLUX_PROFILE: PROFILE,
+    StageType.ION_TRANSPORT: TRANSPORT,
+}
+
+
+def section(values, fields, name, *, effective=False):
+    """Validate exactly these fields. Saved metadata must already be resolved."""
+    if not isinstance(values, dict):
+        raise ConfigError(f"{name} requires a JSON object")
+    for key in values:
+        if key not in fields:
+            raise ConfigError(f"Unknown key {name}.{key}")
+    result = {}
+    for key, (check, default) in fields.items():
+        if key not in values and default is OMIT:
+            continue
+        if key not in values and (effective or default is REQUIRED):
+            raise ConfigError(f"{name}.{key} is required")
+        result[key] = check(values.get(key, default), f"{name}.{key}")
+    return result
