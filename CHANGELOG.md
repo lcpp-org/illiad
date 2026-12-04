@@ -9,8 +9,8 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 - The package-native `illiad.sol.SOLRegularizer`, chunk-oriented crossing
   source interface, `illiad-sol-regularize` command, and JSON input template.
-- Append-only plane-sharded trace output and the unified
-  `illiad-sol-connection-length` modes. Direct `trace_regularize` runs pair
+- Append-only plane-sharded trace output and an experimental unified
+  connection-length workflow. Direct `trace_regularize` runs pair
   both directions per field-line batch and accumulate fixed-size regular-grid
   statistics without retaining a raw crossing dataset.
 - Package-native `illiad.sol.SOLDensity` and `illiad.sol.SOLPotential`

@@ -7,19 +7,9 @@ recursive-include docs *.md
 recursive-include illiad *.py
 recursive-include fastplotlib_tests *.py *.args
 
-include runBoris.py
-include runFieldsolver.py
-include runFluxCalc.py
-include runFluxGrad.py
-include runSOLTrace.py
-include runSOLRegularize.py
-include runSOLConnectionLength.py
-include runSOLDensity.py
-include runSOLPotential.py
-include runPoincare.py
-
 include input_files/*.csv
 include input_files/*.example.json
+exclude input_files/sol_connection_length_inputs.example.json
 include input_files/coils.wega_with_VFCoils
 
 prune output

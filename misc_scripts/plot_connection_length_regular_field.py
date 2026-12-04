@@ -1,7 +1,7 @@
 """Replot a completed regular connection-length field without retracing.
 
 The input field must follow the ILLIAD ``(phi, theta, rho)`` convention used
-by ``illiad-sol-connection-length trace_regularize``.
+by ``illiad-sol-regularize``.
 """
 
 import argparse

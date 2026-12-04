@@ -25,13 +25,10 @@ and lithium ion dynamics.
 
 ## Release Status
 
-The current source tree identifies as version 1.1.0; this does not by itself
-indicate that a Git tag or package release has been published. Version 1.0.0
-established the supported command names and JSON configuration interface
-documented in [`docs/PUBLIC_API.md`](docs/PUBLIC_API.md). Version 1.1.0 adds
-package-native SOL density and potential construction, regularization, and a
-bounded-memory unified connection-length workflow. See
-[CHANGELOG.md](CHANGELOG.md) for the release summary.
+This branch prepares the v2.0/JOSS release. The package metadata currently
+reports version 1.1.0. See [the public API](docs/PUBLIC_API.md) for the
+supported commands on this branch and [the changelog](CHANGELOG.md) for
+earlier releases.
 
 ## Features
 
@@ -59,7 +56,6 @@ bounded-memory unified connection-length workflow. See
 - `illiad/flux/`: flux calculation, interpolation, and gradient analyses.
 - `illiad/mesh/`: NumPy-backed `Mesh` and PyTorch-backed `TorchMesh` classes.
 - `illiad/`: Poincare, Boris, collision, particle, IO, and plotting code.
-- `run*.py`: thin source-checkout launchers for installed command modules.
 - `misc_scripts/`: source-only research and plotting scripts. They are not
   installed and are not public API.
 
@@ -112,7 +108,8 @@ pip install -e ".[fitting,viewer,export]"
 
 ## Commands
 
-Ten active workflow commands use JSON inputs:
+Installing ILLIAD provides the nine supported `illiad-*` commands. Each accepts
+JSON inputs.
 
 ```bash
 illiad-fieldsolver --inputs input_files/fieldsolver_inputs.example.json
@@ -121,7 +118,6 @@ illiad-flux-calc --inputs input_files/flux_calc_inputs.example.json
 illiad-flux-grad --inputs input_files/flux_grad_inputs.example.json
 illiad-sol-trace --inputs input_files/sol_trace_inputs.example.json
 illiad-sol-regularize --inputs input_files/sol_regularize_inputs.example.json
-illiad-sol-connection-length trace_regularize --inputs input_files/sol_connection_length_inputs.example.json
 illiad-sol-density --inputs input_files/sol_density_inputs.example.json
 illiad-sol-potential --inputs input_files/sol_potential_inputs.example.json
 illiad-boris --inputs input_files/boris_inputs.example.json
@@ -217,7 +213,7 @@ illiad-sol-trace --inputs input_files/sol_trace_inputs.example.json
 
 `SOLTracer` samples exterior seed points, traces both field directions until
 the wall or configured length limit, and captures crossings at regular
-toroidal planes. The `trace` path continuously appends packed records under
+toroidal planes. The tracer continuously appends packed records under
 `raw_crossings/`, publishes its manifest only after a successful trace, and
 retains `plane_phi_deg.npy`, `fieldline_connection_length_m.npy`, seed,
 directional, and wall-hit metadata. The reader also remains compatible with
@@ -235,22 +231,6 @@ averages finite positive samples at their nearest regular-grid nodes, and
 fills unsampled exterior cells in seam-free poloidal `(x, z)` coordinates.
 It writes `connection_length_field_m.npy` and its coordinate arrays for the
 density and potential stages.
-
-The unified command exposes retention through its mode rather than through
-separate output-product flags:
-
-```bash
-illiad-sol-connection-length trace --inputs input_files/sol_connection_length_inputs.example.json
-illiad-sol-connection-length regularize --inputs input_files/sol_connection_length_inputs.example.json
-illiad-sol-connection-length trace_regularize --inputs input_files/sol_connection_length_inputs.example.json
-```
-
-`trace_regularize` traces both directions for each bounded field-line batch,
-temporarily spools only regular-cell and field-line IDs, and folds that batch
-into fixed-size sufficient statistics as soon as its connection lengths are
-known. It retains the regular field and compact trace metadata, but no raw
-crossing dataset. `regularize` never removes its externally supplied raw
-trace input.
 
 ### 5. SOL density and potential
 
