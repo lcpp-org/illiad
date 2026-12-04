@@ -1,0 +1,27 @@
+"""Indexed v2 magnetic-stage products. Pass the magnetic stage's data directory."""
+
+from operator import index
+from pathlib import Path
+
+import numpy as np
+
+
+PHI_FILENAME = "poincare_phi_deg.npy"
+
+
+def plane_path(data_dir, plane_index):
+    """Zero-based position in the saved toroidal coordinate array."""
+    i = index(plane_index)
+    if i < 0:
+        raise ValueError("Plane index must be nonnegative")
+    return Path(data_dir) / f"poincare_{i:04d}.npy"
+
+
+def load_plane(data_dir, plane_index, *, mmap_mode=None):
+    """Read (launch surface, theta in radians / minor radius in metres, hit)."""
+    return np.load(plane_path(data_dir, plane_index), mmap_mode=mmap_mode, allow_pickle=False)
+
+
+def load_plane_coordinates(data_dir, *, mmap_mode=None):
+    """Read the computational toroidal angles in degrees, including the 360° endpoint."""
+    return np.load(Path(data_dir) / PHI_FILENAME, mmap_mode=mmap_mode, allow_pickle=False)

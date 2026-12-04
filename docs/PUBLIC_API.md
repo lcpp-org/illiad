@@ -41,7 +41,7 @@ The stage schemas and validation boundaries are documented in
 | Command | Status | Purpose | Configuration |
 | --- | --- | --- | --- |
 | `illiad-fieldsolver` | Active | Generate Cartesian magnetic-field arrays from coil geometry. | `input_files/fieldsolver_inputs.example.json` |
-| `illiad-poincare` | Active | Trace field lines and reconstruct Poincare surfaces. | `input_files/poincare_inputs.example.json` |
+| `illiad-poincare` | Active | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_magnetic.example.json` |
 | `illiad-flux-calc` | Active | Integrate toroidal flux and diagnose island chains. | `input_files/flux_calc_inputs.example.json` |
 | `illiad-flux-grad` | Active | Interpolate a scalar profile and/or generate its Cartesian electric field. | `input_files/flux_grad_inputs.example.json` |
 | `illiad-sol-trace` | Active | Trace open SOL field lines with the PyTorch solver. | `input_files/sol_trace_inputs.example.json` |
@@ -57,7 +57,8 @@ The nine active commands accept:
 ```
 
 `PATH` is a UTF-8 JSON file whose top-level value is an object. Supplied values
-override built-in defaults. Omitting the path uses those defaults. Each
+override built-in defaults. Poincaré requires a nested magnetic-stage input.
+The other commands use their built-in defaults when invoked without a path. Each
 command also accepts the path as the positional `INPUTS` argument. Supplying
 both forms is an input error.
 Relative input paths and `output/` are resolved from the process working
@@ -85,16 +86,11 @@ values use `null`.
 | `RMAJOR`, `RMINOR` | Major and minor radii in meters. |
 | `MESH_PERIODICITY` | Three-element mesh periodicity descriptor. |
 
-### `poincare_inputs.example.json`
+### `v2_magnetic.example.json`
 
-| Group | Keys |
-| --- | --- |
-| Magnetic configuration | `CURRENT_TOR`, `CURRENT_HEL`, `CONFIG_TOR`, `CONFIG_HEL`, `ENABLE_ERRFIELD` |
-| Initial field lines | `IC_PHI_DEG`, `IC_THETA_DEG`, `START_RADIUS`, `END_RADIUS`, `NLINES` |
-| Trace and solver controls | `SPINS`, `NPLANES`, `SOLVER`, `RTOL`, `ATOL`, `NTHREADS`, `DOUBLE_LINE` |
-| Output | `OUTPUT_DIR` |
-
-Currents are in kiloamperes, radii in meters, and angles in degrees.
+The magnetic input, optional `--rerun`, indexed numerical products and
+manifest results are documented in the [magnetic stage contract](IO_ARCHITECTURE.md#magnetic-analysis).
+The longer `poincare_inputs.example.json` illustrates a 1,000-spin run using the same schema.
 
 ### `flux_calc_inputs.example.json`
 
@@ -321,7 +317,7 @@ from illiad import plotting
 | `IOHandler` | `IOHandler(run_name)`; logging, subdirectory, NumPy, CSV, figure, and input-boilerplate methods |
 | `Mesh` | `Mesh(R0=0.72, a=0.19)`; field/scalar loading, perturbation, rotation, and interpolation methods |
 | `TorchMesh` | `TorchMesh(R0=0.0, a=0.0)`; torch field/scalar loading, interpolation, weight, and return methods |
-| `Poincare` | `Poincare(...)`; condition, solver, LCFS, output, and `run` methods |
+| `Poincare` | `Poincare(field, *, solver, rtol, atol, workers)` traces lines with `trace_line` or `trace_lines`. `run(seeds_rtp, spins, nplanes, *, double_line=False)` returns ordered crossings, connection lengths, available launch indices and the detected inner LCFS. |
 | `FluxCalculator` | `FluxCalculator(io_handler, field, input_params)`; `run` |
 | `FluxInterpolator` | `FluxInterpolator(io_handler, field, input_params)`; `run` |
 | `FluxGradientor` | `FluxGradientor(io_handler, field, input_params)`; `run` |
