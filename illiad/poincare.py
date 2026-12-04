@@ -224,8 +224,11 @@ class Poincare:
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 yield from pool.map(solve, lines, chunksize=max(1, len(lines) // (4 * workers)))
 
-    def run(self, seeds_rtp, spins, nplanes, *, double_line=False):
-        """Combine directions per launch surface and apply the inner-LCFS procedure."""
+    def run(self, seeds_rtp, spins, nplanes, *, double_line=False, on_trace=None):
+        """Combine directions per launch surface and apply the inner-LCFS procedure.
+
+        If supplied, on_trace(trace) runs in the caller after each LineTrace is consumed.
+        """
         seeds_rtp = np.atleast_2d(seeds_rtp)
         nlines = len(seeds_rtp)
         if nlines < 2:
@@ -246,6 +249,8 @@ class Poincare:
                     if len(reverse):
                         forward = crossings[surface][plane]
                         crossings[surface][plane] = np.concatenate((forward, reverse))
+            if on_trace is not None:
+                on_trace(trace)
 
         return PoincareResult(crossings, lengths, np.flatnonzero(completed).tolist(),
                               identify_inner_lcfs(completed))

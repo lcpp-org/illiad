@@ -1,13 +1,17 @@
 """Magnetic-stage lifecycle, installed entry point and NumPy handoff tests."""
 
 from contextlib import contextmanager
+from datetime import datetime
 import json
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from tqdm import tqdm
 
+from illiad import manifest
 from illiad.config import resolve_config
 from illiad.manifest import ManifestError, read_manifest, start_stage
 from illiad.poincare_io import PHI_FILENAME, load_plane, load_plane_coordinates, plane_path
@@ -53,6 +57,14 @@ def assert_incomplete(paths):
     assert not (paths.directory / ".writer").exists()
 
 
+def assert_failure_log(paths, error):
+    log = (paths.logs / "poincare.log").read_text()
+    assert "Failed: " in log and "Total elapsed: " in log
+    assert "Traceback (most recent call last)" in log and error in log
+    assert "Completed: " not in log
+    return log
+
+
 def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     cfg = json.loads(magnetic_input.read_text())
     del cfg["INTEGRATION"]["SOLVER"]  # Exercise the installed LSODA default.
@@ -61,6 +73,10 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     run = cli(tmp_path, magnetic_input.name)
     assert run.returncode == 0, run.stderr
     paths = resolved.paths
+    assert "torus: tracing 4 launch surfaces (forward only). Solver workers: 1" in run.stdout
+    assert "Writing 7 planes. Output workers: 1" in run.stdout
+    assert f"Completed {paths.directory}" in run.stdout
+    assert "Tracing field lines" not in run.stderr
     assert paths.directory == tmp_path / "runs/torus"
     assert {p.name for p in paths.directory.iterdir()} == {"manifest.json", "data", "plots", "logs"}
     manifest = read_manifest(paths)
@@ -80,7 +96,24 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
         assert np.array_equal(np.isfinite(plane[:, 0]), np.isfinite(plane[:, 1]))
         assert (paths.plots / f"poincare_{index:04d}.png").read_bytes().startswith(b"\x89PNG")
     assert (paths.plots / "connectLengths.png").is_file()
-    assert "Wrote 7 planes" in (paths.logs / "poincare.log").read_text()
+    log = (paths.logs / "poincare.log").read_text()
+    for entry in (
+        "Magnetic analysis: torus", f"Input: {magnetic_input}", f"Stage directory: {paths.directory}",
+        f"Toroidal basis: {tmp_path / 'tor.npy'}", f"Helical basis: {tmp_path / 'hel.npy'}",
+        "Toroidal current: 0.486 kA, attenuation: default_toroidal (multiplier 0.9448)",
+        "Helical current: 0.9 kA, attenuation: default_helical (multiplier -0.902284)",
+        "Error field enabled: False", "major radius 0.72 m, minor radius 0.19 m",
+        "periodicity (r, theta, phi) [0, 1, 5]", "Launch radii: 0.18 to 0.08 m, step -0.0333333 m",
+        "theta 180.0 deg, phi 9", "Solver: LSODA, rtol 1e-07, atol 1e-08",
+        "Toroidal spins: 1, output planes: 7", "Completed integrations: 4 of 4",
+        "Wall-terminated integrations: 2", "Surfaces meeting the full-integration criterion: 2",
+        "Surfaces short of full integration: 2", "Detected LCFS index: 2", "Wrote 7 planes",
+        f"Data: {paths.data}", f"Plots: {paths.plots}", "Integration time: ", "Total elapsed: ",
+    ):
+        assert entry in log
+    for label in ("Started: ", "Completed: "):
+        timestamp = next(line.removeprefix(label) for line in log.splitlines() if line.startswith(label))
+        assert datetime.fromisoformat(timestamp).utcoffset() is not None
     assert not (tmp_path / "output").exists()
 
     profile = tmp_path / "profile.json"
@@ -136,7 +169,8 @@ def test_solver_failure_prevents_completion(magnetic_input, tmp_path, monkeypatc
     with pytest.raises(RuntimeError, match="step size too small"):
         workflow.run_poincare(resolved)
     assert_incomplete(resolved.paths)
-    assert "step size too small" in (resolved.paths.logs / "poincare.log").read_text()
+    log = assert_failure_log(resolved.paths, "RuntimeError: Field-line integration failed: step size too small")
+    assert "Completed integrations: 0 of 4" in log
 
 
 def test_null_field_fails_the_installed_run(magnetic_input, tmp_path):
@@ -145,6 +179,31 @@ def test_null_field_fails_the_installed_run(magnetic_input, tmp_path):
     run = cli(tmp_path, magnetic_input.name)
     assert run.returncode != 0 and "Field-line integration failed" in run.stderr
     assert_incomplete(resolved.paths)
+
+
+def test_bidirectional_terminal_progress(magnetic_input, tmp_path, monkeypatch, capsys):
+    cfg = json.loads(magnetic_input.read_text())
+    cfg["INTEGRATION"]["DOUBLE_LINE"] = True
+    cfg["SAMPLING"]["NPLANES"] = 1
+    magnetic_input.write_text(json.dumps(cfg))
+    resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    bars = []
+
+    def record_bar(**kwargs):
+        bar = tqdm(**kwargs)
+        bars.append(bar)
+        return bar
+
+    monkeypatch.setattr(workflow, "tqdm", record_bar)
+    workflow.run_poincare(resolved)
+    bar, = bars
+    assert bar.n == bar.total == 8
+    assert "Tracing field lines" in capsys.readouterr().err
+    log = (resolved.paths.logs / "poincare.log").read_text()
+    assert "Completed integrations: 8 of 8" in log
+    assert "Wall-terminated integrations: 4" in log
+    assert "Surfaces short of full integration: 2" in log
 
 
 def test_interrupted_output_leaves_stage_incomplete(magnetic_input, tmp_path, monkeypatch):
@@ -157,6 +216,23 @@ def test_interrupted_output_leaves_stage_incomplete(magnetic_input, tmp_path, mo
     with pytest.raises(KeyboardInterrupt):
         workflow.run_poincare(resolved)
     assert_incomplete(resolved.paths)
+    assert_failure_log(resolved.paths, "KeyboardInterrupt")
+
+
+def test_failed_manifest_publication_is_logged(magnetic_input, tmp_path, monkeypatch):
+    resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
+    publish = manifest._publish
+
+    def fail_on_completion(path, contents):
+        if json.loads(contents)["complete"]:
+            raise OSError("could not publish completion")
+        publish(path, contents)
+
+    monkeypatch.setattr(manifest, "_publish", fail_on_completion)
+    with pytest.raises(OSError, match="could not publish completion"):
+        workflow.run_poincare(resolved)
+    assert_incomplete(resolved.paths)
+    assert_failure_log(resolved.paths, "OSError: could not publish completion")
 
 
 def test_all_wall_terminations_prevent_completion(magnetic_input, tmp_path):
@@ -167,6 +243,8 @@ def test_all_wall_terminations_prevent_completion(magnetic_input, tmp_path):
     with pytest.raises(ValueError, match="No launch surface"):
         workflow.run_poincare(resolved)
     assert_incomplete(resolved.paths)
+    log = assert_failure_log(resolved.paths, "ValueError: No launch surface")
+    assert "Wall-terminated integrations: 4" in log
 
 
 def test_output_process_failure_cannot_reuse_archived_plane(magnetic_input, tmp_path, monkeypatch):
@@ -191,6 +269,7 @@ def test_output_process_failure_cannot_reuse_archived_plane(magnetic_input, tmp_
     with pytest.raises(IsADirectoryError, match="poincare_0001"):
         workflow.run_poincare(resolved, rerun=True)
     assert_incomplete(paths)
+    assert_failure_log(paths, "IsADirectoryError")
     archive, = paths.output_root.glob(".illiad/torus/archive-*/torus")
     assert snapshot(archive) == before
 
