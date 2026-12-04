@@ -2,8 +2,8 @@
 
 **Implementation status.** The Python modules `illiad.stages` and `illiad.manifest`
 implement stage paths, exclusive stage creation, parent manifest checks and
-manifest publication. Nested JSON configuration and inheritance are planned for
-PR #5. The Poincaré, flux and Boris commands still use their existing inputs and
+manifest publication. The Python API in `illiad.config` resolves nested JSON,
+stage defaults and selective inheritance. The Poincaré, flux and Boris commands still use their existing inputs and
 I/O conventions. PRs #6–8 will integrate the new infrastructure and remove the
 original mutable `illiad.io.IOHandler` after its callers migrate. The migration
 preserves the existing numerical array layouts, units and file formats.
@@ -13,8 +13,8 @@ preserves the existing numerical array layouts, units and file formats.
 Construct `StagePaths(name, profile=None, run=None, *, output_root=Path("output"))`
 at invocation time. A relative output root is anchored to the current working
 directory at construction. Path construction performs no searches or writes.
-The planned configuration resolver will pass `ANALYSIS.OUTPUT_ROOT` to this API
-and resolve relative external inputs against the invocation directory.
+The configuration resolver passes `ANALYSIS.OUTPUT_ROOT` to this API
+and resolves relative external inputs against the invocation directory.
 
 With the default root, the layout is
 
@@ -43,8 +43,8 @@ output/
             logs/
 ```
 
-Each stage writes its own manifest, data, plots and logs. The planned resolver
-will supply `ANALYSIS.NAME`, `ANALYSIS.PROFILE` and `ANALYSIS.RUN` to the path
+Each stage writes its own manifest, data, plots and logs. The resolver
+supplies `ANALYSIS.NAME`, `ANALYSIS.PROFILE` and `ANALYSIS.RUN` to the path
 constructor as applicable. Each identifier must be a single nonempty
 directory name. Accept names such as `IOTA3`, `LCFS32` and `trace-001`. Reject
 `.`, `..`, absolute or drive-qualified paths, and names containing a slash or
@@ -61,72 +61,223 @@ an ordered tuple of `ancestors` (magnetic first). After moving a tree, construct
 the same identities with the new output root. External paths stored by a caller
 in configuration retain their recorded values.
 
-## Planned Inputs and Numerical Parameters
+## Nested stage inputs
 
-The user keeps the original JSON under `inputs/`. Stages leave it untouched.
-These three abbreviated inputs illustrate the proposed namespaces.
+The v2 resolver accepts three stage labels. Each input requires an `ANALYSIS`
+object with `NAME` for `magnetic`, `NAME` and `PROFILE` for `flux_profile`, and
+all three identifiers (`NAME`, `PROFILE`, `RUN`) for `ion_transport`.
+The other input fields are optional. The examples in
+[input_files](../input_files) prefixed with `v2_` target the Python resolver.
+The v2 examples match the stage defaults for their scientific settings.
+The installed commands still read their existing flat examples.
 
-**Magnetic/Poincaré analysis**
+```python
+from illiad.config import resolve_config
 
-```json
-{
-  "ANALYSIS": {"NAME": "IOTA3"},
-  "MAGNETIC": {"CURRENT_TOR": 0.486, "CURRENT_HEL": 0.900, "ENABLE_ERRFIELD": true},
-  "INTEGRATION": {"SOLVER": "LSODA", "RTOL": 2.49e-12, "ATOL": 1e-9},
-  "SAMPLING": {"NLINES": 105, "NPLANES": 360}
-}
+resolved = resolve_config("inputs/trace001.json", stage="ion_transport",
+                          invocation_dir=working_directory)
+paths = resolved.paths
+configuration = resolved.configuration
 ```
 
-**Flux profile**
+Resolution reads the JSON, validates its contents and reads the required
+completed manifests. It does not create output, open logs, run solvers or
+publish a manifest. Each access to `resolved.configuration` returns a detached,
+JSON-native dictionary suitable for `start_stage`. The input path is available
+as `resolved.input_file`. The optional `ANALYSIS.OUTPUT_ROOT` defaults to
+`output`. It locates the tree at invocation time and lives in `resolved.paths`.
+The saved `ANALYSIS` section contains only the stage identifiers.
 
-```json
-{
-  "ANALYSIS": {"NAME": "IOTA3", "PROFILE": "LCFS32"},
-  "FLUX": {"LCFS_INDEX": 32, "NPHI": 20, "NTHETA": 180, "SMOOTH_FCTR": 1e-6}
-}
-```
+Relative input JSON paths, output roots and user-supplied external filenames
+are anchored to `invocation_dir` (default current working directory). Keep the
+input JSON outside the output root. Magnetic basis files, gradient scalar
+inputs and plasma field overrides must be readable. The resolver opens no
+arrays. It records resolved external paths. A relative plasma field reference
+in an effective transport configuration is relative to the profile's `data/`
+directory. Consequently `resolved.paths.ancestors[1].data / field_reference`
+locates either a profile field or an absolute external override after relocation.
 
-**Ion transport**
+### Magnetic analysis
 
-```json
-{
-  "ANALYSIS": {"NAME": "IOTA3", "PROFILE": "LCFS32", "RUN": "trace-001"},
-  "ION": {"ION_MASS": 6.941, "ION_TEMP": 2.0, "CHARGE_NUM": 1},
-  "PLASMA": {"ELECTRON_TEMP_EV": 50.0, "BACKGROUND_GAS_SPECIES": "He"},
-  "INTEGRATION": {"DT": 1e-8, "TMAX": 0.001},
-  "SAMPLING": {"NPHI": 120, "NTHETA": 90, "NPARTICLES_PER_EMITTER": 10},
-  "TRACKING": {"NPHI": 60, "NTHETA": 45, "NPARTICLES_PER_EMITTER": 1, "STRIDE": 13}
-}
-```
+| Section | Writable fields and defaults |
+| --- | --- |
+| `MAGNETIC` | `CURRENT_TOR=0.486`, `CURRENT_HEL=0.900` in kA, `CONFIG_TOR="default_toroidal"`, `CONFIG_HEL="default_helical"`, `ENABLE_ERRFIELD=true`. |
+| `MAGNETIC` files | `FIELD_FILE_TOR` and `FIELD_FILE_HEL` default to the NumPy mesh's 1 kA basis files, `input_files/It1000_Ih000_Iv000_1p000_1p000_64bit.npy` and `input_files/It000_Ih1000_Iv000_1p000_1p000_64bit.npy`. |
+| `INTEGRATION` | `SOLVER="LSODA"`, `RTOL=2.49e-12`, `ATOL=1e-8`, `SPINS=600`, `NTHREADS=-1`, `DOUBLE_LINE=false`. The supported solve_ivp methods are LSODA, RK45, RK23, DOP853, Radau and BDF. |
+| `SAMPLING` | `IC_PHI_DEG=306`, `IC_THETA_DEG=180`, `START_RADIUS=0.150`, `END_RADIUS=0.020` in metres, `NLINES=53`, `NPLANES=360`. |
 
-The resolver uses a stage-specific map of qualified keys, validates types and
-units, fills local defaults and computes derived settings before calling existing
-numerical routines. For example, `MAGNETIC.CURRENT_TOR` is in kA and supplies
-`CURRENT_TOR` for Poincaré or `TOROIDAL_CURRENT` for Boris. Flux reconstruction
-uses `FLUX.NPHI` to derive its toroidal planes. Transport maps `SAMPLING.NPHI` to
-`NPHI` for the number of toroidal launch angles and `TRACKING.NPHI` to
-`TRACK_NPHI` for trace selection.
-A shared leaf name never implies a shared setting.
+The seed line samples both radius endpoints from outside inward. The current
+inner-LCFS detector needs at least two seeds. Each spin spans a path length
+of 2π times the major radius. Positive worker counts specify workers, zero requests all
+CPUs and negative values subtract from the host count. The workflow must
+resolve the worker count on its execution host. Double lines combine forward
+and reverse traces for each seed. Computed toroidal planes in `SAMPLING.PHI_DEG`
+span one spacing through 360° inclusive, in computational coordinates.
+Counts are limited to 360 for the current degree-labelled plane files.
 
-## Planned Scientific Workflow Integration
+The fixed HIDRA `GEOMETRY` records `RMAJOR_M=0.72`, `RMINOR_M=0.19` and
+magnetic periodicity `[0,1,5]` in radial, poloidal and toroidal order.
+Each coil accepts two named presets. The manifest retains the selected names.
+At a fixed current, reversing a preset flips the sign of that coil's field.
 
-| Consumer | Read from completed ancestors | Resolve locally |
+| Key | Default preset and multiplier | Reverse preset and multiplier |
 | --- | --- | --- |
-| Flux profile | Magnetic currents, coil configurations, error-field setting, field geometry and Poincaré surfaces. Use the detected LCFS as the default selection. | Explicit surface selection, flux quadrature, reconstruction grid, interpolation and smoothing. |
-| Ion transport | Magnetic configuration and geometry from the magnetic ancestor. Use the profile's selected LCFS and the density and electric fields required by the run. | Ion properties, plasma parameters, collision choices, timestep, duration, emitter sampling and trace selection. |
+| `CONFIG_TOR` | `default_toroidal`, +0.9448 | `reverse_toroidal`, −0.9448 |
+| `CONFIG_HEL` | `default_helical`, −0.955 × 0.9448 | `reverse_helical`, +0.955 × 0.9448 |
 
-Copy only the settings and results named for the consuming stage. An explicit
-profile selection must index an available surface on the required planes. Record
-the selection so transport uses the same surface. Reject transport inputs that
-contradict it. Reject conflicting upstream magnetic settings and incompatible
-field grids, checking axis order, coordinates, extent and periodicity as required
-by the consuming routine. Different emitter and flux sampling counts are valid.
+The v2 adapter `illiad.mesh.load_magnetic_field(mesh, configuration["MAGNETIC"])`
+passes each basis filename, signed multiplier and current in kA to the mesh loader.
+The standalone Biot–Savart fieldsolver takes coil currents in amperes.
 
-A stage may support an explicit upstream file path for a named input. Resolve
-relative overrides against the invocation directory, verify the file is readable
-and compatible with the expected field, grid and LCFS where applicable, and
-record the effective path in the consumer's configuration. An override does not
-bypass parent completion.
+### Flux profile
+
+| Section | Writable fields and defaults |
+| --- | --- |
+| `FLUX` | `PRODUCT="fields"` resolves reconstruction, the scalar grid and the electric gradient. Set `PRODUCT="reconstruction"` for integrated surfaces alone. `LCFS_INDEX=null` (the default) uses `results.DETECTED_LCFS_INDEX` from the completed magnetic manifest. An explicit integer selects an available surface. `NPHI=20`, `NTHETA=180`, `MAX_SUBSETS=4`, `SPLINE_SMOOTHING=1e-6`, `INTEGRATE_EPSABS=0.01`, `INTEGRATE_EPSREL=0.01`, `PLOT_ALL=true`, `BIG_MESH=true`. |
+| `INTERPOLATION` grid | `NPHI=360` supplies the full-torus scalar and gradient grid. Radial and poloidal dimensions come from the loaded magnetic mesh. Periodic gradient differences need at least three angles. |
+| `INTERPOLATION` profile | `MODE="3d"` (also `"2d"`), `ALPHA=1.0`, `GUESS_PHI_INDEX=-3` (rank in the sorted reconstruction profiles), `INV_SURF_INDICES=[]`, `DEBUG=true` (show the chosen profile plot). |
+| `INTERPOLATION` RBF | `RBF_KERNEL="multiquadric"`, `RBF_NEIGHBORS=128` (null uses all points), `RBF_SMOOTHING=1.0`, `RBF_EPSILON=1000.0`, `RBF_QUERY_BATCH_SIZE=512`. Other supported kernels are linear, thin_plate_spline, cubic, quintic, inverse_multiquadric, inverse_quadratic and gaussian. |
+| `INTERPOLATION` 3-D fit only | `RBF_PHI_HALF_WINDOW=2`, `RBF_PHI_SCALE=0.72` m per radian, `RBF_POINTS_PER_SURFACE_PER_PHI=72`. The full window must fit the available magnetic source planes. |
+| `GRADIENT` | `FILTER_OUTSIDE_LCFS=true`. When enabled, `FILTER_BUFFER_M` defaults to 0.005 m. Optional `INPUT_FIELD_FILE` supplies an existing scalar array for the gradient and skips the fit. Only the interpolation grid count applies in that case. |
+
+Both profile products record `FLUX.SURFACE_FIT="spline"` as read-only provenance.
+`FLUX.SPLINE_SMOOTHING` sets the nonnegative FITPACK residual budget for the
+surface contour. The installed flat flux CLI calls this parameter `SMOOTH_FCTR`.
+`INTERPOLATION.RBF_SMOOTHING` controls the subsequent scalar-grid fit.
+
+`FLUX.NTHETA` samples each fitted surface. `FLUX.PHI_DEG` lists the
+reconstruction planes, and `INTERPOLATION.PHI_DEG` lists the scalar and
+electric-field target planes. Reconstruction and transport emitters select
+discrete Poincaré planes, so their counts must divide the magnetic plane count.
+Interpolation targets sample one spacing through 360° inclusive and can exceed
+360 planes. For example, 180 magnetic planes support 20 reconstruction planes
+and a 360-plane target grid. PR #7 must decouple the legacy interpolator's
+crossing-file lookup and the exterior mask's LCFS lookup from target angles
+before running such profiles. Reconstruction-only inputs omit the
+interpolation and gradient sections. Arbitrary plane lists are outside this
+schema because the current interpolator infers uniform reconstruction angles
+when it maps between grids of different lengths.
+
+### Ion transport
+
+| Section | Writable fields and defaults |
+| --- | --- |
+| `ION` | `ION_MASS=6.941` amu, `ION_TEMP=2.0` eV, `CHARGE_NUM=1` in elementary charges. |
+| `PLASMA` | `BACKGROUND_GAS_SPECIES="He"`, `NEUTRAL_GAS_TEMP_EV=0.025`, `NEUTRAL_GAS_DENSITY=3e18`, `PLASMA_DENSITY=5e18` in m⁻³. Species come from `illiad.utilities.physical_constants.SPECIES_MASS_AMU`. |
+| `PLASMA` potential | `ELECTRON_TEMP_EV=50.0`, `ION_ELECTRON_SAT_CURRENT_RATIO=0.5`. Alternatively, supply `PLASMA_POTENTIAL` in volts and omit both calculation inputs. |
+| `PLASMA` fields | Optional `FIELD_FILE_ELECTRIC` and `FIELD_FILE_DENSITY` explicitly replace the corresponding profile products. Electric input is required for the field and emitter normals. A density file is required for either ion-ion operator. |
+| `COLLISIONS` | Both operators default to JSON `null` (disabled). Set `ION_NEUTRAL` to `"langevin"` or `"viscous_drag"` and `ION_ION` to `"fokker_planck"` or `"linear_fp"` to enable them independently. Booleans and off-string aliases are rejected at input. |
+| `INTEGRATION` | `DT=1e-8` s and `TMAX=0.001` s. |
+| `SAMPLING` | `NPHI=120`, `NTHETA=60`, `NPARTICLES_PER_EMITTER=10`, `DELTRS=[0.0]` (signed shell offsets in metres). |
+| `TRACKING` | `NPHI=60`, `NTHETA=30`, `NPARTICLES_PER_EMITTER=1`, `STRIDE=15` integration updates. When reducing the emitter grid, select tracking counts that fit it. |
+
+Resolution records the background mass in amu and the input or calculated
+potential with its source. The calculated voltage is
+`0.5 × T_e × ln[m_gas / (2π × m_e × current_ratio)]`, with electron temperature
+in eV and both masses in kg.
+The current Fokker–Planck operator specifically models singly charged lithium
+of mass 6.941 amu on helium. Selecting a different ion or background with
+that operator raises a configuration error. Each density scale applies to its
+active collision family. Only Langevin uses the neutral gas temperature.
+Explicitly supplying inactive scales or temperatures raises a qualified error.
+
+Emitters occupy every requested toroidal launch plane, shell and poloidal
+angle. The poloidal samples are at `360*j/NTHETA` degrees starting at zero.
+The effective settings include launch angles, emitter count and particle count.
+Tracking uses the first shell. For each of the phi, theta and particle-copy
+axes, it selects rounded, evenly spaced indices from zero to the last
+available index (a single selection uses zero). The effective tracking section
+records the selected toroidal angles and number of tracked particles.
+
+Boris performs up to `int(TMAX // DT)` updates. The resolver records that bound
+as `MAX_UPDATES` and includes the initial state in `MAX_TIME_LEVELS`. Trace
+output saves the initial state, every stride and the final position once.
+`TRACKING.MAX_SAVED_LEVELS` bounds the trace length. Early wall termination
+determines the actual final update and saved times. With the CLI defaults,
+floating-point floor division gives 99,999 updates and 100,000 time levels.
+The legacy CLI's log expression `int(TMAX / DT)` gives 100,000.
+
+### Ancestor handoffs and validation
+
+| Producer | Contract for consumers |
+| --- | --- |
+| Completed magnetic stage | Supply the effective `ANALYSIS`, `MAGNETIC`, `GEOMETRY` and `SAMPLING` metadata. Publish `results.DETECTED_LCFS_INDEX` and `results.AVAILABLE_SURFACE_INDICES` as zero-based integer indices into the saved surfaces. The list contains distinct candidates below `NLINES` and includes the detection. |
+| Completed profile | Record the effective `FLUX.LCFS_INDEX` and publish the same index as `results.SELECTED_LCFS_INDEX`. For a field-producing profile, record `INTERPOLATION.NPHI` and its `PHI_DEG` coordinates. Publish the available `results.FIELD_FILE_ELECTRIC` and `results.FIELD_FILE_DENSITY` as filenames relative to the profile's `data/`. |
+
+Flux copies magnetic settings and geometry. It can select any surface the
+magnetic result lists. Transport copies magnetic settings from the magnetic
+ancestor, checks the profile's copy for conflicts, and takes the selection,
+field grid and applicable field references from the profile. The input schemas
+reject attempts to set these inherited quantities in a child. Reconstruction
+resolution, RBF parameters, Poincaré integration controls and emitter/trace
+resolutions never propagate implicitly. A reconstruction-only
+profile supplies the surface selection. Transport then requires explicit external
+paths for every active field, and the field grids must be verified by the workflow.
+
+Malformed JSON, duplicate keys, unknown fields, unsafe identities, non-finite
+numbers, invalid types or ranges and contradictory options raise
+`illiad.config.ConfigError`. Errors identify the relevant key or manifest.
+Counts require JSON integers. Inheritance checks stage and schema version,
+completion, identity, metadata consistency, surface membership, plane
+coordinates and file readability. PRs #6–8 must verify usable crossings on
+each required plane, actual LCFS availability, basis normalization, array axis
+order, shapes, extents and periodicity, including compatibility of external
+overrides with the chosen profile. The scalar field layout is (phi, theta, r)
+and the electric field layout is (XYZ component, r, theta, phi). Boris reuses
+magnetic interpolation weights and sector indices for full-torus plasma fields.
+A list of valid metadata values alone cannot establish these array properties.
+
+### Default provenance
+
+The v2 scientific defaults intentionally follow the three v2 examples.
+The flat flux CLI uses 720 poloidal reconstruction samples and disables the
+exterior gradient mask (0.01 m buffer when enabled). V2 uses 180 samples and
+enables the mask with a 0.005 m buffer. The flat Boris CLI uses 2 eV electrons,
+Langevin and Fokker–Planck collisions, a 180 × 120 emitter grid with five copies,
+and a 180 × 120 tracking grid with one copy every 13 updates. V2 uses 50 eV
+electrons and disables both collision operators by default. It launches ten
+copies on a 120 × 60 grid and tracks one copy on a 60 × 30 grid every 15 updates.
+
+### Differences found in the v1 inventory
+
+- The Poincaré constructor defaults to `RTOL=1e-6`, `ATOL=1e-16` and 100 spins.
+  The CLI supplies the values above. Its example uses 324°, 105 lines, 1000
+  spins and `ATOL=1e-9`.
+- The flux commands default to a helical current of 0.790 kA and LCFS 30.
+  The flux examples use 0.900 kA and LCFS 19. In v2 both currents and the
+  detection come from the magnetic stage. The reconstruction example uses
+  180 theta points, three subsets and relative tolerance 0.005. The spline
+  and quadrature method defaults are overridden by the CLI.
+- The legacy flux commands log magnetic filenames but call both loaders with
+  their built-in paths. The island algorithm and histogram bin inputs never
+  select an algorithm in the calculator. The gradient CLI's `NTHETA`,
+  `SMALLEST_ISLAND_INDEX` and `MAX_SUBSETS` never set interpolation-grid sizes
+  or island selection. The sampling density of the 3-D fit and its exterior mask also
+  differ between the gradient example and CLI (48 versus 128 neighbors, 720
+  versus 72 source points per surface/plane, mask enabled versus disabled).
+- Boris calls the Poincaré current scales `TOROIDAL_CURRENT` and
+  `HELICAL_CURRENT`. Its flat `NPHI` counts emitter planes and `TRACK_NPHI`
+  selects traces. The example uses 50 eV electron temperature, plasma density
+  10¹⁸ m⁻³, a 120 × 90 emitter grid and ten particles per
+  emitter. Its hard-coded LCFS and filenames are run-specific. The default electron density in
+  `Boris.setConditions` is 10¹⁸ m⁻³ and `Boris.run` defaults to disabled
+  collision operators. The flat CLI defaults to 2 eV electron temperature,
+  enables Langevin and Fokker–Planck collisions and saves traces every 13 updates.
+- The NumPy mesh alone recognizes the `ideal_*` coil presets. A numeric
+  multiplier works on both backends. The legacy collision selector accepts
+  false, null and strings such as `"off"` or `"none"` for a disabled operator.
+  Collision formulae retain their existing mass and temperature conventions.
+  In particular, the linear operator uses the background mass set by
+  `Boris.setConditions`; PR #8 should distinguish that mass from the test-ion
+  mass when wiring the workflow.
+
+To extend the interface, add a field and validator to its consuming stage in
+`illiad/_config_schema.py`, identify the numerical argument that consumes it,
+and test its effective value. Add an explicit handoff in `illiad/config.py`
+when another stage needs it. Keep runtime scientific results in the producer's
+manifest. The staged CLI helper `illiad.cli._config.parse_stage_args` captures
+the invocation directory and parses an input path and optional intentional
+rerun flag for future entry points.
 
 ## Manifests and Completion
 
@@ -145,26 +296,27 @@ metadata looks like this.
 ```
 
 The caller supplies `configuration` and `results` as JSON objects with string
-keys, arrays, strings, finite numbers, booleans and null. The future resolver
-will supply effective settings, including inherited values, defaults, derived
+keys, arrays, strings, finite numbers, booleans and null. The resolver
+supplies effective settings, including inherited values, defaults, derived
 settings and resolved input paths. Results can include a detected or selected
 LCFS index. Numerical arrays belong in `data/`.
 
-The following Python example assumes `IOTA3` already has a completed magnetic
-manifest. The workflow supplies the two example functions and verifies its own
-required products.
+The following workflow example assumes the magnetic parent already has a
+completed manifest. The workflow supplies the calculation and verification
+functions. Its verification returns the selected index and applicable field
+references after checking the products.
 
 ```python
 from illiad.manifest import read_manifest, start_stage
-from illiad.stages import StagePaths
+from illiad.config import resolve_config
 
-profile = StagePaths("IOTA3", "LCFS32")
-with start_stage(profile, {"FLUX": {"LCFS_INDEX": 32}}) as attempt:
-    calculate_profile(profile.data)
-    results = verify_profile_products(profile.data)
+profile = resolve_config("inputs/flux_LCFS32.json", "flux_profile")
+with start_stage(profile.paths, profile.configuration) as attempt:
+    calculate_profile(profile)
+    results = verify_profile_products(profile)
     attempt.mark_complete(results)
 
-metadata = read_manifest(profile)
+metadata = read_manifest(profile.paths)
 ```
 
 `start_stage` checks the target and validates the schema, stage type and completion
@@ -220,11 +372,10 @@ previous run, first confirm it completed, keep writers stopped, move any partial
 target aside, and restore the archived stage directory as a unit to its original
 path. This keeps the manifest paired with the products it describes.
 
-**Open decision for the flux-profile implementation.** Define the required
-products for each supported flux workflow before implementing its completion
-check. In particular, specify when reconstruction alone suffices and when
-interpolated scalar and electric-field arrays are required. Directory existence
-or the success of one substep cannot establish completion.
+**Open decision for PR #7.** Define the files and numerical checks needed to
+publish each `FLUX.PRODUCT` as complete. In particular, establish whether an
+external gradient input also qualifies as the normalized density field for
+Boris. A completed producer must identify each field's role explicitly.
 
 Experimental SOL tracing and stitching, new background-plasma models and the
 NVIDIA Warp implementation are outside the initial JOSS release. A later stage

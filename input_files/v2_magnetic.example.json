@@ -1,0 +1,21 @@
+{
+  "ANALYSIS": {
+    "NAME": "EXAMPLE_BFIELD"
+  },
+  "MAGNETIC": {
+    "CURRENT_TOR": 0.486,
+    "CURRENT_HEL": 0.900,
+    "ENABLE_ERRFIELD": true
+  },
+  "SAMPLING": {
+    "IC_PHI_DEG": 306.0,
+    "IC_THETA_DEG": 180.0,
+    "NLINES": 53,
+    "NPLANES": 360
+  },
+  "INTEGRATION": {
+    "SOLVER": "LSODA",
+    "RTOL": 2.49e-12,
+    "ATOL": 1e-8
+  }
+}

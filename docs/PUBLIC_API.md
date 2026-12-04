@@ -28,6 +28,14 @@ Numerical results also depend on scientific inputs, dependency versions,
 stochastic sampling, and hardware; the version contract does not promise
 bitwise-identical output.
 
+## v2 stage configuration
+
+`illiad.config.resolve_config(input_file, stage, invocation_dir=None)` returns
+a `ResolvedConfig` exposing stage paths, the source filename and a JSON-native
+effective configuration. Invalid inputs or ancestors raise `ConfigError`.
+The stage schemas and validation boundaries are documented in
+[the I/O contract](IO_ARCHITECTURE.md#nested-stage-inputs).
+
 ## Installed Commands
 
 | Command | Status | Purpose | Configuration |

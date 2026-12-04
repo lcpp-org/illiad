@@ -1,0 +1,20 @@
+{
+  "ANALYSIS": {
+    "NAME": "EXAMPLE_BFIELD",
+    "PROFILE": "EXAMPLE_PROFILE"
+  },
+  "FLUX": {
+    "LCFS_INDEX": null,
+    "NPHI": 20,
+    "NTHETA": 180,
+    "SPLINE_SMOOTHING": 1e-6
+  },
+  "INTERPOLATION": {
+    "NPHI": 360,
+    "MODE": "3d"
+  },
+  "GRADIENT": {
+    "FILTER_OUTSIDE_LCFS": true,
+    "FILTER_BUFFER_M": 0.005
+  }
+}

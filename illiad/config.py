@@ -1,0 +1,385 @@
+"""Read-only configuration resolution for the v2 scientific workflows."""
+
+from dataclasses import dataclass, field
+import json
+import math
+from pathlib import Path, PureWindowsPath
+
+from . import _config_schema as schema
+from ._config_schema import ConfigError
+from .manifest import ManifestError, read_manifest
+from .stages import StagePaths, StageType, _validate_name
+from .utilities import physical_constants as constants
+
+__all__ = ["ConfigError", "ResolvedConfig", "resolve_config"]
+
+
+@dataclass(frozen=True)
+class ResolvedConfig:
+    """Immutable snapshot. Each configuration access returns a fresh JSON object."""
+
+    paths: StagePaths
+    input_file: Path
+    _json: str = field(repr=False)
+
+    @property
+    def configuration(self) -> dict:
+        return json.loads(self._json)
+
+
+class _Pairs(list):
+    """Keep JSON object pairs until their full key paths are known."""
+
+
+def _unpack(value, key=""):
+    if isinstance(value, _Pairs):
+        obj = {}
+        for name, item in value:
+            path = f"{key}.{name}" if key else name
+            if name in obj:
+                raise ConfigError(f"Duplicate key {path}")
+            obj[name] = _unpack(item, path)
+        return obj
+    if isinstance(value, list):
+        return [_unpack(item, f"{key}[{i}]") for i, item in enumerate(value)]
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ConfigError(f"{key} requires a finite number")
+    return value
+
+
+def _read_input(path):
+    try:
+        with path.open(encoding="utf-8") as stream:
+            return _unpack(json.load(stream, object_pairs_hook=_Pairs))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
+
+
+def _identity(stage):
+    names = ["NAME"]
+    if stage != StageType.MAGNETIC:
+        names.append("PROFILE")
+    if stage == StageType.ION_TRANSPORT:
+        names.append("RUN")
+    return {name: (schema.string, schema.REQUIRED) for name in names}
+
+
+def _resolve_path(path, key):
+    try:
+        return path.resolve()
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise ConfigError(f"{key}: {exc}") from exc
+
+
+def _stage_paths(analysis, base):
+    root = _resolve_path(base / analysis.pop("OUTPUT_ROOT"), "ANALYSIS.OUTPUT_ROOT")
+    for key, value in analysis.items():
+        try:
+            _validate_name(value)
+        except ValueError as exc:
+            raise ConfigError(f"ANALYSIS.{key}: {exc}") from exc
+    try:
+        return StagePaths(analysis["NAME"], analysis.get("PROFILE"), analysis.get("RUN"),
+                          output_root=root)
+    except ValueError as exc:
+        raise ConfigError(f"ANALYSIS.NAME: {exc}") from exc
+
+
+def _readable_file(path, key):
+    try:
+        if not path.is_file():
+            raise ConfigError(f"{key}: expected a readable file at {path}")
+        with path.open("rb"):
+            pass
+    except OSError as exc:
+        raise ConfigError(f"{key}: {exc}") from exc
+
+
+def _external_file(value, base, key):
+    path = Path(value)
+    if base is None and not path.is_absolute():
+        raise ConfigError(f"{key} must record the resolved absolute external path")
+    path = _resolve_path(base / path if base is not None else path, key)
+    _readable_file(path, key)
+    return str(path)
+
+
+def _magnetic_files(magnetic, base):
+    for key in ("FIELD_FILE_TOR", "FIELD_FILE_HEL"):
+        magnetic[key] = _external_file(magnetic[key], base, f"MAGNETIC.{key}")
+    return magnetic
+
+
+def _geometry():
+    return {"RMAJOR_M": 0.72, "RMINOR_M": 0.19, "MAGNETIC_PERIODICITY": [0, 1, 5]}
+
+
+def _phi_grid(count):
+    return [360.0 * i / count for i in range(1, count + 1)]
+
+
+def _magnetic(config, base):
+    sampling = config["SAMPLING"]
+    if not sampling["END_RADIUS"] < sampling["START_RADIUS"] <= _geometry()["RMINOR_M"]:
+        raise ConfigError("SAMPLING.START_RADIUS must exceed SAMPLING.END_RADIUS and fit inside the vessel")
+    _magnetic_files(config["MAGNETIC"], base)
+    config["GEOMETRY"] = _geometry()
+    sampling["PHI_DEG"] = _phi_grid(sampling["NPLANES"])
+
+
+def _ancestor(paths):
+    try:
+        document = read_manifest(paths)
+        identity = schema.section(document["configuration"].get("ANALYSIS"),
+                                  _identity(paths.stage), "configuration.ANALYSIS")
+        for name, identifier in identity.items():
+            if identifier != getattr(paths, name.lower()):
+                raise ConfigError(f"configuration.ANALYSIS.{name} conflicts with the stage directory")
+        return document["configuration"], document["results"]
+    except (ManifestError, OSError, ConfigError) as exc:
+        raise ConfigError(f"Ancestor {paths.directory}: {exc}") from exc
+
+
+def _member(obj, name, key):
+    if not isinstance(obj, dict) or name not in obj:
+        raise ConfigError(f"{key}.{name} is required")
+    return obj[name]
+
+
+def _read_geometry(parent):
+    geometry = parent.get("GEOMETRY")
+    expected = _geometry()
+    if not isinstance(geometry, dict) or geometry.keys() != expected.keys():
+        raise ConfigError("configuration.GEOMETRY requires RMAJOR_M, RMINOR_M and MAGNETIC_PERIODICITY")
+    for key in ("RMAJOR_M", "RMINOR_M"):
+        schema.positive(geometry[key], f"GEOMETRY.{key}")
+    schema.array(schema.index)(geometry["MAGNETIC_PERIODICITY"], "GEOMETRY.MAGNETIC_PERIODICITY")
+    if geometry != expected:
+        raise ConfigError("configuration.GEOMETRY differs from the supported HIDRA geometry")
+    return geometry
+
+
+def _saved_grid(section, name, count_key, validate_count):
+    count = validate_count(_member(section, count_key, name), f"{name}.{count_key}")
+    angles = schema.array(schema.number)(_member(section, "PHI_DEG", name), f"{name}.PHI_DEG")
+    if len(angles) != count or angles != _phi_grid(count):
+        raise ConfigError(f"Ancestor {name}.PHI_DEG conflicts with {name}.{count_key}")
+    return count
+
+
+def _read_magnetic_metadata(config, paths):
+    parent, results = _ancestor(paths)
+    magnetic = schema.section(parent.get("MAGNETIC"), schema.MAGNETIC, "MAGNETIC", effective=True)
+    config["MAGNETIC"] = _magnetic_files(magnetic, None)
+    config["GEOMETRY"] = _read_geometry(parent)
+    sampling = parent.get("SAMPLING")
+    nlines = schema.seed_lines(_member(sampling, "NLINES", "SAMPLING"), "SAMPLING.NLINES")
+    nplanes = _saved_grid(sampling, "SAMPLING", "NPLANES", schema.planes)
+    available = schema.array(schema.index)(results.get("AVAILABLE_SURFACE_INDICES"),
+                                           "results.AVAILABLE_SURFACE_INDICES")
+    if len(set(available)) != len(available) or any(i >= nlines for i in available):
+        raise ConfigError("results.AVAILABLE_SURFACE_INDICES requires distinct indices below SAMPLING.NLINES")
+    detected = schema.index(results.get("DETECTED_LCFS_INDEX"), "results.DETECTED_LCFS_INDEX")
+    if detected not in available:
+        raise ConfigError("results.DETECTED_LCFS_INDEX must occur in results.AVAILABLE_SURFACE_INDICES")
+    return available, detected, nplanes
+
+
+def _use_source_planes(section, name, nplanes):
+    count = section["NPHI"]
+    if nplanes % count:
+        raise ConfigError(f"{name}.NPHI requests angles absent from the magnetic SAMPLING.NPLANES grid")
+    section["PHI_DEG"] = _phi_grid(count)
+
+
+def _inactive(section, supplied, keys, name, reason):
+    for key in keys:
+        if key in supplied:
+            raise ConfigError(f"{name}.{key} is unused {reason}")
+        section.pop(key, None)
+
+
+def _flux(config, raw, base, available, detected, nplanes):
+    flux = config["FLUX"]
+    flux["SURFACE_FIT"] = "spline"
+    if flux["LCFS_INDEX"] is None:
+        flux["LCFS_INDEX"] = detected
+    selected = flux["LCFS_INDEX"]
+    if selected not in available:
+        raise ConfigError("FLUX.LCFS_INDEX is absent from results.AVAILABLE_SURFACE_INDICES")
+    _use_source_planes(flux, "FLUX", nplanes)
+    if flux["PRODUCT"] == "reconstruction":
+        for name in ("INTERPOLATION", "GRADIENT"):
+            if name in raw:
+                raise ConfigError(f"{name} requires FLUX.PRODUCT set to fields")
+            del config[name]
+        return
+
+    interp = config["INTERPOLATION"]
+    options = raw.get("INTERPOLATION", {})
+    grad = config["GRADIENT"]
+    if not grad["FILTER_OUTSIDE_LCFS"]:
+        _inactive(grad, raw.get("GRADIENT", {}), ("FILTER_BUFFER_M",), "GRADIENT",
+                  "when GRADIENT.FILTER_OUTSIDE_LCFS is false")
+
+    if "INPUT_FIELD_FILE" in grad:
+        grad["INPUT_FIELD_FILE"] = _external_file(grad["INPUT_FIELD_FILE"], base, "GRADIENT.INPUT_FIELD_FILE")
+        _inactive(interp, options, (*schema.FIT, *schema.FIT_3D), "INTERPOLATION",
+                  "with GRADIENT.INPUT_FIELD_FILE")
+    else:
+        if interp["MODE"] == "2d":
+            _inactive(interp, options, schema.FIT_3D, "INTERPOLATION", "in 2d mode")
+        elif 2 * interp["RBF_PHI_HALF_WINDOW"] + 1 > nplanes:
+            raise ConfigError("INTERPOLATION.RBF_PHI_HALF_WINDOW exceeds the available magnetic source planes")
+        if not -flux["NPHI"] <= interp["GUESS_PHI_INDEX"] < flux["NPHI"]:
+            raise ConfigError("INTERPOLATION.GUESS_PHI_INDEX is outside the sorted FLUX.NPHI profiles")
+        excluded = interp["INV_SURF_INDICES"]
+        if selected in excluded or any(i not in available for i in excluded):
+            raise ConfigError("INTERPOLATION.INV_SURF_INDICES must identify available surfaces other than the LCFS")
+    interp["PHI_DEG"] = _phi_grid(interp["NPHI"])
+
+
+def _profile_field(results, key, paths):
+    label = f"results.{key}"
+    value = schema.string(results.get(key), label)
+    path = Path(value)
+    if path.is_absolute() or '..' in path.parts or PureWindowsPath(value).drive or '\\' in value:
+        raise ConfigError(f"{label} must be relative to the profile data directory")
+    source = paths.data / path
+    if not _resolve_path(source, label).is_relative_to(_resolve_path(paths.directory, label) / "data"):
+        raise ConfigError(f"{label} escapes the profile data directory")
+    _readable_file(source, label)
+    return path.as_posix()
+
+
+def _transport_parent(config, paths, base, available):
+    parent, results = _ancestor(paths)
+    magnetic = schema.section(parent.get("MAGNETIC"), schema.MAGNETIC, "MAGNETIC", effective=True)
+    if magnetic != config["MAGNETIC"] or _read_geometry(parent) != config["GEOMETRY"]:
+        raise ConfigError(f"{paths.manifest}: profile MAGNETIC or GEOMETRY conflicts with magnetic ancestor")
+    product = schema.flux_product(
+        _member(parent.get("FLUX"), "PRODUCT", "configuration.FLUX"), "configuration.FLUX.PRODUCT"
+    )
+    if product == "fields":
+        count = _saved_grid(parent.get("INTERPOLATION"), "INTERPOLATION", "NPHI", schema.interpolation_planes)
+        config["INTERPOLATION"] = {"NPHI": count, "PHI_DEG": _phi_grid(count)}
+    selected = schema.index(results.get("SELECTED_LCFS_INDEX"), "results.SELECTED_LCFS_INDEX")
+    profile_index = _member(parent.get("FLUX"), "LCFS_INDEX", "configuration.FLUX")
+    if selected != schema.index(profile_index, "configuration.FLUX.LCFS_INDEX") or selected not in available:
+        raise ConfigError("results.SELECTED_LCFS_INDEX conflicts with FLUX.LCFS_INDEX or available surfaces")
+    config["FLUX"] = {"LCFS_INDEX": selected}
+    plasma = config["PLASMA"]
+    for key in ("FIELD_FILE_ELECTRIC", "FIELD_FILE_DENSITY"):
+        if key == "FIELD_FILE_DENSITY" and config["COLLISIONS"]["ION_ION"] is None:
+            if key in plasma:
+                raise ConfigError(f"PLASMA.{key} requires COLLISIONS.ION_ION")
+        elif key in plasma:
+            source = Path(_external_file(plasma[key], base, f"PLASMA.{key}"))
+            data = _resolve_path(paths.data, f"PLASMA.{key}")
+            plasma[key] = source.relative_to(data).as_posix() if source.is_relative_to(data) else str(source)
+        elif product == "fields":
+            plasma[key] = _profile_field(results, key, paths)
+        else:
+            raise ConfigError(f"PLASMA.{key} is required with a reconstruction-only profile")
+
+    if "FIELD_FILE_DENSITY" in plasma:
+        electric = paths.data / plasma["FIELD_FILE_ELECTRIC"]
+        density = paths.data / plasma["FIELD_FILE_DENSITY"]
+        if electric.samefile(density):
+            raise ConfigError("PLASMA.FIELD_FILE_DENSITY and PLASMA.FIELD_FILE_ELECTRIC require distinct arrays")
+
+
+def _plasma(config, supplied):
+    plasma = config["PLASMA"]
+    models = config["COLLISIONS"]
+    if models["ION_ION"] is None:
+        _inactive(plasma, supplied, ("PLASMA_DENSITY",), "PLASMA", "without ion-ion collisions")
+    if models["ION_NEUTRAL"] is None:
+        _inactive(plasma, supplied, ("NEUTRAL_GAS_DENSITY",), "PLASMA", "without ion-neutral collisions")
+    if models["ION_NEUTRAL"] != "langevin":
+        _inactive(plasma, supplied, ("NEUTRAL_GAS_TEMP_EV",), "PLASMA", "without Langevin collisions")
+    mass = constants.get_species_mass_amu(plasma["BACKGROUND_GAS_SPECIES"])
+    plasma["M_GAS_AMU"] = mass
+    if "PLASMA_POTENTIAL" in plasma:
+        _inactive(plasma, supplied, ("ELECTRON_TEMP_EV", "ION_ELECTRON_SAT_CURRENT_RATIO"),
+                  "PLASMA", "with explicit PLASMA.PLASMA_POTENTIAL")
+        plasma["POTENTIAL_SOURCE"] = "input"
+    else:
+        ratio = plasma["ION_ELECTRON_SAT_CURRENT_RATIO"]
+        mass_ratio = mass * constants.KG_PER_AMU / (2 * math.pi * constants.ELECTRON_MASS_KG)
+        potential = plasma["ELECTRON_TEMP_EV"] * 0.5 * (math.log(mass_ratio) - math.log(ratio))
+        plasma["PLASMA_POTENTIAL"] = schema.number(potential, "PLASMA.PLASMA_POTENTIAL")
+        plasma["POTENTIAL_SOURCE"] = "calculated"
+
+
+def _transport(config, raw, nplanes):
+    _plasma(config, raw.get("PLASMA", {}))
+    if config["COLLISIONS"]["ION_ION"] == "fokker_planck":
+        ion = config["ION"]
+        if (ion["ION_MASS"] != 6.941 or ion["CHARGE_NUM"] != 1
+                or config["PLASMA"]["BACKGROUND_GAS_SPECIES"] not in ("He", "He-4")):
+            raise ConfigError("COLLISIONS.ION_ION fokker_planck uses fixed Li+ and He masses and charges")
+    sampling = config["SAMPLING"]
+    _use_source_planes(sampling, "SAMPLING", nplanes)
+    if not sampling["DELTRS"]:
+        raise ConfigError("SAMPLING.DELTRS requires at least one offset in metres")
+    sampling["N_EMITTERS"] = len(sampling["DELTRS"]) * sampling["NPHI"] * sampling["NTHETA"]
+    sampling["N_PARTICLES"] = sampling["N_EMITTERS"] * sampling["NPARTICLES_PER_EMITTER"]
+    tracking = config["TRACKING"]
+    for key in ("NPHI", "NTHETA", "NPARTICLES_PER_EMITTER"):
+        if tracking[key] > sampling[key]:
+            raise ConfigError(f"TRACKING.{key} exceeds SAMPLING.{key} and would repeat particle IDs")
+    n = tracking["NPHI"]
+    step = (sampling["NPHI"] - 1) / max(1, n - 1)
+    indices = [round(i * step) for i in range(n)]
+    tracking["PHI_DEG"] = [sampling["PHI_DEG"][i] for i in indices]
+    tracking["N_TRACKED"] = tracking["NPHI"] * tracking["NTHETA"] * tracking["NPARTICLES_PER_EMITTER"]
+    integration = config["INTEGRATION"]
+    quotient = integration["TMAX"] // integration["DT"]
+    if not math.isfinite(quotient):
+        raise ConfigError("INTEGRATION.TMAX and INTEGRATION.DT produce a non-finite update count")
+    updates = int(quotient)
+    integration["MAX_UPDATES"] = updates
+    integration["MAX_TIME_LEVELS"] = updates + 1
+    stride = tracking["STRIDE"]
+    tracking["MAX_SAVED_LEVELS"] = 1 + (updates + stride - 1) // stride
+
+
+def resolve_config(
+    input_file: str | Path, stage: StageType | str, invocation_dir: str | Path | None = None
+) -> ResolvedConfig:
+    """Resolve nested JSON against the invocation directory and completed ancestors.
+
+    No stage is created or claimed. The caller can pass the returned
+    `configuration` dictionary directly to `manifest.start_stage`.
+    """
+    try:
+        stage = StageType(stage)
+    except ValueError as exc:
+        raise ConfigError(f"Unknown stage {stage!r}") from exc
+    base = Path.cwd() if invocation_dir is None else _resolve_path(Path(invocation_dir), "invocation_dir")
+    path = _resolve_path(base / input_file, "input_file")
+    raw = _read_input(path)
+    if not isinstance(raw, dict):
+        raise ConfigError("Configuration must be a JSON object")
+    fields = {"ANALYSIS": {**_identity(stage), "OUTPUT_ROOT": (schema.string, "output")},
+              **schema.STAGES[stage]}
+    for name in raw:
+        if name not in fields:
+            keys = list(raw[name]) if isinstance(raw[name], dict) else []
+            label = f"{name}.{keys[0]}" if keys else name
+            raise ConfigError(f"{label} is not a writable section or key for {stage.value}")
+    config = {name: schema.section(raw.get(name, {}), spec, name) for name, spec in fields.items()}
+    paths = _stage_paths(config["ANALYSIS"], base)
+    if path.is_relative_to(paths.output_root):
+        raise ConfigError("Input JSON must be outside ANALYSIS.OUTPUT_ROOT")
+    if stage == StageType.MAGNETIC:
+        _magnetic(config, base)
+    else:
+        available, detected, nplanes = _read_magnetic_metadata(config, paths.ancestors[0])
+        if stage == StageType.FLUX_PROFILE:
+            _flux(config, raw, base, available, detected, nplanes)
+        else:
+            _transport_parent(config, paths.ancestors[1], base, available)
+            _transport(config, raw, nplanes)
+    return ResolvedConfig(paths, path, json.dumps(config, allow_nan=False, separators=(",", ":")))
