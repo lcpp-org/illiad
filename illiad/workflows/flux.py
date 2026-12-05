@@ -1,11 +1,8 @@
 """Reconstruct and publish a v2 flux profile under a completed magnetic stage."""
 
-from contextlib import ExitStack, contextmanager
-from datetime import UTC, datetime
+from contextlib import ExitStack
 from functools import partial
-import logging
 from pathlib import Path
-from time import perf_counter
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -19,31 +16,7 @@ from ..plotting import profile_field_figure
 from ..poincare_io import PHI_FILENAME, load_plane, load_plane_coordinates
 from ..stages import StageType
 from ._magnetic import load_field
-
-
-@contextmanager
-def _run_log(resolved):
-    started = perf_counter()
-    logger = logging.Logger("flux_profile")
-    handler = logging.FileHandler(resolved.paths.logs / "flux_profile.log", encoding="utf-8")
-    logger.addHandler(handler)
-    logger.info("Started %s\nStage %s\nInput %s", datetime.now(UTC).isoformat(),
-                resolved.paths.directory, resolved.input_file)
-    try:
-        yield logger
-    except BaseException:
-        logger.exception("Profile failed")
-        raise
-    else:
-        logger.info("Completed %s", datetime.now(UTC).isoformat())
-    finally:
-        logger.info("Elapsed %.3f s", perf_counter() - started)
-        handler.close()
-
-
-def _status(log, message):
-    print(message, flush=True)
-    log.info(message)
+from ._logging import stage_log, status as _status
 
 
 def _save_figure(figure, path):
@@ -205,7 +178,7 @@ def run_flux_profile(resolved: ResolvedConfig, *, rerun=False):
         scalar = _external_scalar(config["GRADIENT"], paths,
                                   (config["INTERPOLATION"]["NPHI"], field.ntheta, field.nr))
     with ExitStack() as logs, start_stage(paths, config, rerun=rerun) as attempt:
-        log = logs.enter_context(_run_log(resolved))
+        log = logs.enter_context(stage_log(resolved, "flux_profile"))
         # A parent rerun could have completed during preflight. Once the new
         # child exists, the stage lifecycle prevents replacement of its parent.
         if parent.manifest.stat().st_ino != parent_manifest.st_ino:

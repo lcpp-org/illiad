@@ -4,8 +4,8 @@
 implement stage paths, exclusive stage creation, parent manifest checks and
 manifest publication. The Python API in `illiad.config` resolves nested JSON,
 stage defaults and selective inheritance. The installed Poincaré command produces a v2 magnetic stage.
-The installed flux-profile command produces a v2 profile beneath it. Boris
-workflow integration is pending.
+The flux-profile command publishes beneath the magnetic stage. Boris publishes
+a transport run beneath the selected profile.
 
 ## Stage Directories
 
@@ -287,11 +287,25 @@ volts, and scales the normalized density shape ψ by its own density
 amplitude. The two references are `FIELD_FILE_ELECTRIC` and
 `FIELD_FILE_DENSITY` in the results. A supplied normalized potential follows
 the same voltage convention. A supplied potential in volts produces V/m
-directly. Its transport multiplier must be one. A supplied potential produces
+directly. Boris rejects this physical field. A separate normalized external
+field can be supplied for transport. A supplied potential produces
 no density reference. Transport with ion-ion collisions then needs an
 explicit density field.
 
 ### Ion transport
+
+```bash
+illiad-boris --inputs input_files/v2_ion_transport.example.json
+```
+
+The only v2 launch method fits the selected surface on each requested indexed
+magnetic Poincaré plane. `results.SELECTED_LCFS_INDEX` in the completed profile
+controls this fit. A cubic spline about the local cross-section center supplies
+the poloidal shape and offset shells. The emitter index varies first by toroidal
+plane, then shell, then poloidal angle, with contiguous particle copies per
+emitter. Velocities have Maxwellian speeds at `ION_TEMP` and a cosine-weighted
+hemispherical distribution about the signed local E direction. At zero field the
+spline supplies an outward launch normal.
 
 | Section | Writable fields and defaults |
 | --- | --- |
@@ -328,7 +342,60 @@ output saves the initial state, every stride and the final position once.
 `TRACKING.MAX_SAVED_LEVELS` bounds the trace length. Early wall termination
 determines the actual final update and saved times. With the CLI defaults,
 floating-point floor division gives 99,999 updates and 100,000 time levels.
-The legacy CLI's log expression `int(TMAX / DT)` gives 100,000.
+
+#### Field compatibility and scaling
+
+The fitted profile is ψ = 1 − Ψnorm^α. The consumed electric array must be
+Eₙ = −∇ψ (1/m), stored as `(XYZ component, radius, theta, phi)`. The physical
+field is E = V₀ Eₙ. The same signed multiplier applies to either potential
+prescription. A negative V₀ reverses both the electric force on a positive
+ion and the launch direction wherever E is nonzero. The manifest records
+`POTENTIAL_SOURCE`, `ELECTRIC_FIELD_UNITS` and `ELECTRIC_FIELD_MULTIPLIER_V`.
+
+Boris reuses magnetic interpolation weights. The inherited geometry fixes the
+major radius and minor radial extent. Radius includes both zero and the vessel
+edge. Poloidal nodes run from one angular increment through 2π. The magnetic
+basis spans one of five toroidal sectors. A plasma field spans all five, with
+computational phi increasing clockwise from one increment through 360°.
+Its `nr` and `ntheta` must equal the magnetic counts and its toroidal count
+must equal five times the basis `nphi`. For a profile field, set
+`INTERPOLATION.NPHI` accordingly when generating the profile. The independent
+Poincaré plane count controls launch-surface availability.
+
+A bare external electric NPY supplied via `PLASMA.FIELD_FILE_ELECTRIC` declares
+these same coordinates, units and Cartesian components. A density override
+declares a normalized scalar on the same nodes in `(phi, theta, radius)` order.
+The workflow checks the inherited geometry, published angular grid and array
+dimensions. Bare NPY files carry no metadata to verify their physical units,
+origin or angular orientation. Supply normalized fields prepared on this grid.
+The loader applies `PLASMA_DENSITY` once and retains the existing nonnegative
+density clamp. Neutral-only and collisionless runs do not load this array.
+
+#### Products and timing
+
+The run lives under `profiles/<PROFILE>/transport/<RUN>/`. `logs/boris.log`
+records settings, timings, device, counts and diagnostic output. PyTorch uses
+CUDA when available, otherwise CPU. The same float64 pusher runs on both.
+Memory for saved positions and velocities scales with the tracked particle
+count and the saved time levels. Large production runs can exceed device memory.
+
+| File in `data/` | Meaning |
+| --- | --- |
+| `initVelPos.npy` | One row per launched ion, XYZ velocity (m/s) followed by XYZ position (m). Particle IDs in all products are zero-based row indices. |
+| `Ion_traces.npy`, `Ion_velocities.npy` | XYZ positions and velocities, shaped (saved level, tracked ID, 3). Samples after an individual impact repeat its terminal state while other particles continue. |
+| `trace_sampling.npz` | `particle_ids`, integer `steps`, `time_s` for positions and `velocity_time_s` for the leapfrog velocities. Both start at launch. A subsequent position at k·dt uses velocity at (k−½)·dt before the second collisional half-step. Stored velocities include both collision half-steps. |
+| `Wallpt_OUTPUT.npy` | Seven rows per set of hits, ordered by launch ID. Rows are minor radius, poloidal and computational toroidal angles (m, rad, rad), Cartesian velocity (m/s), and the legacy last-inside update index. A hit is the first sampled position at or beyond the vessel. |
+| `impacts.npz` | Aligned `particle_ids`, first outside `impact_step`, `energy_eV`, `normal_angle_deg` and `toroidal_angle_deg`. |
+| `deposition.npz` | Raw impact `counts[theta, phi]` with explicit degree bin edges. The historical wall histogram uses (198° − computational phi) modulo 360°, 1° toroidal bins and 2° poloidal bins. The combined impact maps use (18° − computational phi) modulo 360°. |
+| `residence.npz` | Per-particle `end_time_s` at impact or last observation, and `time_s`, `active_count` at each update. Survivors are right-censored. The manifest includes the trapezoidal integral of the observed survival fraction and the separate historical exponential tail correction when the final fraction is positive and declining. |
+
+The initial half-step runs the Boris rotation backward by dt/2 to establish
+the staggered velocity. The full steps retain the original Lorentz update and
+collision half-steps. Wall crossings are resolved to an update, without
+substep interpolation. Empty impact products retain their usual dimensions.
+Launch, trajectory, survival and deposition figures are written under `plots/`.
+The angle and energy maps require at least one hit. Wall plots include the
+port overlay when `input_files/HIDRA_ports.csv` is available at invocation.
 
 ### Ancestor handoffs and validation
 
@@ -354,18 +421,16 @@ Counts require JSON integers. Inheritance checks stage and schema version,
 completion, identity, metadata consistency, surface membership, plane
 coordinates and file readability. The magnetic stage publishes completion after all
 output workers finish and the workflow saves the coordinate array and
-connection-length plot. The future transport workflow must check field grid compatibility,
-including axis order, extents and periodicity of any overrides. The scalar field layout is (phi, theta, r)
-and the electric field layout is (XYZ component, r, theta, phi). Boris reuses
-magnetic interpolation weights and sector indices for full-torus plasma fields.
-A list of valid metadata values alone cannot establish these array properties.
+connection-length plot. Transport checks its fields before stage creation and verifies the ancestor
+manifest revisions under the stage setup lock. A failed integration or product
+write leaves an incomplete manifest and records the exception in the run log.
 
 ### Default provenance
 
 The v2 scientific defaults intentionally follow the three v2 examples.
 The flat flux CLI uses 720 poloidal reconstruction samples and disables the
 exterior gradient mask (0.01 m buffer when enabled). V2 uses 180 samples and
-enables the mask with a 0.005 m buffer. The flat Boris CLI uses 2 eV electrons,
+enables the mask with a 0.005 m buffer. The v1 Boris CLI used 2 eV electrons,
 Langevin and Fokker–Planck collisions, a 180 × 120 emitter grid with five copies,
 and a 180 × 120 tracking grid with one copy every 13 updates. V2 uses 50 eV
 electrons and disables both collision operators by default. It launches ten
@@ -387,21 +452,21 @@ copies on a 120 × 60 grid and tracks one copy on a 60 × 30 grid every 15 updat
   or island selection. The sampling density of the 3-D fit and its exterior mask also
   differ between the gradient example and CLI (48 versus 128 neighbors, 720
   versus 72 source points per surface/plane, mask enabled versus disabled).
-- Boris calls the Poincaré current scales `TOROIDAL_CURRENT` and
+- The v1 Boris CLI called the Poincaré current scales `TOROIDAL_CURRENT` and
   `HELICAL_CURRENT`. Its flat `NPHI` counts emitter planes and `TRACK_NPHI`
   selects traces. The example uses 50 eV electron temperature, plasma density
   10¹⁸ m⁻³, a 120 × 90 emitter grid and ten particles per
   emitter. Its hard-coded LCFS and filenames are run-specific. The default electron density in
   `Boris.setConditions` is 10¹⁸ m⁻³ and `Boris.run` defaults to disabled
-  collision operators. The flat CLI defaults to 2 eV electron temperature,
-  enables Langevin and Fokker–Planck collisions and saves traces every 13 updates.
+  collision operators. The v1 CLI defaulted to 2 eV electron temperature,
+  enabled Langevin and Fokker–Planck collisions and saved traces every 13 updates.
 - The NumPy mesh alone recognizes the `ideal_*` coil presets. A numeric
   multiplier works on both backends. The legacy collision selector accepts
   false, null and strings such as `"off"` or `"none"` for a disabled operator.
   Collision formulae retain their existing mass and temperature conventions.
   In particular, the linear operator uses the background mass set by
-  `Boris.setConditions`; PR #8 should distinguish that mass from the test-ion
-  mass when wiring the workflow.
+  `Boris.setConditions`. The test-ion mass is used separately for the Lorentz
+  push, initial Maxwellian speed distribution and impact energy.
 
 To extend the interface, add a field and validator to its consuming stage in
 `illiad/_config_schema.py`, identify the numerical argument that consumes it,

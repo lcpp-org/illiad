@@ -121,7 +121,7 @@ illiad-sol-trace --inputs input_files/sol_trace_inputs.example.json
 illiad-sol-regularize --inputs input_files/sol_regularize_inputs.example.json
 illiad-sol-density --inputs input_files/sol_density_inputs.example.json
 illiad-sol-potential --inputs input_files/sol_potential_inputs.example.json
-illiad-boris --inputs input_files/boris_inputs.example.json
+illiad-boris --inputs input_files/v2_ion_transport.example.json
 ```
 
 The tracked templates may be passed directly to their commands, although
@@ -251,35 +251,36 @@ Poincare spin count for legacy artifacts.
 
 ### 5. Run lithium ion transport
 
-Point `input_files/boris_inputs.example.json` or an ignored working copy at the
-prepared density and electric fields:
+Use the same `ANALYSIS.NAME` and `ANALYSIS.PROFILE` as the completed magnetic and
+flux-profile stages. Choose `ANALYSIS.RUN` for this transport run.
 
 ```bash
-illiad-boris --inputs input_files/boris_inputs.example.json
+illiad-boris --inputs input_files/v2_ion_transport.example.json
 ```
 
-Ion-neutral collisions accept `viscous_drag`, `langevin`, or `null`. Ion-ion
-collisions accept `linear_fp`, `fokker_planck`, or `null`. Enabled operators
-are applied as half-steps around the Boris push.
+Boris launches emitters on the profile-selected LCFS with the requested shell
+offsets. Particles have Maxwellian speeds and cosine-weighted directions about
+the local physical electric field, with the geometric normal as fallback.
+The Cartesian input is **−∇ψ in 1/m**, including for external overrides.
+The signed plasma potential in volts multiplies this field once. Supply the
+potential directly or let the resolver calculate it from electron temperature
+and background properties.
 
-Particles are stored emitter-major. Initial speeds follow the configured
-Maxwellian model, and launch directions are cosine-weighted over a hemisphere
-about the local electric-field direction, with the outward geometric LCFS
-normal as fallback. Every run writes `E0_Dist.png` and `V0_Dist.png` before
-transport.
+Both collision families default to disabled. Ion-neutral models use the gas
+density. Ion-ion models additionally require a normalized density field and
+its density amplitude. Plasma fields must span the full torus on the magnetic
+mesh nodes. PyTorch uses CUDA when available and otherwise runs on CPU.
+See the [transport I/O contract](docs/IO_ARCHITECTURE.md#ion-transport) for grid
+definitions, tracking times and output arrays.
 
 ## Outputs and Reproducibility
 
-Analyses use a common layout:
-
-- `output/<run>/logs/`: merged inputs and run logs.
-- `output/<run>/data/`: Poincare, flux, field, particle, and impact arrays.
-- `output/<run>/plots/`: topology, field, initialization, trajectory, and
-  deposition figures.
-
-Runs that reuse directory and subdirectory names may overwrite earlier
-products. Retain the input JSON, package version, dependency environment, and
-provenance for separately distributed scientific inputs with each result.
+Each v2 stage has its own `manifest.json`, `data/`, `plots/` and `logs/`.
+Transport publishes under `output/<NAME>/profiles/<PROFILE>/transport/<RUN>/`.
+Read the completed manifest for effective settings, impact counts and product
+filenames. Use `--rerun` to archive and replace an existing leaf stage.
+Retain the input JSON, package version, dependency environment and provenance
+of separately distributed fields with each scientific result.
 
 ## Contributing and Support
 

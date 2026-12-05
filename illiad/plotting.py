@@ -12,6 +12,7 @@ import logging
 from PIL import Image
 from tqdm import tqdm
 from illiad.utilities.coordtrans import XYZ_to_RTP2
+from .boris_diagnostics import deposition_histogram, residence_time
 
 # UIUC branding color palette
 UIUC = {
@@ -27,39 +28,24 @@ UIUC = {
 def global_plotPorts(ax_, simIO):
     """Plots the ports on the given axis."""
     # Import data on HIDRA port size/locations for plotting
-    ports = simIO.loadPorts_fromCSV('input_files/HIDRA_ports.csv')
+    try:
+        ports = simIO.loadPorts_fromCSV('input_files/HIDRA_ports.csv')
+    except FileNotFoundError:
+        simIO.log.info("Port overlay omitted (input_files/HIDRA_ports.csv unavailable)")
+        return
     for port in ports.T:
         port_plot = patches.Ellipse((port[0], port[1]), port[2], port[3],
                                     fill=True, alpha=0.2, facecolor='black', edgecolor='black', linewidth=0.0)
         ax_.add_patch(port_plot)
 
-#def boris_plotWallHist(wallPtArray, runString, simIO):
-def boris_plotWallHist(wallPtArray, runString, simIO, cond_string):
-    """ Plots a histogram of wall intersection points from the simulation."""
-    simIO.log.info('Plotting wall hits, total events = {}...'.format(wallPtArray[0].size))
-
-    # cond string decoder
-    parts = cond_string.split('_')
-    dr_mm = parts[0]
-    LCFS_index = parts[1][4:]  # Remove 'LCFS' prefix
-    ion_temp_eV = parts[2][:-2]  # Remove 'eV' suffix
-    electric_field_V = parts[3][:-1]  # Remove 'V' suffix
-    charge_num_Z = parts[4][1:]  # Remove 'Z' prefix
-
-    phi_plot = wallPtArray[2]*(-1) + 2*np.pi # convert to phi= +CCW (viewing from outside VV)
-    theta_plot = wallPtArray[1]
-    theta_plot[theta_plot>np.pi] -= 2*np.pi #shift so that (theta=0) is centered in the plot
-
-    # shift to physical phi=0 at at the South-side split, convert to deg.
-    a_phi = 18. # (deg), phi_comp 18 CW from south-split
-    phi_plot_deg = (phi_plot*(180/np.pi) + 180. + a_phi) % 360.
-    theta_plot_deg = theta_plot*(180/np.pi)
-
-    # define bin edges for 2d histogram
-    phi_edges = np.linspace(0, 360, 361)
-    theta_edges = np.linspace(-180, 180, 181)
-    H, phi_edges, theta_edges = np.histogram2d(phi_plot_deg, theta_plot_deg, bins=[phi_edges, theta_edges], density=True)
-    H = H.T # histogram reverse axes for some reason; transpose
+def boris_plotWallHist(wallPtArray, runString, simIO, cond_string=None, *, ion_temp_eV=None, histogram=None):
+    """Plot the legacy wall-hit distribution, normalized over impacts."""
+    if ion_temp_eV is None:
+        ion_temp_eV = cond_string.split('_')[2][:-2]
+    if histogram is None:
+        histogram = deposition_histogram(wallPtArray)
+    counts, phi_edges, theta_edges = histogram
+    H = counts / (max(1, counts.sum()) * np.diff(theta_edges)[:, None] * np.diff(phi_edges))
 
     ## PLOT HISTOGRAM
     plt.rcParams.update({'font.size': 8})
@@ -78,9 +64,9 @@ def boris_plotWallHist(wallPtArray, runString, simIO, cond_string):
     #cbar = plt.colorbar(boundaries=levels, location='top', shrink=0.6)
     cbar = plt.colorbar(location='top', shrink=0.6)
     cbar.ax.tick_params(labelsize=12)
-    cbar.set_label('$\\hat{\\Gamma}_{depo}=\\frac{N_{depo}}{N_{total}}$', fontsize=12)
+    cbar.set_label(r'Wall-hit probability density (deg$^{-2}$)', fontsize=12)
 
-    ax.set_xlabel('$\phi~\\mathit{(\\degree CCW~from~South\\text{-}Split)}$', fontsize=14)
+    ax.set_xlabel(r'Wall histogram angle ($198^\circ - \phi_\mathrm{comp}$, degrees)', fontsize=14)
     ax.set_ylabel('Poloidal Location', fontsize=14)
     ax.set_xlim(0, 360)
     ax.set_ylim(-180, 180)
@@ -88,7 +74,7 @@ def boris_plotWallHist(wallPtArray, runString, simIO, cond_string):
     phi_spacing = 18. # degrees
     xticks = np.arange(phi_spacing, 361-phi_spacing, phi_spacing)
     ax.set_xticks(xticks)
-    ax.set_xticklabels([f'{int(tick)}$\degree$' if i % 2 != 0 else '' for i, tick in enumerate(xticks)])
+    ax.set_xticklabels([rf'{int(tick)}$\degree$' if i % 2 != 0 else '' for i, tick in enumerate(xticks)])
     ax.xaxis.set_tick_params(labelsize=12)
 
     ax.set_yticks(np.linspace(-180, 180, 5))
@@ -138,7 +124,7 @@ def boris_plotWallPoints(phi_plot_deg, theta_plot_deg, color_data=None, colorRan
 
     ax.grid(linewidth = 0.25, linestyle=':', c='grey')
 
-    ax.set_xlabel('Toroidal Angle, $\phi$, $[\degree]$')
+    ax.set_xlabel(r'Toroidal Angle, $\phi$, $[\degree]$')
     ax.set_xlim(0, 360)
     ax.set_xticks(np.linspace(9, 360, 40))
     ax.xaxis.set_tick_params(labelsize=3.5)
@@ -244,28 +230,28 @@ def boris_plotInitEnergies(init_file, mass, runString='default', simIO=None):
     counts, bin_edges= np.histogram(E0s, bins=500, density=False)
     bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
 
-    lnE = np.log(counts[counts > 0])  # take log of only positive values to avoid log(0)
-    startfit_i = np.where(counts == np.max(counts))[0][0] + 100 # start fitting 100 bins after the maximum for a better slope fit
-    stopfit_i = np.where(counts < 1)[0][0]
-    if stopfit_i > startfit_i:
-        slope, intercept = np.polyfit(bin_centers[startfit_i:stopfit_i], lnE[startfit_i:stopfit_i], 1)
-    else:
-        slope, intercept = np.polyfit(bin_centers, lnE, 1)
-    Te_calc = -1/slope
+    # Fit the populated high-energy tail when a declining slope can be measured.
+    tail = (np.arange(len(counts)) >= np.argmax(counts) + 100) & (counts > 0)
+    Te_calc = None
+    if np.count_nonzero(tail) >= 2:
+        slope = np.polyfit(bin_centers[tail], np.log(counts[tail]), 1)[0]
+        if slope < 0:
+            Te_calc = -1 / slope
 
     plt.figure()
     plt.grid(which='both', zorder=0)
     plt.hist(E0s, bins=500, density=False, color=UIUC['il_orange'], edgecolor=UIUC['il_blue'], zorder=2)  # histtype='step',
     plt.xlabel('Initial Energy (eV)', fontsize=12)
     plt.ylabel('# of Particles', fontsize=12)
-    plt.xlim(0, min(Te_calc*6,5000)) # limit x-axis to 6 times the calculated temperature
+    plt.xlim(left=0, right=min(Te_calc*6, 5000) if Te_calc else None)
     plt.xticks(fontsize=12)  # Increase x-tick label size
     ax = plt.gca()
     ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f'{int(x/1000)}k' if x >= 1000 else f'{int(x)}'))
     plt.yticks(fontsize=12)
     #plt.yscale('log')
 
-    plt.title('Initial Energy Distribution, $T_{{est}}$ = {:.2f} eV'.format(Te_calc))
+    plt.title('Initial Energy Distribution' if Te_calc is None else
+              'Initial Energy Distribution, $T_{{est}}$ = {:.2f} eV'.format(Te_calc))
     plt.tight_layout()
 
     plotname = 'E0_Dist.png'
@@ -413,18 +399,13 @@ def boris_plotDepoAngles(angle_array, runString='default', simIO=None):
     simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
 
-def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colorLabel=None, myColormap='viridis', runString='default', simIO=None, cond_string=None):
+def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colorLabel=None, myColormap='viridis', runString='default', simIO=None, cond_string=None, *, ion_temp_eV=None):
     """Plots the combined 2D histogram and 1D statistical distribution of the given data."""
     plt.rcParams.update({'font.size': 6})
     #plt.rcParams.update({'figure.autolayout':True})
 
-    # cond string decoder
-    parts = cond_string.split('_')
-    dr_mm = parts[0]
-    LCFS_index = parts[1][4:]  # Remove 'LCFS' prefix
-    ion_temp_eV = parts[2][:-2]  # Remove 'eV' suffix
-    electric_field_V = parts[3][:-1]  # Remove 'V' suffix
-    charge_num_Z = parts[4][1:]  # Remove 'Z' prefix
+    if ion_temp_eV is None:
+        ion_temp_eV = cond_string.split('_')[2][:-2]
 
     height = 0.75
 
@@ -464,13 +445,13 @@ def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colo
     axWall.grid(linewidth = 0.5)#, linestyle=':', c='grey')
 
     #axWall.set_xlabel('$\phi$ (+CCW from South-Side Split)', fontsize=12)
-    axWall.set_xlabel('$\phi~\\mathit{(\\degree CCW~from~South\\text{-}Split)}$', fontsize=20)
+    axWall.set_xlabel('$\\phi~\\mathit{(\\degree CCW~from~South\\text{-}Split)}$', fontsize=20)
     axWall.set_xlim(0, 360)
     phi_spacing = 18. # degrees
     xticks = np.arange(phi_spacing, 361-phi_spacing, phi_spacing)
     axWall.set_xticks(xticks)
     #axWall.set_xticklabels([f'{int(tick)}' if i % 2 != 0 else '' for i, tick in enumerate(xticks)])
-    axWall.set_xticklabels([f'{int(tick)}$\degree$' if i % 2 != 0 else '' for i, tick in enumerate(xticks)])
+    axWall.set_xticklabels([rf'{int(tick)}$\degree$' if i % 2 != 0 else '' for i, tick in enumerate(xticks)])
     axWall.xaxis.set_tick_params(labelsize=16)
 
     axWall.set_ylabel('Poloidal Location', fontsize=18)
@@ -488,7 +469,7 @@ def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colo
 
     n, bins, patches = axDist.hist(data, bins=90, range=colorRange, density=False, linewidth=0.3, zorder=2)
     # Color each bar
-    cmap = cm.get_cmap(myColormap)
+    cmap = colormaps[myColormap]
     for bin_left, patch in zip(bins[:-1], patches):
         color = cmap(norm(bin_left))  # or use bin center: (bin_left + bin_right)/2
         patch.set_facecolor(color)
@@ -506,35 +487,18 @@ def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colo
     simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
 
-def boris_plotParticlesOverTime(maxN_array, tot_particles, tmax, dt, runString='default', simIO=None):
-    """Plots the percent of particles running over time."""
-    # maxN_array is an array of maximum timestep for each particle.
-    # create a plot showing the number of particles running over time
-
-    # Calculate the number of particles running over time (efficiently)
-    time_steps = np.arange(0, tmax, dt)
-    time_ms = time_steps * 1000
-    sorted_maxTime = np.sort(maxN_array) * dt
-
-    # Use searchsorted to find how many particles have maxTime > t for each t
-    particles_running = len(sorted_maxTime) - np.searchsorted(sorted_maxTime, time_steps, side='right')
-    frac_running = particles_running / tot_particles
-    frac_running += 1 - frac_running[0]  # adjust so that it starts at 100% at t=0
-
-    unnormalized_frac_running = particles_running / tot_particles
-    frac_running = unnormalized_frac_running + 1 - unnormalized_frac_running[0]  # adjust so that it starts at 100% at t=0
-
-
-    # Estimate residence time using trapezoidal integration of the fraction running over time
-    tau_res = np.trapz(frac_running, dx=dt)
-    if frac_running[-1] > 0:
-        slope = (np.log(frac_running[-1]) - np.log(frac_running[-101])) / 100 / dt # use wider range for slope to reduce noise
-        slope = min(slope, -1e-1)  # prevent division by zero or very small slope
-        tau_res_corr = -frac_running[-1] / slope
+def boris_plotParticlesOverTime(maxN_array, tot_particles, tmax, dt, runString='default', simIO=None,
+                                *, survival_data=None):
+    """Plot survival and its finite-window integral, with a tail estimate when measurable."""
+    if survival_data is None:
+        time_steps = np.arange(0, tmax, dt)
+        sorted_maxTime = np.sort(maxN_array) * dt
+        particles_running = len(sorted_maxTime) - np.searchsorted(sorted_maxTime, time_steps, side='right')
+        frac_running = (particles_running - particles_running[0]) / tot_particles + 1
+        tau_res, tau_res_corr, slope = residence_time(frac_running, dt)
     else:
-        tau_res_corr = 0.0
-        slope = 0.0
-
+        time_steps, frac_running, tau_res, tau_res_corr, slope = survival_data
+    time_ms = time_steps * 1000
     tau_res_est = tau_res + tau_res_corr
     frac_at_tau_res = frac_running[np.argmin(np.abs(time_steps - tau_res_est))]
 
@@ -553,9 +517,9 @@ def boris_plotParticlesOverTime(maxN_array, tot_particles, tmax, dt, runString='
     plt.xlabel('$t~[ms]$', fontsize=12)
     plt.ylabel('$\\dfrac{N_{active}}{N_{total}}$', fontsize=12, rotation=0, labelpad=22)
     plt.title('Estimated Residence Time = {:.3f}$\\mathit{{(+{:.3f}ms~correction) }}$'
-              .format(tau_res_corr*1000, tau_res_corr*1000), fontsize=12)
+              .format(tau_res_est*1000, tau_res_corr*1000), fontsize=12)
 
-    plt.xlim(0, time_ms[-1])
+    plt.xlim(0, max(time_ms[-1], dt*1000))
     plt.ylim(0, 1.05)
     plt.xticks(np.arange(0, time_ms[-1]+0.1, 0.1), fontsize=12)
     plt.yticks(fontsize=12)
@@ -637,7 +601,7 @@ def boris_plotCombined_Hist(wallPtArray, maxN_array, tot_particles, tmax, dt, ru
 
     # axWall.colorbar(location='bottom', shrink=0.6)
     axWall.grid(linewidth = 0.25, linestyle=':', c='grey')
-    axWall.set_xlabel('Toroidal Angle, $\phi$, $[\degree]$', fontsize=16)
+    axWall.set_xlabel(r'Toroidal Angle, $\phi$, $[\degree]$', fontsize=16)
     axWall.set_xlim(0, 360)
     xticks = np.linspace(9, 351, 39)
     axWall.set_xticks(xticks)
@@ -710,13 +674,12 @@ def boris_plotTraces(ion_traces, b_hidra, runString='default', simIO=None):
         this_Z = this_ion[:,2] #ion_traces[:, i, 2]
         #ax.plot(ion_traces[:, i, 0], ion_traces[:, i, 1], ion_traces[:, i, 2])
 
-        skip_indices = [0,1,3,5,6,7,8,10]
-        if i not in skip_indices:
-            ax.plot(this_X, this_Y, this_Z, linewidth=0.5, zorder=5)
+        ax.plot(this_X, this_Y, this_Z, linewidth=0.5, zorder=5)
 
-    ax.set_xlim([-0.61, 0.61])#[-1, 1])
-    ax.set_ylim([-0.61, 0.61])#[-1, 1])
-    ax.set_zlim([-0.61, 0.61])#[-1, 1])
+    limit = b_hidra.R0 + b_hidra.a
+    ax.set_xlim([-limit, limit])
+    ax.set_ylim([-limit, limit])
+    ax.set_zlim([-b_hidra.a, b_hidra.a])
     ax.set_xlabel('X')
     ax.set_ylabel('Y')
     ax.set_zlabel('Z')

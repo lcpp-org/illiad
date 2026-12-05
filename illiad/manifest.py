@@ -108,14 +108,22 @@ class StageRun:
         self._completion = _encode({**self._initial, "complete": True, "results": results})
 
 
-def _preflight(paths, rerun):
+def manifest_revision(paths):
+    """Identity of the manifest used for input preflight, including in-place edits."""
+    stat = paths.manifest.stat()
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns
+
+
+def _preflight(paths, rerun, ancestor_revisions):
     _check_stage_directory(paths, rerun)
     for ancestor in paths.ancestors:
         read_manifest(ancestor)
+    if ancestor_revisions and tuple(map(manifest_revision, paths.ancestors)) != ancestor_revisions:
+        raise ManifestError("Ancestor manifest changed since configuration resolution")
 
 
 @contextmanager
-def start_stage(paths: StagePaths, configuration: dict, *, rerun: bool = False):
+def start_stage(paths: StagePaths, configuration: dict, *, rerun: bool = False, ancestor_revisions=()):
     """Claim a stage, validate all parents and publish an incomplete, clean stage."""
     if type(rerun) is not bool:
         raise TypeError("rerun must be a boolean")
@@ -127,11 +135,11 @@ def start_stage(paths: StagePaths, configuration: dict, *, rerun: bool = False):
         "configuration": configuration,
         "results": {},
     })
-    _preflight(paths, rerun)
+    _preflight(paths, rerun, ancestor_revisions)
     with ExitStack() as attempt:
         with _claim_tree(paths) as state:
             # A competing writer could have changed the hierarchy before our claim.
-            _preflight(paths, rerun)
+            _preflight(paths, rerun, ancestor_revisions)
             archive = _create_stage_directory(paths, state, rerun)
             writer = paths.directory / ".writer"
             writer.mkdir()
