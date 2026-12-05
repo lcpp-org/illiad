@@ -30,8 +30,6 @@ loading the resulting electric field.
 from contextlib import nullcontext
 import gc
 import os
-from pathlib import Path
-from types import SimpleNamespace
 from time import perf_counter
 
 import matplotlib.pyplot as plt
@@ -42,13 +40,9 @@ import numpy as np
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from .tracer import load_lcfs_boundary, load_poincare_settings
+from .tracer import load_lcfs_boundary
 from . import stitching as common
 
-
-# Numerical and plotting implementation settings not exposed by the CLI.
-MAJOR_RADIUS_M = 0.72
-VESSEL_RADIUS_M = None  # None uses the outermost rho grid node
 
 # Surface mapping and numerical differentiation.  The nField is sampled one
 # and two steps inward from the LCFS for a second-order one-sided derivative.
@@ -67,17 +61,12 @@ FIGSIZE = (7, 6)
 DPI = 250
 COLORMAP = "afmhot"
 N_LEVELS = 12
-PLOT_VMIN = None
-PLOT_VMAX = None
-LOG_PLOT_VMIN = 1e-5  # Positive floor when log scale uses default limits
 CONTOUR_EXTEND = "neither"
 PHYSICAL_PHI_OFFSET_DEG = 198.0
 MIDPLANE_TRACE_PHI_DEG = (324.0, 360.0)
 MIDPLANE_TRACE_FIGSIZE = (8, 5)
 
 # Output file names
-OUTPUT_FIELD_FILENAME = "stitched_nfield_connection_length.npy"
-MODEL_METADATA_FILENAME = "piecewise_potential_metadata.npz"
 OUTPUT_PLOT_FILENAME = "stitched_potential_{phi_deg:03.0f}.png"
 MIDPLANE_TRACE_FILENAME = "midplane_potential_trace.png"
 
@@ -104,12 +93,8 @@ def validate_settings(phi_wall, delta_phi_0w, delta_phi_sol, alpha, sol_beta):
         raise ValueError("LAMBDA_PHI_MAX_M must be positive or None.")
     if (LAMBDA_PHI_MIN_M is not None and LAMBDA_PHI_MAX_M is not None and LAMBDA_PHI_MIN_M > LAMBDA_PHI_MAX_M):
         raise ValueError("LAMBDA_PHI_MIN_M cannot exceed LAMBDA_PHI_MAX_M.")
-    if (PLOT_VMIN is not None and PLOT_VMAX is not None and PLOT_VMIN >= PLOT_VMAX):
-        raise ValueError("Require PLOT_VMIN < PLOT_VMAX.")
     if CONTOUR_EXTEND not in {"neither", "both", "min", "max"}:
         raise ValueError("Invalid CONTOUR_EXTEND setting.")
-    if LOG_PLOT_VMIN <= 0.0:
-        raise ValueError("LOG_PLOT_VMIN must be positive.")
 
 def construct_plane(sol_plane, core_plane,
                     theta, rho, grid_points, lcfs_points,
@@ -325,202 +310,3 @@ def generate_midplane_trace_plot(field, rho, theta, phi_deg, vessel_radius,
     fig.tight_layout()
     sim_io.saveFig(MIDPLANE_TRACE_FILENAME, subdir=output_subdir, dpi=DPI)
     plt.close(fig)
-
-def _run_analysis(args, sim_io):
-    validate_settings(
-        args.phi_wall,
-        args.delta_phi_0w,
-        args.delta_phi_sol,
-        args.alpha,
-        args.sol_beta,
-    )
-
-
-    output_subdir = (args.output_subdir if args.output_subdir is not None else f"{args.sol_subdir}_Stitched_v2")
-
-    poincare_settings = load_poincare_settings(args.analysis_dir)
-    lcfs_index, lcfs_index_source = common.resolve_lcfs_index(args.lcfs_index, args.nfield_file, poincare_settings)
-
-    input_data = common.load_inputs(sim_io.data_dir, args.sol_subdir, args.nfield_subdir, args.nfield_file, sol_field_filename=args.sol_field_file)
-    sol_data, core_data, rho, theta, phi_deg, sol_path, core_path = input_data
-
-    vessel_radius = (float(rho[-1]) if VESSEL_RADIUS_M is None else float(VESSEL_RADIUS_M))
-    sol_data_dir = Path(sim_io.data_dir) / args.sol_subdir
-    common.validate_regular_grid_contract(
-        rho,
-        theta,
-        phi_deg,
-        vessel_radius,
-    )
-    trace_metadata = common.validate_trace_metadata(
-        sol_data_dir,
-        lcfs_index=lcfs_index,
-        vessel_radius_m=vessel_radius,
-        major_radius_m=MAJOR_RADIUS_M,
-    )
-    lcfs_preflight_planes = common.validate_lcfs_artifacts(
-        sim_io.data_dir,
-        phi_deg,
-        lcfs_index,
-        vessel_radius,
-    )
-    l_parallel_0, l_parallel_0_source = common.resolve_l_parallel_0(
-        args.l_parallel_0_m,
-        poincare_settings,
-        major_radius_m=MAJOR_RADIUS_M,
-        trace_data_dir=sol_data_dir,
-    )
-    print(
-        f"Using LCFS surface {lcfs_index} ({lcfs_index_source}) and "
-        f"L_parallel,0={l_parallel_0:.6g} m"
-    )
-    if PLOT_VMIN is None:
-        plot_vmin = (LOG_PLOT_VMIN if args.color_scale == "log" else args.phi_wall)
-    else:
-        plot_vmin = float(PLOT_VMIN)
-    plot_vmax = (args.phi_wall + args.delta_phi_0w if PLOT_VMAX is None else float(PLOT_VMAX))
-
-    if plot_vmin >= plot_vmax:
-        raise ValueError("Resolved plot limits require PLOT_VMIN < PLOT_VMAX.")
-    if args.color_scale == "log" and plot_vmin <= 0.0:
-        raise ValueError("Logarithmic plot limits require PLOT_VMIN > 0.")
-    if not np.isclose(vessel_radius, rho[-1], rtol=0.0, atol=1e-12):
-        raise ValueError("The exact wall boundary requires VESSEL_RADIUS_M to equal the outermost rho grid node.")
-
-    output_data_dir = Path(sim_io.data_dir) / output_subdir
-    output_data_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_data_dir / OUTPUT_FIELD_FILENAME
-    for coordinate, filename in ((rho, common.RHO_FILENAME), (theta, common.THETA_FILENAME), (phi_deg, common.PHI_FILENAME)):
-        sim_io.saveNumpyData(coordinate, filename.removesuffix(".npy"), subdir=output_subdir)
-
-    ## CALCULATIONS
-    delta_phi_core = args.delta_phi_0w - args.delta_phi_sol
-    finite_sol = np.asarray(sol_data[np.isfinite(sol_data) & (sol_data > 0.0)])
-    run_settings = {
-        "ANALYSIS_DIR": args.analysis_dir,
-        "SOL_SUBDIR": args.sol_subdir,
-        "SOL_FIELD": str(sol_path),
-        "NFIELD_SUBDIR": args.nfield_subdir,
-        "NFIELD_FILE": str(core_path),
-        "OUTPUT_SUBDIR": output_subdir,
-        "OUTPUT_FIELD_FILENAME": OUTPUT_FIELD_FILENAME,
-        "FIELD_SHAPE": sol_data.shape,
-        "LCFS_INDEX": lcfs_index,
-        "LCFS_INDEX_SOURCE": lcfs_index_source,
-        "PHI_WALL": args.phi_wall,
-        "DELTA_PHI_0W": args.delta_phi_0w,
-        "DELTA_PHI_SOL": args.delta_phi_sol,
-        "DELTA_PHI_CORE": delta_phi_core,
-        "ALPHA": args.alpha,
-        "NFIELD_INPUT_PROFILE": "1 - Psi_bar (alpha=1)",
-        "SOL_BETA": args.sol_beta,
-        "L_PARALLEL_0_M": l_parallel_0,
-        "L_PARALLEL_0_SOURCE": l_parallel_0_source,
-        "TRACE_METADATA_PREFLIGHT": trace_metadata,
-        "LCFS_PREFLIGHT_PLANES": lcfs_preflight_planes,
-        "MAJOR_RADIUS_M": MAJOR_RADIUS_M,
-        "SOL_CONNECTION_LENGTH_MIN_M": float(np.min(finite_sol)),
-        "SOL_CONNECTION_LENGTH_MAX_M": float(np.max(finite_sol)),
-        "VESSEL_RADIUS_M": vessel_radius,
-        "BOUNDARY_RESAMPLE_POINTS": BOUNDARY_RESAMPLE_POINTS,
-        "PATH_SAMPLES": PATH_SAMPLES,
-        "NORMAL_DERIVATIVE_STEP_M": NORMAL_DERIVATIVE_STEP_M,
-        "SURFACE_SLOPE_SMOOTHING_SIGMA": SURFACE_SLOPE_SMOOTHING_SIGMA,
-        "TREE_WORKERS": TREE_WORKERS,
-        "LAMBDA_PHI_MIN_M": LAMBDA_PHI_MIN_M,
-        "LAMBDA_PHI_MAX_M": LAMBDA_PHI_MAX_M,
-        "NFIELD_DATA_MIN": float(np.min(core_data)),
-        "NFIELD_DATA_MAX": float(np.max(core_data)),
-        "COLOR_SCALE": args.color_scale,
-        "PLOT_VMIN": plot_vmin,
-        "PLOT_VMAX": plot_vmax,
-        "SHOW_LCFS": args.show_lcfs,
-        "MIDPLANE_TRACE_PHI_DEG": MIDPLANE_TRACE_PHI_DEG,
-        "MIDPLANE_TRACE_FILENAME": MIDPLANE_TRACE_FILENAME,
-        "GENERATE_PLOTS": args.plots,
-        "SHOW_PROGRESS": args.progress,
-    }
-    sim_io.inputsBoilerplate("PIECEWISE NFIELD / CONNECTION-LENGTH POTENTIAL INPUTS", run_settings, list(run_settings),)
-    if run_settings["SOL_CONNECTION_LENGTH_MAX_M"] >= l_parallel_0:
-        sim_io.log.warning("The exterior field (%.6g m), exceeds L_parallel_0 (%.6g m); values will be capped at the LCFS reference.",
-                           run_settings["SOL_CONNECTION_LENGTH_MAX_M"], l_parallel_0)
-
-    field, metadata = build_piecewise_field(args.analysis_dir, sol_data, core_data,
-                                            rho, theta, phi_deg, lcfs_index,
-                                            vessel_radius, l_parallel_0,
-                                            args.phi_wall,
-                                            args.delta_phi_0w, args.delta_phi_sol,
-                                            args.alpha, args.sol_beta,
-                                            output_path, sim_io, args.progress)
-
-    ## SAVE OUTPUT
-    metadata_path = output_data_dir / MODEL_METADATA_FILENAME
-    np.savez_compressed(metadata_path, **metadata)
-    sim_io.log.info("Saved piecewise potential: %s", output_path)
-    sim_io.log.info("Saved piecewise model metadata: %s", metadata_path)
-    sim_io.log.info("Finite-wall LCFS slope factor 1/(1-exp(-chi_w)): %.6g to %.6g.",
-                    np.min(1.0 / (-np.expm1(-metadata["chi_wall"]))),
-                    np.max(1.0 / (-np.expm1(-metadata["chi_wall"]))))
-
-    ## PLOTTING
-    if args.plots:
-        generate_midplane_trace_plot(field, rho, theta, phi_deg, vessel_radius,
-                                     args.phi_wall, args.delta_phi_0w,
-                                     args.delta_phi_sol, sim_io, output_subdir)
-        sim_io.log.info("Saved horizontal-midplane potential trace: %s/%s.", output_subdir, MIDPLANE_TRACE_FILENAME)
-        generate_plots(field, rho, theta, phi_deg, metadata["lcfs_boundary_xz_m"], vessel_radius,
-                       args.color_scale, plot_vmin, plot_vmax, args.show_lcfs,
-                       sim_io, output_subdir, args.progress)
-        sim_io.log.info("Saved %d piecewise-potential plots under %s.", phi_deg.size, Path(sim_io.plot_dir) / output_subdir)
-
-    sim_io.log.info("## PIECEWISE NFIELD / CONNECTION-LENGTH POTENTIAL FINISHED ##")
-
-    return field, metadata, output_path, metadata_path
-
-
-class SOLPotential:
-    """Construct a piecewise core/SOL electrostatic-potential field.
-
-    The analysis consumes an existing linear interior profile, a regular-grid
-    SOL connection-length field, and saved Poincare surfaces. It does not
-    perform field-line tracing.
-    """
-
-    def __init__(self, IO_handler, input_params):
-        self.simIO = IO_handler
-        self.input_params = dict(input_params)
-        self.field = None
-        self.metadata = None
-        self.output_path = None
-        self.metadata_path = None
-
-    def run(self):
-        """Build, save, and optionally plot the potential field."""
-        params = self.input_params
-        for key in ("GENERATE_PLOTS", "SHOW_LCFS", "SHOW_PROGRESS"):
-            if not isinstance(params[key], bool):
-                raise ValueError(f"{key} must be a boolean")
-        if params["COLOR_SCALE"] not in {"linear", "log"}:
-            raise ValueError("COLOR_SCALE must be 'linear' or 'log'")
-        args = SimpleNamespace(
-            analysis_dir=params["ANLYS_DIR"],
-            sol_subdir=params["SOL_SUBDIR"],
-            sol_field_file=params["SOL_FIELD_FILENAME"],
-            nfield_subdir=params["NFIELD_SUBDIR"],
-            nfield_file=params["NFIELD_FILENAME"],
-            output_subdir=params["ANLYS_SUBDIR"],
-            lcfs_index=params["LCFS_INDEX"],
-            phi_wall=params["PHI_WALL"],
-            delta_phi_0w=params["DELTA_PHI_0W"],
-            delta_phi_sol=params["DELTA_PHI_SOL"],
-            alpha=params["ALPHA"],
-            sol_beta=params["SOL_BETA"],
-            l_parallel_0_m=params["L_PARALLEL_0_M"],
-            plots=params["GENERATE_PLOTS"],
-            show_lcfs=params["SHOW_LCFS"],
-            color_scale=params["COLOR_SCALE"],
-            progress=params["SHOW_PROGRESS"],
-        )
-        result = _run_analysis(args, self.simIO)
-        self.field, self.metadata, self.output_path, self.metadata_path = result
-        return self.field

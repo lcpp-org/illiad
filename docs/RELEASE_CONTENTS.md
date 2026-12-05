@@ -33,9 +33,8 @@ The source archive includes:
 - Python sources under `illiad/` and `fastplotlib_tests/`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
 
-SOL tracing, regularization, and profile construction are implemented by
-`SOLTracer`, `SOLRegularizer`, `SOLDensity`, and `SOLPotential` under
-`illiad.sol`.
+SOL tracing, regularization, and profile construction are available as numerical
+functions in the `illiad.sol` package.
 
 ## Excluded Content
 
