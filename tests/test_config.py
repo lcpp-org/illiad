@@ -265,7 +265,8 @@ def test_transport_handoff_and_time_convention(workspace, profile):
     result = resolve_config(file, "ion_transport", workspace)
     cfg = result.configuration
     assert cfg["MAGNETIC"] == profile.configuration["MAGNETIC"]
-    assert cfg["FLUX"] == {"LCFS_INDEX": 20}
+    assert cfg["FLUX"] == {key: profile.configuration["FLUX"][key] for key in
+                           ("LCFS_INDEX", "FOURIER_MODES", "FOURIER_REGULARIZATION", "FOURIER_MAX_GAP_DEG")}
     assert cfg["INTERPOLATION"]["NPHI"] == 90
     assert "RBF_KERNEL" not in cfg["INTERPOLATION"]
     assert cfg["SAMPLING"]["N_EMITTERS"] == 540

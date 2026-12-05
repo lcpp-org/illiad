@@ -21,11 +21,20 @@ class FourierContour:
         return (self.coefficients[0] + np.cos(phase) @ self.coefficients[1::2]
                 + np.sin(phase) @ self.coefficients[2::2])
 
+    def derivative(self, theta):
+        """Evaluate dr/dtheta in metres per radian."""
+        m = np.arange(1, self.modes + 1)
+        phase = np.asarray(theta)[..., None] * m
+        return (np.cos(phase) @ (m * self.coefficients[2::2])
+                - np.sin(phase) @ (m * self.coefficients[1::2]))
 
-def fit_fourier_contour(theta, radius, *, modes=8, regularization=1e-6, max_gap=np.pi/2):
+
+def fit_fourier_contour(theta, radius, *, modes=8, regularization=1e-6, max_gap=np.pi/2,
+                        reject_conflicting_rays=False):
     """Fit r(theta) with angular-cell weights and an m^4 curvature penalty.
 
     The mode ceiling is reduced for sparse or ill-conditioned angular samples.
+    Launch surfaces can reject conflicting radii on an identical ray before averaging.
     max_gap (radians) bounds the largest unsampled arc, including at the seam.
     """
     if isinstance(modes, bool) or not isinstance(modes, (int, np.integer)) or modes < 1:
@@ -43,7 +52,11 @@ def fit_fourier_contour(theta, radius, *, modes=8, regularization=1e-6, max_gap=
     radius = radius[finite]
     if len(theta) < 3 or np.any(radius <= 0):
         raise ValueError("A closed contour requires at least three distinct angles and positive radii")
-    radius = np.bincount(inverse, weights=radius) / counts
+    mean_radius = np.bincount(inverse, weights=radius) / counts
+    if reject_conflicting_rays and np.any(counts > 1):
+        if not np.allclose(radius, mean_radius[inverse], rtol=1e-7, atol=1e-12):
+            raise ValueError("Multiple radii on the same local ray cannot define a single launch contour")
+    radius = mean_radius
     gaps = np.diff(np.r_[theta, theta[0] + 2*np.pi])
     if gaps.max() > max_gap + 8*np.finfo(float).eps:
         raise ValueError(f"Unsampled angular gap of {np.degrees(gaps.max()):g} degrees exceeds limit")

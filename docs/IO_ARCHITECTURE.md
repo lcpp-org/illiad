@@ -357,12 +357,21 @@ completed profile's `results.SELECTED_LCFS_INDEX`. An explicit value selects a
 zero-based original Poincaré surface index from the magnetic stage's
 `results.AVAILABLE_SURFACE_INDICES`. Runs can change launch geometry while
 reusing the same flux normalization and electric field. On each requested
-magnetic plane, a cubic spline about the selected surface's local center supplies
-the poloidal shape and offset shells. The emitter index varies first by toroidal
-plane, then shell, then poloidal angle, with contiguous particle copies per
-emitter. Velocities have Maxwellian speeds at `ION_TEMP` and a cosine-weighted
-hemispherical distribution about the signed local E direction. At zero field the
-spline supplies an outward launch normal.
+magnetic plane, transport centers the selected crossings on the midpoint of
+their horizontal and vertical extents in the poloidal plane. It fits the local
+radius with the flux Fourier fitter and the completed profile's mode ceiling,
+regularization and angular gap limit. Each row must sample a single star-shaped
+loop about this center. Transport does not separate island lobes.
+
+Emitters sample uniform local angles. Each signed `DELTRS` value adds
+`DELTRS * sqrt(1 + (dr/dθ)²)` to the fitted local radius, with radius in
+metres and angle in radians. This historical scaling moves emitters along local
+rays. After translation back to the geometric axis, the geometric minor radius
+is capped at the vessel radius. Cartesian positions use clockwise toroidal
+angles. Emitter order is plane, shell, then angle, with contiguous particle
+copies. Maxwellian speeds and cosine-weighted hemispherical directions use the
+signed local electric-field direction. At zero or invalid field the analytical
+Fourier tangent supplies the outward unit normal in the poloidal plane.
 
 | Section | Writable fields and defaults |
 | --- | --- |

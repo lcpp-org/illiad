@@ -1,13 +1,13 @@
 import numpy as np
-import logging
-from scipy.interpolate import splev, splrep, interp1d
+from scipy.interpolate import interp1d
 import matplotlib.pyplot as plt
 
 plt.rcParams.update({'font.size': 10})
 #plt.rcParams.update({'figure.autolayout':True})
 
+from illiad.flux.fourier import fit_fourier_contour
 from illiad.particle import Ion
-from .coordtrans import RTP_to_XYZ, XYZ_to_RTP, RTP_XYZ_JAC, axisShift, align_z_to_vector
+from .coordtrans import RTP_to_XYZ, RTP_XYZ_JAC, axisShift, align_z_to_vector
 
 import torch
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -39,7 +39,8 @@ def _filter_unique_poincare_pairs(thetas, radii):
     return finite_thetas, finite_radii, nonfinite_count, duplicate_count
 
 
-def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, genNormals=False, Efield=None, outputHandler='simIO', *, surfaces=None):
+def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, genNormals=False,
+                       Efield=None, outputHandler='simIO', *, surfaces=None, fourier_settings=None):
     """
     Generates seed points on shells around the selected magnetic launch surface.
 
@@ -74,72 +75,34 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
         th_in, r_in, _, _ = _filter_unique_poincare_pairs(*surface)
 
         phi_deg = float(phi_gen_deg)
-        phi_rad = phi_gen_deg * np.pi / 180.
-        th_size = th_in.size
+        phi_rad = np.deg2rad(phi_deg)
+        if not th_in.size:
+            raise ValueError(f"No finite crossings on launch surface {lcfs_index} at {phi_deg} degrees")
 
-        # find the centroid(?) by average positions
-        x_in = np.empty(th_size)
-        z_in = np.empty(th_size)
-        for i, theta, in enumerate(th_in):
-            x_in[i], y_in, z_in[i] = RTP_to_XYZ(np.array([r_in[i], theta, 0.]), Bfield.R0)
+        # Preserve the launch center: midpoint of the selected row's poloidal extents.
+        th_in, r_in = th_in.astype(float, copy=False), r_in.astype(float, copy=False)
+        x, z = r_in * np.cos(th_in), r_in * np.sin(th_in)
+        cx, cz = (x.max() + x.min()) / 2, (z.max() + z.min()) / 2
+        center_theta, center_r = np.arctan2(cz, cx), np.hypot(cx, cz)
+        local = axisShift(th_in, r_in, center_theta, center_r)
+        try:
+            contour = fit_fourier_contour(*local, reject_conflicting_rays=True, **(fourier_settings or {}))
+        except ValueError as exc:
+            raise ValueError(f"Fourier launch surface {lcfs_index} at {phi_deg} degrees: {exc}") from exc
+        outputHandler.log.info("Fourier launch surface %d at %g degrees: %d fitted modes",
+                               lcfs_index, phi_deg, contour.modes)
+        theta_evals = np.linspace(0, 2*np.pi, Ntheta, endpoint=False)
+        seedPts_0 = contour(theta_evals)
+        derivs = contour.derivative(theta_evals)
 
-        x_avg = (np.max(x_in) + np.min(x_in))/2
-        z_avg = (np.max(z_in) + np.min(z_in))/2
-        XYZ_delta = np.array([x_avg, 0.0, z_avg])
-
-        # shift origin of r, theta coords from geo center to magnetic axis, sort pts on theta
-        RTP_delta = XYZ_to_RTP(XYZ_delta, Bfield.R0)[1::-1]
-        RTP_delta_rev = np.copy(RTP_delta)
-        RTP_delta_rev[0] += np.pi
-        magCenterCoords = np.empty((th_size, 2))
-        for i, theta, in enumerate(th_in):
-            magCenterCoords[i] = axisShift(theta, r_in[i], *RTP_delta)
-        sortedMagCenter = magCenterCoords[np.argsort(magCenterCoords[:,0])]
-
-        # Append data to either end for pseudo-periodicity (smooth spline endpoints)
-        theta_pts = sortedMagCenter.T[0]
-        rad_pts = sortedMagCenter.T[1]
-        append_length = int(th_size/2)
-        th_A = np.copy(theta_pts[append_length:-1]) - 2*np.pi
-        rad_A = np.copy(rad_pts[append_length:-1])
-        th_B = np.copy(theta_pts[1:append_length]) + 2*np.pi
-        rad_B = np.copy(rad_pts[1:append_length])
-
-        theta_spl = np.concatenate((th_A, theta_pts, th_B))
-        rad_spl = np.concatenate((rad_A, rad_pts, rad_B))
-
-        ## SPLINING
-        #fSurface_splineParms = splrep(theta_spl, rad_spl, s=1e-4, k=3, per=False, quiet=1)
-        fSurface_splineParms = splrep(theta_spl, rad_spl, s=8e-6, k=3, per=False, quiet=1) # 's' from fluxTest4.py
-        theta_evals = np.linspace(0, 2*np.pi*(1 - 1/Ntheta), Ntheta)
-        seedPts_0 = splev(theta_evals, fSurface_splineParms)
-        derivs =  splev(theta_evals, fSurface_splineParms, der=1)
-
-        if not (np.isfinite(seedPts_0).all() and np.isfinite(derivs).all()):
-            raise ValueError(f"Nonfinite launch surface spline on plane {phi_deg} degrees")
-
-        # Geometry-based surface normals (fallback when E-field normals are zero/invalid).
-        # The launch surface in the poloidal plane is parameterized by r(θ). In the cross-section (x,z):
-        #   x(θ) = r cosθ, z(θ) = r sinθ
-        # tangent t = d/dθ[x,z], normal n = [dz/dθ, -dx/dθ]. Choose outward via dot(n, e_r)>0.
-        r0 = np.asarray(seedPts_0, dtype=np.float64)
-        drdth = np.asarray(derivs, dtype=np.float64)
-        th = np.asarray(theta_evals, dtype=np.float64)
-        dx_dth = drdth * np.cos(th) - r0 * np.sin(th)
-        dz_dth = drdth * np.sin(th) + r0 * np.cos(th)
-        nx = dz_dth
-        nz = -dx_dth
-        # Enforce outward direction
-        erx = np.cos(th)
-        erz = np.sin(th)
-        outward = (nx * erx + nz * erz) >= 0
-        nx = np.where(outward, nx, -nx)
-        nz = np.where(outward, nz, -nz)
-        n2_norm = np.sqrt(nx * nx + nz * nz)
-        # Avoid divide-by-zero; will be handled at point-use if still degenerate
-        n2_norm = np.where(n2_norm > 0, n2_norm, 1.0)
-        nxu = nx / n2_norm
-        nzu = nz / n2_norm
+        # Rotate the local tangent (dx/dθ, dz/dθ) outward to (dz/dθ, -dx/dθ).
+        # Its dot product with the local radial unit vector is the positive fitted radius.
+        c, s = np.cos(theta_evals), np.sin(theta_evals)
+        nx = derivs * s + seedPts_0 * c
+        nz = seedPts_0 * s - derivs * c
+        length = np.hypot(nx, nz)
+        nxu = np.divide(nx, length, out=np.zeros_like(nx), where=length > 0)
+        nzu = np.divide(nz, length, out=np.zeros_like(nz), where=length > 0)
         # Rotate cross-section normal into XYZ at this phi (note sign convention matches RTP_to_XYZ)
         geom_normals = np.stack([
             nxu * np.cos(phi_rad),
@@ -151,18 +114,18 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
         fig = plt.figure()
         ax = fig.add_subplot(111, polar=True)
 
-        ## PLOTTING THE SPLINE FIT
+        ## PLOTTING THE FOURIER FIT
         thetaPlot = np.linspace(0., 2*np.pi, 5000)
-        rPlot = splev(thetaPlot, fSurface_splineParms)
-        geoCenterCoords = axisShift(thetaPlot, rPlot, *RTP_delta_rev)
-        ax.plot(*geoCenterCoords, '-k', linewidth=0.8) # fitted spline curve
+        rPlot = contour(thetaPlot)
+        geoCenterCoords = axisShift(thetaPlot, rPlot, center_theta + np.pi, center_r)
+        ax.plot(th_in, r_in, '.', color='0.6', markersize=1.5)
+        ax.plot(*geoCenterCoords, '-k', linewidth=0.8)
 
         output_ind     = np.zeros((Ntheta, 3))
         output_ind_geo = np.zeros((Ntheta, 3))
         output_ind_XYZ = np.zeros((Ntheta, 3))
         output_ind_normal = np.zeros((Ntheta, 3))
         plot_norm_rtp = np.zeros((Ntheta, 3))
-        plot_norm_rtp_REF = np.zeros((Ntheta, 3))
         outData = []
         outNormals = []
         n_invalid_normals = 0
@@ -171,12 +134,12 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
 
         for dr in drList:
             for i, theta in enumerate(theta_evals):
-                # scale delta-r to achieve uniform expansion normal to surface
+                # Historical shell convention: slope-scaled displacement along the local ray.
                 adj_dr = dr * np.sqrt(1 + derivs[i]**2)
                 seedPt = seedPts_0[i] + adj_dr
 
                 # shift back to geometric axis
-                output_ind_geo[i][:2] = axisShift(theta, seedPt, *RTP_delta_rev)
+                output_ind_geo[i][:2] = axisShift(theta, seedPt, center_theta + np.pi, center_r)
                 output_ind_geo[i][1] = min(Bfield.a, output_ind_geo[i][1])
                 output_ind_geo[i][2] = phi_rad # keep phi constant for all points in this shell
 
@@ -345,7 +308,7 @@ def generate_MB_velocities(N_particles, normals_list, ion_temp, ion_mass, nparti
 
 
 def ionInitializer(initial_conditions, ion_properties, bfield, efield, outputHandler='simIO', *,
-                   phi_deg=None, surfaces=None):
+                   phi_deg=None, surfaces=None, fourier_settings=None):
     """Prepare emitter-major ions, (velocity, position) rows, and launch normals.
 
     V2 supplies its resolved angles and matching selected (theta, radius) surfaces.
@@ -361,8 +324,10 @@ def ionInitializer(initial_conditions, ion_properties, bfield, efield, outputHan
 
     ## GENERATE INITIAL POSITIONS
     phiGen_arr = np.linspace(360.0 / nphi, 360.0, nphi) if phi_deg is None else phi_deg
-    seed_list, normals_list =  generateSeedShells(deltrs, ntheta, phiGen_arr, launch_index, 'IonSeedPts_{}mm'.format(dr_String),
-                                                    bfield, Efield=efield, genNormals=True, outputHandler=outputHandler, surfaces=surfaces)
+    seed_list, normals_list = generateSeedShells(
+        deltrs, ntheta, phiGen_arr, launch_index, 'IonSeedPts_{}mm'.format(dr_String), bfield,
+        Efield=efield, genNormals=True, outputHandler=outputHandler, surfaces=surfaces,
+        fourier_settings=fourier_settings)
     ## GENERATE INITIAL VELOCITIES
     initVel_array = generate_MB_velocities(N_particles=n_particles, normals_list=normals_list,
                                            ion_temp=temperature, ion_mass=mass,
