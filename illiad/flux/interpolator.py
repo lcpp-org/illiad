@@ -3,7 +3,6 @@
 from functools import lru_cache, partial
 import logging
 import gc
-import os
 import torch
 import numpy as np
 import matplotlib.pyplot as plt
@@ -102,32 +101,17 @@ def shape_profile(psi_norm, alpha=1.0):
 
 class FluxInterpolator:
     """Class to handle interpolation of the normalized flux profiles onto the field mesh."""
-    def __init__(self, IO_handler, b_hidra, input_params, *, source_phi=None, plane_reader=None, logger=None):
-        """
-        Initialize the flux calculator.
-
-        Args:
-            IO_handler: An object responsible for handling output operations, such as logging and directory creation.
-            b_hidra: Magnetic field mesh/object.
-            input_params (dict): Dictionary of flux calculation input parameters.
-        """
-        self.simIO = IO_handler
-        self.log = IO_handler.log if IO_handler is not None else logger or logging.getLogger(__name__)
+    def __init__(self, b_hidra, input_params, *, source_phi, plane_reader, logger=None):
+        self.log = logger or logging.getLogger(__name__)
         self.field = b_hidra
-        self.input_params = input_params
 
         # Input parameters
-        self.anlys_subdir = input_params.get("ANLYS_SUBDIR", "")
-        self.plot_subdir = os.path.join(self.anlys_subdir, "nfield")
         self.lcfs_index = input_params["LCFS_INDEX"]
-        self.phi_gens = input_params["PHI_GENs"]
-        self.source_phi = np.asarray(self.phi_gens if source_phi is None else source_phi)
+        self.phi_gens = input_params["PHI_DEG"]
+        self.source_phi = np.asarray(source_phi)
         self.plane_reader = plane_reader
-        self.axis_label = 1.0  # Legacy input is the inward profile.
-        self.alpha = input_params.get("ALPHA", 1.0)
         self.guess_phi_index = input_params.get("GUESS_PHI_INDEX", None)
         self.inv_surf_indices = _surface_indices(input_params.get("INV_SURF_INDICES", []))
-        self.output_file_name = input_params.get("OUTPUT_FILE_NAME", "default")
         self.debug = input_params.get("DEBUG", False)
 
         self.rbf_kernel = input_params.get("RBF_KERNEL")
@@ -135,14 +119,11 @@ class FluxInterpolator:
         self.rbf_smoothing = input_params.get("RBF_SMOOTHING")
         self.rbf_epsilon = input_params.get("RBF_EPSILON")
         
-        # Future parameters for shifted flux
-        self.set_lcfs_value = 0.01
-
         self.interpolation_mode = str(
-            input_params.get("FLUX_INTERPOLATION_MODE", "3d")
+            input_params.get("MODE", "3d")
         )
         if self.interpolation_mode not in {"2d", "3d"}:
-            raise ValueError("FLUX_INTERPOLATION_MODE must be '2d' or '3d'")
+            raise ValueError("MODE must be '2d' or '3d'")
 
         self.rbf_phi_half_window = int(input_params.get("RBF_PHI_HALF_WINDOW", 2))
         self.rbf_phi_scale = float(input_params.get("RBF_PHI_SCALE", self.field.R0))
@@ -175,16 +156,11 @@ class FluxInterpolator:
         self.plane_sample_cache = {}
 
         # Loaded data
-        self.tot_flux_array = None
         self.n_surfaces = None
         self.valid_surface = None
         self.axis_array = None
         self.axis_phi_gens = None
         self.profile_phi_gens = None
-
-        # Processed flux data
-        self.total_flux_norm = None
-        self.shifted_flux_norm = None
 
         # Selected profile
         self.best_phi_index = None
@@ -195,67 +171,6 @@ class FluxInterpolator:
         self.grid_theta = None
         self.grid_rad = None
         self.interpolated_surface_parm = None
-
-
-    def load_flux_data(self):
-        """Load normalized flux values, surface validity, and magnetic axis data."""
-
-        filepath = self.anlys_subdir + '/'
-        tot_flux_array_name = filepath + 'CalculatedFLuxes.npy'
-        self.tot_flux_array = self.simIO.loadNumpyData(tot_flux_array_name)
-        self.n_surfaces = self.tot_flux_array.shape[0]
-
-        valid_surf_name = filepath + 'ValidSurfaces.npy'
-        self.valid_surface = self.simIO.loadNumpyData(valid_surf_name)
-
-        filename_center = filepath + 'fSurf_{:03d}_center.npy'.format(self.n_surfaces-1)
-        self.axis_array = self.simIO.loadNumpyData(filename_center)
-        profile_nphi = (
-            self.tot_flux_array.shape[1]
-            if self.tot_flux_array.ndim == 2 else 1
-        )
-        if profile_nphi == len(self.phi_gens):
-            self.profile_phi_gens = np.asarray(self.phi_gens, dtype=np.float64)
-        else:
-            self.profile_phi_gens = np.linspace(
-                360.0 / profile_nphi, 360.0, profile_nphi
-            )
-            self.log.info(
-                "Mapping upstream flux/axis data from "
-                f"{profile_nphi} planes onto {len(self.phi_gens)} output planes"
-            )
-        if len(self.axis_array) == len(self.phi_gens):
-            self.axis_phi_gens = np.asarray(self.phi_gens, dtype=np.float64)
-        elif len(self.axis_array) == len(self.profile_phi_gens):
-            self.axis_phi_gens = self.profile_phi_gens
-
-
-    def select_best_flux_profile(self):
-        """
-        Method chooses one toroidal angle profile from self.total_flux_norm.
-        The selected profile is adjusted using the ALPHA parameter,
-        filtered using valid surface flags, and stored as
-        self.linear_flux_array.
-
-        Notes:
-            Surfaces outside the LCFS and surfaces listed in
-            INV_SURF_INDICES are manually marked invalid. The LCFS itself is
-            manually marked valid.
-        """
-
-        sum_flux = np.nansum(self.total_flux_norm, axis=0)
-        if self.guess_phi_index is not None:
-            self.best_phi_index = np.argsort(sum_flux)[self.guess_phi_index]
-        else:
-            self.best_phi_index = np.argsort(sum_flux)[-5]
-        linear_flux_array = self.total_flux_norm[:, self.best_phi_index]
-        # adjust profile with ALPHA parameter
-        linear_flux_array = 1 - (1 - linear_flux_array)**self.alpha
-        # shift the profile to prescribe nonzero value at LCFS (Not currently used)
-        self.shifted_flux_norm = self.set_lcfs_value + self.total_flux_norm * (1.0 - self.set_lcfs_value)
-
-        self.linear_flux_array = linear_flux_array
-        self._select_mask()
 
 
     def _select_mask(self):
@@ -287,7 +202,6 @@ class FluxInterpolator:
         self.best_phi_index = np.argsort(np.nansum(1.0 - psi_norm, axis=0))[rank]
         self.linear_flux_array = psi_norm[:, self.best_phi_index]
         self._select_mask()
-        self.axis_label = 0.0
         self.plane_sample_cache.clear()
         self.perform_interpolation()
         return self.interpolated_surface_parm.detach().cpu().numpy()
@@ -297,36 +211,10 @@ class FluxInterpolator:
         """Plot the selected plane's surface labels in launch order."""
         fig, ax = plt.subplots()
         ax.bar(range(len(self.linear_flux_array)), self.linear_flux_array)
-        ax.set(xlabel="Launch surface index", ylabel="Normalized flux" if self.axis_label == 0 else "Profile",
+        ax.set(xlabel="Launch surface index", ylabel="Normalized flux",
                title=self.profile_select_str)
         ax.grid(True)
         return fig
-
-
-    def save_best_flux_profile(self):
-        fig = self.selected_profile_figure()
-        self.simIO.saveFig(self.plot_subdir + '/Best_Flux_Profile.png', dpi=300)
-        if self.debug:
-            plt.show()
-        else:
-            plt.close(fig)
-
-
-    def save_interpolated_data(self):
-        """
-        Converts the interpolated torch tensor to a NumPy array, saves it as an
-        .npy file, and writes one polar plot for each toroidal angle.
-        """
-
-        interpolated_surface_parm_np = self.interpolated_surface_parm.detach().to("cpu").numpy()
-        self.simIO.saveNumpyData(interpolated_surface_parm_np,
-                                 self.anlys_subdir + '/nField_' + self.output_file_name + '.npy')
-
-        for phi_index, phi_deg in enumerate(self.phi_gens):
-            self.output_phi_plots(phi_deg, interpolated_surface_parm_np[phi_index],
-                                  name='psi_hat',
-                                  subdir=self.plot_subdir, output_handler=self.simIO,
-                                  colormap='Blues', plotmin=0.0, plotmax=1.0)
 
 
     def perform_interpolation(self):
@@ -422,7 +310,7 @@ class FluxInterpolator:
         # singularity while retaining the nearby interpolated radial profile.
         inner_shell = interpolated_angle[:, 1].clone()
         next_shell = interpolated_angle[:, 2]
-        invalid_inner = (~torch.isfinite(inner_shell)) | (inner_shell == 1.0 - self.axis_label)
+        invalid_inner = (~torch.isfinite(inner_shell)) | (inner_shell == 1.0)
         inner_shell[invalid_inner] = next_shell[invalid_inner]
         if not torch.all(torch.isfinite(inner_shell)):
             raise ValueError(
@@ -447,7 +335,7 @@ class FluxInterpolator:
         if window_size > nphi:
             raise ValueError(
                 "The 3d interpolation phi window cannot contain more planes "
-                "than PHI_GENs"
+                "than PHI_DEG"
             )
 
         target_phi = np.radians(self.phi_gens[phi_index])
@@ -508,16 +396,12 @@ class FluxInterpolator:
             return self.plane_sample_cache[cache_key]
 
         phi_deg = self.source_phi[phi_index]
-        filename = 'Poincare_{:03.0f}.npy'.format(phi_deg)
-        if self.plane_reader is None:
-            flux_surfaces = self.simIO.loadNumpyData(filename, subdir="Poincare")
-        else:
-            flux_surfaces = self.plane_reader(phi_index)
+        flux_surfaces = self.plane_reader(phi_index)
         axis_point = _axis_point_at_phi(
             self.axis_array, phi_deg, self.axis_phi_gens
         )
         point_blocks = [axis_point[None, :]]
-        value_blocks = [np.array([self.axis_label])]
+        value_blocks = [np.array([0.0])]
         for surface_index in range(self.lcfs_index, self.n_surfaces):
             if not self.valid_surface[surface_index]:
                 self.log.info(f'Skipping surface {surface_index} (not valid)')
@@ -536,7 +420,7 @@ class FluxInterpolator:
             ))
 
         if len(point_blocks) == 1:
-            raise ValueError(f"No valid Poincare samples found in {filename}")
+            raise ValueError(f"No valid Poincare samples found on plane {phi_index} at {phi_deg} degrees")
 
         samples = (
             np.vstack(point_blocks),
@@ -545,50 +429,3 @@ class FluxInterpolator:
         )
         self.plane_sample_cache[cache_key] = samples
         return samples
-
-
-    def output_phi_plots(self, phi_deg, data, name, subdir, output_handler, colormap='inferno', plotmin=None, plotmax=None):
-        """Save a polar plot of interpolated data for one toroidal angle."""
-
-        fig, ax = plt.subplots(subplot_kw={'projection': 'polar'})
-        ax.set_title(name + '\n$\phi_{{phy}}$={:02.0f}$\degree$ CW from North Split\n$\phi_c$={:02.0f}$\degree$'.format((phi_deg+198.)%360., phi_deg), loc='left')
-        plot_data = np.vstack((data[-1], data))
-        c = ax.pcolormesh(self.grid_theta, self.grid_rad, plot_data, shading='gouraud', cmap=colormap, vmin=plotmin, vmax=plotmax)
-
-        ax.set_rmax(0.19)
-        ax.set_rticks([])
-        plt.grid(False)
-        fig.colorbar(c, ax=ax, label='Flux')
-        fig_path = subdir + '/' + name + '_{:03.0f}.png'.format(phi_deg)
-        output_handler.saveFig(fig_path, dpi=250)
-        output_handler.log.info('Saved figure: ' + fig_path)
-        plt.close()
-
-
-    def normalize_fluxes(self):
-        """Normalize toroidal flux values relative to the LCFS flux.
-
-        Notes:
-            Fluxes outside the LCFS are set equal to the LCFS flux before normalization.
-            The normalized profile is clipped to the range [0, 1], and surfaces outside
-            the LCFS are set to zero.
-        """
-
-        self.tot_flux_array[:self.lcfs_index][:] = self.tot_flux_array[self.lcfs_index][:]
-        self.tot_flux_array = np.clip(self.tot_flux_array, 0.0, self.tot_flux_array[self.lcfs_index])
-        # Set range of data to be between 0 and 1, and set data outside of LCFS to be equal to the 0
-        self.total_flux_norm = 1 - self.tot_flux_array / self.tot_flux_array[self.lcfs_index]
-        self.total_flux_norm = np.clip(self.total_flux_norm, 0.0, 1.0)
-        self.total_flux_norm[:self.lcfs_index][:] = 0.0
-        
-
-    def run(self):
-        """
-        Run the full flux interpolation workflow."""
-        self.load_flux_data()
-        self.normalize_fluxes()
-        self.select_best_flux_profile()
-        self.save_best_flux_profile()
-        self.perform_interpolation()
-        self.save_interpolated_data()
-        self.log.info("## Flux interpolation complete. ##")

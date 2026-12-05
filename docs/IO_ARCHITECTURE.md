@@ -1,11 +1,10 @@
 # v2.0 analysis I/O contract
 
-**Implementation status.** The Python modules `illiad.stages` and `illiad.manifest`
-implement stage paths, exclusive stage creation, parent manifest checks and
-manifest publication. The Python API in `illiad.config` resolves nested JSON,
-stage defaults and selective inheritance. The installed Poincaré command produces a v2 magnetic stage.
-The flux-profile command publishes beneath the magnetic stage. Boris publishes
-a transport run beneath the selected profile.
+Each installed command resolves its nested JSON input with `illiad.config.resolve_config`.
+The workflows use `StagePaths` and `illiad.manifest` to publish products and
+pass stage loggers, indexed plane readers, and output directories to the
+numerical routines. Completed v2 stages retain their filenames and schema.
+The resolver rejects flat v1 inputs.
 
 ## Stage Directories
 
@@ -492,49 +491,6 @@ output workers finish and the workflow saves the coordinate array and
 connection-length plot. Transport checks its fields before stage creation and verifies the ancestor
 manifest revisions under the stage setup lock. A failed integration or product
 write leaves an incomplete manifest and records the exception in the run log.
-
-### Default provenance
-
-The v2 scientific defaults intentionally follow the three v2 examples.
-The flat flux CLI uses 720 poloidal reconstruction samples and disables the
-exterior gradient mask (0.01 m buffer when enabled). V2 uses 180 samples and
-enables the mask with a 0.005 m buffer. The v1 Boris CLI used 2 eV electrons,
-Langevin and Fokker–Planck collisions, a 180 × 120 emitter grid with five copies,
-and a 180 × 120 tracking grid with one copy every 13 updates. V2 uses 50 eV
-electrons and disables both collision operators by default. It launches ten
-copies on a 120 × 60 grid and tracks one copy on a 60 × 30 grid every 15 updates.
-
-### Differences found in the v1 inventory
-
-- The longer Poincaré example preserves the 324° launch, 105 lines, 1000
-  spins and `ATOL=1e-9` used by the original flat example.
-- The flux commands default to a helical current of 0.790 kA and LCFS 30.
-  The flux examples use 0.900 kA and LCFS 19. In v2 both currents and the
-  detection come from the magnetic stage. The reconstruction example uses
-  180 theta points, three subsets and relative tolerance 0.005. The flat CLI supplies the
-  quadrature tolerances.
-- The legacy flux commands log magnetic filenames but call both loaders with
-  their built-in paths. The island algorithm and histogram bin inputs never
-  select an algorithm in the calculator. The gradient CLI's `NTHETA`,
-  `SMALLEST_ISLAND_INDEX` and `MAX_SUBSETS` never set interpolation-grid sizes
-  or island selection. The sampling density of the 3-D fit and its exterior mask also
-  differ between the gradient example and CLI (48 versus 128 neighbors, 720
-  versus 72 source points per surface/plane, mask enabled versus disabled).
-- The v1 Boris CLI called the Poincaré current scales `TOROIDAL_CURRENT` and
-  `HELICAL_CURRENT`. Its flat `NPHI` counts emitter planes and `TRACK_NPHI`
-  selects traces. The example uses 50 eV electron temperature, plasma density
-  10¹⁸ m⁻³, a 120 × 90 emitter grid and ten particles per
-  emitter. Its hard-coded LCFS and filenames are run-specific. The default electron density in
-  `Boris.setConditions` is 10¹⁸ m⁻³ and `Boris.run` defaults to disabled
-  collision operators. The v1 CLI defaulted to 2 eV electron temperature,
-  enabled Langevin and Fokker–Planck collisions and saved traces every 13 updates.
-- The NumPy mesh alone recognizes the `ideal_*` coil presets. A numeric
-  multiplier works on both backends. The legacy collision selector accepts
-  false, null and strings such as `"off"` or `"none"` for a disabled operator.
-  Collision formulae retain their existing mass and temperature conventions.
-  In particular, the linear operator uses the background mass set by
-  `Boris.setConditions`. The test-ion mass is used separately for the Lorentz
-  push, initial Maxwellian speed distribution and impact energy.
 
 To extend the interface, add a field and validator to its consuming stage in
 `illiad/_config_schema.py`, identify the numerical argument that consumes it,

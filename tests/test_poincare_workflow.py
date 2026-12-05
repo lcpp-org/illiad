@@ -306,3 +306,18 @@ def test_subdegree_plane_names_and_endpoints(magnetic_input, tmp_path):
     assert coordinates[-1] == 360
     assert len({plane_path(tmp_path, i) for i in range(len(coordinates))}) == 720
     assert plane_path(tmp_path, 719).name == "poincare_0719.npy"
+
+
+def test_sol_boundary_reads_only_the_selected_indexed_plane(tmp_path):
+    from illiad.sol import load_lcfs_boundary
+
+    np.save(tmp_path / PHI_FILENAME, [119.75, 120.25, 360.0])
+    theta = np.linspace(0, 2*np.pi, 64, endpoint=False)
+    plane = np.array([[theta, np.full_like(theta, r)] for r in (0.09, 0.04)])
+    path = plane_path(tmp_path, 1)
+    np.save(path, plane)
+    boundary, source = load_lcfs_boundary(tmp_path, 120.25, 1, spline_smoothing=0)
+    assert source == path
+    np.testing.assert_allclose(np.linalg.norm(boundary, axis=1), 0.04, atol=2e-6)
+    with pytest.raises(ValueError, match="120.0 degrees"):
+        load_lcfs_boundary(tmp_path, 120.0, 1)

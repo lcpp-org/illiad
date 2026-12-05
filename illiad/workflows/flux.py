@@ -92,8 +92,8 @@ def _external_scalar(gradient, paths, shape):
 
 def _reconstruct(paths, settings, field, source, indices, read_plane, log):
     phi = source[indices]
-    params = {**settings, "PHI_GENs": phi}
-    calc = FluxCalculator(None, field, params, logger=log)
+    params = {**settings, "PHI_DEG": phi}
+    calc = FluxCalculator(field, params, logger=log)
     _status(log, f"Reconstructing flux on {len(indices)} planes at LCFS {calc.lcfs_index}")
     with tqdm(indices, desc="Reconstructing flux", unit="plane", disable=None) as bar:
         calc.process_all_phi_angles((read_plane(i) for i in bar), plot_dir=paths.plots)
@@ -121,10 +121,9 @@ def _fields(paths, config, field, source, read_plane, calc, scalar, results, log
     settings = config["INTERPOLATION"]
     gradient = config["GRADIENT"]
     target = settings["PHI_DEG"]
-    params = {"PHI_GENs": target, "LCFS_INDEX": calc.lcfs_index}
     if scalar is None:
         _status(log, f"Interpolating normalized flux on {len(target)} target planes")
-        fit = FluxInterpolator(None, field, {**settings, **params, "FLUX_INTERPOLATION_MODE": settings["MODE"]},
+        fit = FluxInterpolator(field, {**settings, "LCFS_INDEX": calc.lcfs_index},
                                plane_reader=read_plane, source_phi=source, logger=log)
         raw = fit.interpolate_normalized(calc.psi_norm, calc.valid_surfs, calc.centers_array, calc.phi_gens)
         np.save(paths.data / "psi_norm_grid.npy", raw)
@@ -141,10 +140,7 @@ def _fields(paths, config, field, source, read_plane, calc, scalar, results, log
         scalar_file = "supplied_potential.npy"
     units = gradient.get("INPUT_FIELD_UNITS", "normalized")
     _status(log, f"Computing gradients of the prepared {units} potential")
-    grad = FluxGradientor(None, field, {
-        **params, "LEGACY_FILTER_GRADIENTS_OUTSIDE_LCFS": gradient["FILTER_OUTSIDE_LCFS"],
-        "GRADIENT_FILTER_BUFFER": gradient.get("FILTER_BUFFER_M", 0),
-    }, logger=log)
+    grad = FluxGradientor(field, {**gradient, "PHI_DEG": target}, logger=log)
 
     def lcfs_points(phi):
         return read_plane(nearest_plane(source, phi))[calc.lcfs_index]

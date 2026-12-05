@@ -4,10 +4,8 @@ The preferred public import path is `illiad.*`, with shared utilities grouped
 under `illiad.utilities.*`. Former `classes.*`, `utility.*`, and
 `plot_funcs.*` packages have been removed.
 
-Detailed stability and method contracts are defined in
-[PUBLIC_API.md](PUBLIC_API.md). In version 1.1.0, the installed commands,
-documented JSON keys, version identifier, and run-configuration utilities are
-stable. Documented research-class object models remain provisional.
+The [public API](PUBLIC_API.md) describes the installed workflows. Numerical
+research interfaces are provisional.
 
 ## Version
 
@@ -15,15 +13,17 @@ stable. Documented research-class object models remain provisional.
 from illiad import __version__
 ```
 
-## IO and Meshes
+## Stage configuration and meshes
 
 ```python
-from illiad.io import IOHandler
+from illiad.config import ConfigError, resolve_config
+from illiad.manifest import read_manifest
+from illiad.stages import StagePaths
 from illiad.mesh import Mesh, TorchMesh
 ```
 
-`Mesh` is the NumPy/SciPy-oriented structured mesh. `TorchMesh` is the
-torch-backed mesh used by Boris and the SOL tracer.
+Pass the magnetic stage's data directory to `illiad.poincare_io.load_plane`
+and `load_plane_coordinates` for indexed Poincaré products.
 
 ## Poincare and Flux Analyses
 
@@ -36,26 +36,24 @@ from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
 matching for island-chain selection. `FluxGradientor` can consume a newly
 interpolated profile or an existing regular scalar field.
 
-## SOL Analysis
+The mesh-based flux classes take a field and numerical settings.
+`FluxCalculator.process_all_phi_angles` consumes an iterable of planes.
+`FluxInterpolator` takes source angles and an indexed plane reader.
+`FluxGradientor.electric_field` takes a scalar array and, when filtering,
+an LCFS reader. The profile workflow handles stage publication.
 
-```python
-from illiad.sol import (
-    CrossingChunk,
-    NpyPlaneCrossingSource,
-    PlaneCrossingSource,
-    build_torch_magnetic_field,
-    load_lcfs_boundary,
-    load_poincare_settings,
-    minimum_boundary_distance,
-    open_plane_crossing_source,
-    resolve_device,
-)
-```
+## Magnetic-field and SOL utilities
 
-The `illiad.sol.tracer` module traces open field lines in both directions
-and captures plane crossings. The regularizer bins these crossings onto a
-`(phi, theta, rho)` grid. The density and potential modules use the LCFS
-geometry and attenuation functions in `illiad.sol.stitching`.
+`illiad.fieldsolver.field_from_coils` takes a coil file, mesh size and periodicity,
+major and minor radii in metres, and a mapping of coil types to currents in amperes.
+It returns the Cartesian field in tesla with axes `(component, r, theta, phi)`.
+
+`illiad.sol.build_torch_magnetic_field` takes resolved `MAGNETIC` and `GEOMETRY`
+sections and a device. `load_lcfs_boundary(magnetic_data, phi_deg, lcfs_index)`
+fits the selected surface on an indexed magnetic plane. The tracer and regularizer
+share plane shards in the `illiad-plane-crossings-v1` format through
+`PlaneShardWriter` and `ShardedPlaneCrossingSource`. The density and potential
+routines take arrays and use the LCFS geometry helpers in `illiad.sol.stitching`.
 
 ## Particles, Boris, and Collisions
 
@@ -73,6 +71,10 @@ from illiad.collisions import (
 )
 ```
 
+`Boris(logger=...)` accepts the stage logger. `setConditions` configures the
+time step and collision parameters. `integrate` takes prepared ions, fields,
+tracked particle IDs and a stride, and returns wall impacts and strided histories.
+
 Ion-neutral collision selectors are `viscous_drag` and `langevin`. Ion-ion
 collision selectors are `linear_fp` and `fokker_planck`. Use `None` to disable
 either collision category programmatically.
@@ -87,7 +89,8 @@ from illiad.utilities.point_generators import (
 )
 ```
 
-`ionInitializer` returns ions, combined initial velocity/position data, and
+`ionInitializer` takes the selected planes, surface arrays, Fourier settings,
+and launch plot directory. It returns ions, combined initial velocity/position data, and
 launch normals in one emitter-major order. `generate_MB_velocities` uses
 Maxwellian speeds and cosine-weighted hemispherical directions.
 
@@ -105,16 +108,6 @@ from illiad.utilities.coordtrans import (
     RTP_XYZ_JAC2,
     axisShift,
     align_z_to_vector,
-)
-```
-
-## Run Configuration
-
-```python
-from illiad.utilities.run_config import (
-    load_inputs_json,
-    merge_input_params,
-    normalize_phi_gens,
 )
 ```
 

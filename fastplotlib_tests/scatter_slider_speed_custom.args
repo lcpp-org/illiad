@@ -2,10 +2,10 @@
 # Run from the repo root with:
 #   QT_QPA_PLATFORM=wayland conda run -n testenv python fastplotlib_tests/boris_trace_scatter_slider.py @fastplotlib_tests/scatter_slider_speed_custom.args
 
---trace-file output/It-0486_Ih-0900_noErr_1500sp_LSODA1e8/data/Ion_traces_0mm_LCFS40_2eV_60V_Z1_Lithium_TRACK360x180_IdealIota3_collisionTest_both_TypicalOperation_stride13.npy
+--trace-file output/EXAMPLE_BFIELD/profiles/EXAMPLE_PROFILE/transport/trace-001/data/Ion_traces.npy
 
 --color-mode energy
---sample-dt 1.3e-7
+--sample-dt 1.5e-7
 --ion-mass-amu 6.941
 --cmap my_registered_cmap
 --color-vmin 0
@@ -24,7 +24,7 @@
 --histogram-height 330
 --histogram-log-y
 --side-panel-width 853
---export-mp4 output/LCFS40_2eV_60V_Z1_Lithium_TRACK360x180_IdealIota3_collisionTest_both_TypicalOperation_stride13_NEW.mp4
+--export-mp4 output/EXAMPLE_BFIELD/profiles/EXAMPLE_PROFILE/transport/trace-001/plots/IonTraceAnim.mp4
 --export-start 0
 --export-stop 5000
 --export-step 1

@@ -1,5 +1,4 @@
 """Independent Cartesian references for the Fourier ion source."""
-import logging
 from types import SimpleNamespace
 
 import numpy as np
@@ -20,7 +19,7 @@ def test_periodic_fourier_derivative():
 
 @pytest.mark.parametrize("a,b,cx,cz", [(0.08, 0.08, 0, 0), (0.08, 0.08, -0.03, 0.02),
                                        (0.10, 0.075, 0.03, -0.02)])
-def test_emitter_geometry_and_directions(a, b, cx, cz, monkeypatch):
+def test_emitter_geometry_and_directions(a, b, cx, cz, monkeypatch, tmp_path):
     monkeypatch.setattr(seeds, "device", torch.device("cpu"))
     monkeypatch.setattr(np.random, "uniform", np.random.default_rng(17).uniform)
     monkeypatch.setattr(np.random, "chisquare", np.random.default_rng(18).chisquare)
@@ -40,7 +39,7 @@ def test_emitter_geometry_and_directions(a, b, cx, cz, monkeypatch):
     n = 16
     _, vp, normals = seeds.ionInitializer(
         [0, 2, n, offsets, 2], [4, 1, 2], SimpleNamespace(R0=0.72, a=0.2),
-        SimpleNamespace(interpField=electric), SimpleNamespace(log=logging.getLogger(), saveFig=lambda name: None),
+        SimpleNamespace(interpField=electric), plot_dir=tmp_path,
         phi_deg=phi, surfaces=[row, row], fourier_settings=dict(modes=24, regularization=0))
     theta = np.arange(n) * (2*np.pi/n)
     c, s = np.cos(theta), np.sin(theta)
@@ -63,9 +62,9 @@ def test_emitter_geometry_and_directions(a, b, cx, cz, monkeypatch):
     assert np.all(np.sum(vp[:, :3]*normals, axis=1) > 0)
 
 
-def test_conflicting_local_radii():
+def test_conflicting_local_radii(tmp_path):
     theta = np.tile([0., np.pi/2, np.pi, 3*np.pi/2], 2)
     radii = np.repeat([0.04, 0.08], 4)
     with pytest.raises(ValueError, match="surface 2 at 90.*Multiple radii"):
-        seeds.generateSeedShells([0], 4, [90], 2, "launch", SimpleNamespace(R0=0.72, a=0.2),
-                                 surfaces=[(theta, radii)], outputHandler=SimpleNamespace(log=logging.getLogger()))
+        seeds.generateSeedShells([0], 4, [90], 2, SimpleNamespace(R0=0.72, a=0.2),
+                                 surfaces=[(theta, radii)], plot_dir=tmp_path)

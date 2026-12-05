@@ -93,8 +93,8 @@ def test_island_centers_flux_and_failed_lobe():
     lcfs = axis + 0.14*np.exp(1j*np.arange(len(outer))*2*np.pi/len(outer))
     data = np.stack([lcfs, outer, inner, bad, np.full_like(outer, axis)])
     plane = np.stack([np.angle(data), np.abs(data)], axis=1)
-    calc = FluxCalculator(None, SimpleNamespace(interpField=linear_toroidal_field, R0=0.72),
-                          {"LCFS_INDEX": 0, "PHI_GENs": [57], "NTHETA": 30, "MAX_SUBSETS": 3,
+    calc = FluxCalculator(SimpleNamespace(interpField=linear_toroidal_field, R0=0.72),
+                          {"LCFS_INDEX": 0, "PHI_DEG": [57], "NTHETA": 30, "MAX_SUBSETS": 3,
                            "INTEGRATE_EPSABS": 1e-10, "INTEGRATE_EPSREL": 1e-10,
                            "PLOT_ALL": False, "BIG_MESH": True})
     calc.process_all_phi_angles([plane])
@@ -131,9 +131,9 @@ def test_rbf_target_grid_and_periodic_seam(mode, monkeypatch):
     mesh = grid(8, 5)
     source = np.arange(1, 13)*30.0
     targets = np.arange(1, 25)*15.0
-    fit = FluxInterpolator(None, mesh, {"LCFS_INDEX": 0, "PHI_GENs": targets,
-        "FLUX_INTERPOLATION_MODE": mode, "RBF_PHI_HALF_WINDOW": 1,
-        "RBF_KERNEL": "cubic", "RBF_SMOOTHING": 0.0, "RBF_EPSILON": 1.0}, source_phi=source)
+    fit = FluxInterpolator(mesh, {"LCFS_INDEX": 0, "PHI_DEG": targets,
+        "MODE": mode, "RBF_PHI_HALF_WINDOW": 1,
+        "RBF_KERNEL": "cubic", "RBF_SMOOTHING": 0.0, "RBF_EPSILON": 1.0}, source_phi=source, plane_reader=None)
     theta = np.arange(1, 9)*np.pi/4
     points = np.column_stack((np.tile(theta, 2), np.repeat([0.095, 0.19], 8)))
     def samples(i, max_points=None):
@@ -158,7 +158,7 @@ def test_cartesian_negative_gradient_of_potential():
     theta = np.arange(1, 33)*2*np.pi/32
     p, t, r = np.meshgrid(phi, theta, np.linspace(0, mesh.r_max, mesh.nr), indexing="ij")
     volts = 3*r*r + 2*r*np.cos(t) + 0.2*np.sin(p)
-    grad = FluxGradientor(None, mesh, {"LCFS_INDEX": 1, "PHI_GENs": np.degrees(phi)})
+    grad = FluxGradientor(mesh, {"LCFS_INDEX": 1, "PHI_DEG": np.degrees(phi)})
     xyz = grad.electric_field(volts)
     er = -6*r - 2*np.cos(t)
     et = 2*np.sin(t)
@@ -180,7 +180,7 @@ def test_alpha_scan_from_saved_grid(tmp_path):
     raw = np.broadcast_to(radii / mesh.r_max, (len(target), mesh.ntheta, mesh.nr))
     np.save(tmp_path / "raw.npy", raw)
     raw = np.load(tmp_path / "raw.npy", mmap_mode="r")
-    gradient = FluxGradientor(None, mesh, {"LCFS_INDEX": 0, "PHI_GENs": target})
+    gradient = FluxGradientor(mesh, {"LCFS_INDEX": 0, "PHI_DEG": target})
     for alpha in (1, 2):
         # At theta=phi=2pi, Ex is the outward radial component.
         ex = gradient.electric_field(shape_profile(raw, alpha))[0, :, -1, -1]

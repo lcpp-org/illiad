@@ -10,7 +10,6 @@ from .. import plotting
 from ..boris import Boris
 from ..boris_diagnostics import deposition_histogram, impact_diagnostics, residence_time
 from ..config import ResolvedConfig
-from ..io import IOHandler
 from ..manifest import read_manifest, start_stage
 from ..mesh import TorchMesh
 from ..poincare_io import PHI_FILENAME, load_plane, load_plane_coordinates
@@ -97,7 +96,7 @@ def tracked_indices(sampling, tracking):
     return (emitters[:, :, None] * sampling["NPARTICLES_PER_EMITTER"] + copies).ravel()
 
 
-def _write_products(paths, history, ids, dt, mass, field, io, temperature):
+def _write_products(paths, history, ids, dt, mass, field, log, temperature):
     hit_ids = history.impact_ids.cpu().numpy()
     last_inside = history.last_inside_step.cpu().numpy()
     wall, energy, angles, toroidal = impact_diagnostics(
@@ -115,7 +114,7 @@ def _write_products(paths, history, ids, dt, mass, field, io, temperature):
     histogram = deposition_histogram(wall[:3])
     positions = history.positions.cpu().numpy()
     steps = np.asarray(history.saved_steps)
-    status(io.log, "Saving transport arrays and figures")
+    status(log, "Saving transport arrays and figures")
     np.save(paths.data / "Ion_traces.npy", positions)
     np.save(paths.data / "Ion_velocities.npy", history.velocities.cpu().numpy())
     np.savez(paths.data / "trace_sampling.npz", particle_ids=ids, steps=steps, time_s=steps*dt,
@@ -126,9 +125,9 @@ def _write_products(paths, history, ids, dt, mass, field, io, temperature):
     counts, phi_edges, theta_edges = histogram
     np.savez(paths.data / "deposition.npz", counts=counts, phi_edges_deg=phi_edges, theta_edges_deg=theta_edges)
     np.savez(paths.data / "residence.npz", end_time_s=end_steps*dt, time_s=time, active_count=active)
-    plotting.boris_plotParticlesOverTime(wall[-1], len(last_inside), time[-1], dt, simIO=io,
+    plotting.boris_plotParticlesOverTime(wall[-1], len(last_inside), time[-1], dt, plot_dir=paths.plots, logger=log,
                                         survival_data=(time, survival, residence, tail, slope))
-    plotting.boris_plotWallHist(wall[:3], "WallHistogram", io, ion_temp_eV=temperature, histogram=histogram)
+    plotting.boris_plotWallHist(wall[:3], plot_dir=paths.plots, logger=log, ion_temp_eV=temperature, histogram=histogram)
     if len(energy):
         phi = (18 - np.degrees(wall[2])) % 360
         theta = (np.degrees(wall[1]) + 180) % 360 - 180
@@ -137,8 +136,9 @@ def _write_products(paths, history, ids, dt, mass, field, io, temperature):
             (energy, "EnergyCombined", "Ion deposition energy (eV)", "magma", None),
             (toroidal, "PHIAngleCombined", "Ion deposition toroidal angle (deg.)", "coolwarm", [0, 180]),
         ):
-            plotting.boris_plotCombined(phi, theta, data, limits, label, cmap, name, io, ion_temp_eV=temperature)
-    plotting.boris_plotTraces(positions, field, simIO=io)
+            plotting.boris_plotCombined(phi, theta, data, limits, label, cmap, name,
+                                       plot_dir=paths.plots, logger=log, ion_temp_eV=temperature)
+    plotting.boris_plotTraces(positions, field, plot_dir=paths.plots, logger=log)
     return {"N_WALL_IMPACTS": len(hit_ids), "N_SURVIVORS": len(last_inside) - len(hit_ids),
             "N_SAVED_LEVELS": len(steps), "INTEGRATION_UPDATES": history.updates,
             "INTEGRATED_TIME_S": history.updates * dt,
@@ -172,7 +172,6 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
     with ExitStack() as logs, start_stage(paths, config, rerun=rerun,
                                           ancestor_revisions=resolved.ancestor_revisions) as attempt:
         log = logs.enter_context(stage_log(resolved, "boris"))
-        io = IOHandler(paths, logger=log)
         log.info("Magnetic parent %s\nProfile parent %s\nProfile LCFS index: %d\nIon launch surface index: %d",
                  magnetic.directory, profile.directory, lcfs, launch_index)
         for name in ("MAGNETIC", "GEOMETRY", "ION", "PLASMA", "COLLISIONS", "INTEGRATION"):
@@ -185,16 +184,16 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
         status(log, f"Generating {sampling['N_PARTICLES']} ions on {sampling['N_EMITTERS']} emitters at surface {launch_index}")
         ions, initial, normals = ionInitializer(
             [launch_index, sampling["NPHI"], sampling["NTHETA"], sampling["DELTRS"], sampling["NPARTICLES_PER_EMITTER"]],
-            [ion["ION_MASS"], ion["CHARGE_NUM"], ion["ION_TEMP"]], field, electric, io,
+            [ion["ION_MASS"], ion["CHARGE_NUM"], ion["ION_TEMP"]], field, electric, plot_dir=paths.plots, logger=log,
             phi_deg=sampling["PHI_DEG"], surfaces=surfaces,
             fourier_settings=dict(modes=config["FLUX"]["FOURIER_MODES"],
                                   regularization=config["FLUX"]["FOURIER_REGULARIZATION"],
                                   max_gap=np.deg2rad(config["FLUX"]["FOURIER_MAX_GAP_DEG"])))
         np.save(paths.data / "initVelPos.npy", initial)
-        plotting.boris_plotInitEnergies(initial, ion["ION_MASS"], simIO=io)
-        plotting.boris_plotInitVelocities(initial, normals, field.R0, simIO=io)
+        plotting.boris_plotInitEnergies(initial, ion["ION_MASS"], plot_dir=paths.plots, logger=log)
+        plotting.boris_plotInitVelocities(initial, normals, field.R0, plot_dir=paths.plots, logger=log)
         del initial, normals, surfaces
-        solver = Boris(io)
+        solver = Boris(logger=log)
         solver.setConditions(ions, dt=integration["DT"], tmax=integration["TMAX"],
                              T_gas_eV=plasma.get("NEUTRAL_GAS_TEMP_EV"), Ti_eV=ion["ION_TEMP"],
                              n_gas=plasma.get("NEUTRAL_GAS_DENSITY"), n_e=plasma.get("PLASMA_DENSITY"),
@@ -204,7 +203,7 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
                                    ion_neutral_collisions=collisions["ION_NEUTRAL"], ion_ion_collisions=collisions["ION_ION"],
                                    max_saved_levels=tracking["MAX_SAVED_LEVELS"])
         status(log, "Processing wall impacts and trajectories")
-        results = _write_products(paths, history, ids, integration["DT"], ions[0].mass, field, io, ion["ION_TEMP"])
+        results = _write_products(paths, history, ids, integration["DT"], ions[0].mass, field, log, ion["ION_TEMP"])
         results.update(SELECTED_LCFS_INDEX=lcfs, LAUNCH_SURFACE_INDEX=launch_index,
                        N_EMITTERS=sampling["N_EMITTERS"], N_PARTICLES=len(ions),
                        N_TRACKED=len(ids), COLLISIONS=collisions, PLASMA_POTENTIAL=plasma["PLASMA_POTENTIAL"],

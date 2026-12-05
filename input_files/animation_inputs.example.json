@@ -1,9 +1,9 @@
 {
-  "trace_file": "output/AAAnewIO_iota3FWD_phi306/data/0mm_LCFS15_2eV_60V_Z1_pipelineTest/Ion_traces.npy",
+  "trace_file": "output/EXAMPLE_BFIELD/profiles/EXAMPLE_PROFILE/transport/trace-001/data/Ion_traces.npy",
   "max_particles": 30000,
 
 
-  "sample_dt": 1.3e-7,
+  "sample_dt": 1.5e-7,
   "ion_mass_amu": 6.941,
 
   "color_mode": "energy",
@@ -27,7 +27,7 @@
   "histogram_log_y": true,
   "side_panel_width": 853,
 
-  "export_mp4": "output/AAAnewIO_iota3FWD_phi306/plots/pipelineTest_JSON_Test_ngas3e19_DASHtest3.mp4",
+  "export_mp4": "output/EXAMPLE_BFIELD/profiles/EXAMPLE_PROFILE/transport/trace-001/plots/IonTraceAnim.mp4",
   "export_start": 0,
   "export_stop": 2000,
   "export_step": 1,

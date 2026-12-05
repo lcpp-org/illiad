@@ -12,11 +12,9 @@ uses :class:`illiad.mesh.TorchMesh` field interpolation while owning its
 fixed-step integration, wall detection, crossing capture, output, and plots.
 """
 
-import ast
 from contextlib import nullcontext
 import gc
 from pathlib import Path
-import re
 from time import perf_counter
 
 import matplotlib.pyplot as plt
@@ -30,7 +28,8 @@ import torch
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from illiad.mesh import TorchMesh
+from illiad.poincare_io import load_plane, plane_index_at_angle, plane_path
+from illiad.mesh import TorchMesh, load_magnetic_field
 import illiad.mesh.torch_mesh as torch_mesh_module
 import illiad.utilities.coordtrans as coordtrans_module
 from illiad.utilities.coordtrans import RTP_to_XYZ_many, XYZ_to_RTP_many
@@ -39,62 +38,21 @@ from .crossings import (
     TRACE_LENGTH_LIMIT_FILENAME,
     TRACE_SPINS_FILENAME,
     TRACE_VESSEL_RADIUS_FILENAME,
-    open_plane_crossing_source,
+    ShardedPlaneCrossingSource,
 )
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LCFS_SPLINE_SMOOTHING = 1.0e-5
 LCFS_BOUNDARY_POINTS = 1000
 COLOR_RANGE_CHUNK_SIZE = 1_000_000
 
 
-def _parse_log_value(text):
-    try: return ast.literal_eval(text)
-    except (SyntaxError, ValueError): return text
-
-
-def load_poincare_settings(analysis_dir, project_root=PROJECT_ROOT):
-    """Load saved Poincare inputs and the identified LCFS index."""
-    log_path = (Path(project_root) / "output" / analysis_dir
-                 / "logs" / "Poincare" / "poincare.log")
-
-    if not log_path.is_file(): raise FileNotFoundError(f"Poincare log not found: {log_path}")
-
-    settings = {}
-    input_pattern = re.compile(r"^\|\s*([A-Z][A-Z0-9_]+):\s*(.*?)\s*$")
-    lcfs_pattern = re.compile(r"LCFS_index\s*=\s*(\d+)")
-    for log_line in log_path.read_text(encoding="utf-8").splitlines():
-        pipe_index = log_line.find("|")
-        message = log_line[pipe_index:] if pipe_index >= 0 else log_line
-        input_match = input_pattern.match(message)
-        if input_match:
-            settings[input_match.group(1)] = _parse_log_value(
-                input_match.group(2)
-            )
-
-        lcfs_match = lcfs_pattern.search(log_line)
-        if lcfs_match:
-            settings["LCFS_INDEX"] = int(lcfs_match.group(1))
-    return settings
-
-
-def load_lcfs_boundary(analysis_dir, phi_deg, lcfs_index,
-                       project_root=PROJECT_ROOT, spline_smoothing=LCFS_SPLINE_SMOOTHING, boundary_points=LCFS_BOUNDARY_POINTS):
-    """Return an existing LCFS as an ordered closed poloidal curve."""
-    poincare_path = (
-        Path(project_root)
-        / "output"
-        / analysis_dir
-        / "data"
-        / "Poincare"
-        / f"Poincare_{phi_deg:03.0f}.npy"
-    )
-
-    if not poincare_path.is_file():
-        raise FileNotFoundError(f"Poincare plane data not found: {poincare_path}")
-
-    poincare_data = np.load(poincare_path, mmap_mode="r")
+def load_lcfs_boundary(magnetic_data, phi_deg, lcfs_index, *,
+                       spline_smoothing=LCFS_SPLINE_SMOOTHING, boundary_points=LCFS_BOUNDARY_POINTS):
+    """Fit a closed poloidal curve to the selected surface on a saved magnetic plane."""
+    plane_index = plane_index_at_angle(magnetic_data, phi_deg)
+    poincare_path = plane_path(magnetic_data, plane_index)
+    poincare_data = load_plane(magnetic_data, plane_index, mmap_mode="r")
     if not 0 <= lcfs_index < poincare_data.shape[0]:
         raise IndexError(f"LCFS index {lcfs_index} is outside the available surface range 0-{poincare_data.shape[0] - 1}.")
 
@@ -159,7 +117,7 @@ def seed_plane_degrees(n_seed_planes, seed_phi_deg, n_planes):
 
 
 def make_seed_initial_conditions(
-    analysis_dir,
+    magnetic_data,
     lcfs_index,
     n_seed_planes,
     seed_phi_deg,
@@ -172,7 +130,6 @@ def make_seed_initial_conditions(
     n_planes,
     spline_smoothing=LCFS_SPLINE_SMOOTHING,
     boundary_points=LCFS_BOUNDARY_POINTS,
-    project_root=PROJECT_ROOT,
 ):
     """Build sparse polar seed grids outside the LCFS."""
     if n_rho < 2 or n_theta < 3:
@@ -194,10 +151,9 @@ def make_seed_initial_conditions(
     poincare_paths = []
     for seed_id, phi_deg in enumerate(seed_phi_degrees):
         boundary, poincare_path = load_lcfs_boundary(
-            analysis_dir,
+            magnetic_data,
             phi_deg,
             lcfs_index,
-            project_root=project_root,
             spline_smoothing=spline_smoothing,
             boundary_points=boundary_points,
         )
@@ -255,27 +211,17 @@ def resolve_device(requested):
     return selected
 
 
-def build_torch_magnetic_field(settings, device):
+def build_torch_magnetic_field(magnetic, geometry, device):
     """Build the configured magnetic field on the selected Torch device."""
     torch_mesh_module.device = device
     coordtrans_module.device = device
     magnetic_field = TorchMesh(
-        R0=settings["MAJOR_RADIUS_M"],
-        a=settings["VESSEL_RADIUS_M"],
+        R0=geometry["RMAJOR_M"],
+        a=geometry["RMINOR_M"],
     )
-    magnetic_field.loadCartesianField(
-        coilCurrent=settings["CURRENT_TOR"],
-        errField=settings["ENABLE_ERRFIELD"],
-        att_mult=settings["CONFIG_TOR"],
-    )
-    if settings["ENABLE_ERRFIELD"]:
-        magnetic_field.setErrorField()
-    magnetic_field.addFieldPerturbation(
-        coilCurrent=settings["CURRENT_HEL"],
-        att_mult=settings["CONFIG_HEL"],
-    )
+    load_magnetic_field(magnetic_field, magnetic, periodicity=geometry["MAGNETIC_PERIODICITY"])
     magnetic_field._sol_error_enabled = bool(
-        settings["ENABLE_ERRFIELD"]
+        magnetic["ENABLE_ERRFIELD"]
     )
     return magnetic_field
 
@@ -590,7 +536,7 @@ class StepChunkRunner:
         compile_chunks,
         integrator,
         minimum_field_magnitude,
-        sim_io,
+        log,
     ):
         self.eager = make_step_chunk_function(
             magnetic_field,
@@ -600,7 +546,7 @@ class StepChunkRunner:
         )
         self.function = self.eager
         self.compiled = False
-        self.sim_io = sim_io
+        self.log = log
         if compile_chunks and magnetic_field.B.device.type == "cuda":
             self.function = torch.compile(
                 self.eager,
@@ -615,7 +561,7 @@ class StepChunkRunner:
         except Exception as exc:
             if not self.compiled:
                 raise
-            self.sim_io.log.warning("Compiled step chunks are unavailable; falling back to eager "
+            self.log.warning("Compiled step chunks are unavailable; falling back to eager "
                 "chunk execution: %s", exc)
             self.function = self.eager
             self.compiled = False
@@ -794,7 +740,7 @@ def integrate_directional_batch(
     max_length,
     step_size,
     crossing_store,
-    sim_io,
+    log,
     batch_number,
     batch_count,
     show_progress,
@@ -852,10 +798,10 @@ def integrate_directional_batch(
             compile_chunks,
             integrator,
             minimum_field_magnitude,
-            sim_io,
+            log,
         )
 
-    sim_io.log.info(
+    log.info(
         "Torch batch %d/%d: %d directional traces, up to %d integration "
         "steps in %d-step GPU chunks.",
         batch_number,
@@ -874,7 +820,7 @@ def integrate_directional_batch(
         disable=not show_progress,
     )
     log_context = (
-        logging_redirect_tqdm(loggers=[sim_io.log])
+        logging_redirect_tqdm(loggers=[log])
         if show_progress
         else nullcontext()
     )
@@ -1006,7 +952,7 @@ def integrate_directional_batch(
                 or running.numel() == 0
             ):
                 elapsed = perf_counter() - start_time
-                sim_io.log.info(
+                log.info(
                     "Torch batch %d/%d step %d/%d: %d active, "
                     "%d wall hits, %d failed, %.1f sec.",
                     batch_number,
@@ -1029,7 +975,7 @@ def integrate_directional_batch(
     if device.type == "cuda":
         torch.cuda.synchronize(device)
     elapsed = perf_counter() - start_time
-    sim_io.log.info(
+    log.info(
         "Torch batch %d/%d finished in %.3f sec.",
         batch_number,
         batch_count,
@@ -1053,7 +999,7 @@ def trace_connection_length_volume(
     step_size,
     batch_size,
     crossing_store,
-    sim_io,
+    log,
     show_progress,
     chunk_size,
     compile_chunks,
@@ -1084,7 +1030,7 @@ def trace_connection_length_volume(
 
     directional_count = directional_xyz.shape[0]
     batch_count = int(np.ceil(directional_count / batch_size))
-    chunk_runner = StepChunkRunner(magnetic_field, chunk_size, compile_chunks, integrator, minimum_field_magnitude, sim_io)
+    chunk_runner = StepChunkRunner(magnetic_field, chunk_size, compile_chunks, integrator, minimum_field_magnitude, log)
 
     trace_start = perf_counter()
     for batch_index, start in enumerate(range(0, directional_count, batch_size), start=1):
@@ -1099,7 +1045,7 @@ def trace_connection_length_volume(
             max_length,
             step_size,
             crossing_store,
-            sim_io,
+            log,
             batch_index,
             batch_count,
             show_progress,
@@ -1126,7 +1072,7 @@ def trace_connection_length_volume(
     finite_wall = np.all(np.isfinite(wall_xyz), axis=-1)
     wall_rtp[finite_wall] = XYZ_to_RTP_many(wall_xyz[finite_wall], magnetic_field.R0)
     trace_elapsed = perf_counter() - trace_start
-    sim_io.log.info("ALL TORCH SOLVERS FINISHED IN %.3f seconds; captured %d crossings.", trace_elapsed, crossing_store.counts.sum())
+    log.info("ALL TORCH SOLVERS FINISHED IN %.3f seconds; captured %d crossings.", trace_elapsed, crossing_store.counts.sum())
     return {
         "direction_length": direction_length,
         "connection_length": connection_length,
@@ -1153,7 +1099,7 @@ def trace_connection_length_volume_paired(
     sink_factory,
     accumulator,
     raw_chunk_size,
-    sim_io,
+    log,
     show_progress,
     chunk_size,
     compile_chunks,
@@ -1177,7 +1123,7 @@ def trace_connection_length_volume_paired(
         compile_chunks,
         integrator,
         minimum_field_magnitude,
-        sim_io,
+        log,
     )
 
     direction_length = np.full((n_fieldlines, 2), np.nan)
@@ -1234,7 +1180,7 @@ def trace_connection_length_volume_paired(
                 max_length,
                 step_size,
                 crossing_store,
-                sim_io,
+                log,
                 batch_number,
                 batch_count,
                 show_progress,
@@ -1291,7 +1237,7 @@ def trace_connection_length_volume_paired(
         wall_xyz[finite_wall],
         magnetic_field.R0,
     )
-    sim_io.log.info(
+    log.info(
         "ALL PAIRED TORCH SOLVERS FINISHED IN %.3f seconds; processed %d "
         "crossings through bounded batch spools.",
         perf_counter() - trace_start,
@@ -1318,14 +1264,13 @@ def trace_connection_length_volume_paired(
 
 
 def save_trace_metadata(
-    sim_io,
+    data_dir,
     seed_data,
     trace_data,
     major_radius,
-    analysis_subdir,
 ):
     """Save seed and per-field-line trace metadata."""
-    data_dir = Path(sim_io.data_dir) / analysis_subdir
+    data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     small_outputs = {
         "plane_phi_deg": trace_data["plane_phi_deg"],
@@ -1355,31 +1300,20 @@ def save_trace_metadata(
         "valid_trace": trace_data["valid_trace"],
     }
     for name, values in small_outputs.items():
-        sim_io.saveNumpyData(values, name, subdir=analysis_subdir)
+        np.save(data_dir / name, values)
     return data_dir
 
 
 def save_torch_outputs(
-    sim_io,
+    data_dir,
     seed_data,
     trace_data,
     crossing_writer,
     major_radius,
-    analysis_subdir,
+    log,
 ):
     """Finish append-only raw shards and save compact trace metadata."""
-    data_dir = Path(sim_io.data_dir) / analysis_subdir
-    for obsolete_name in (
-        "raw_points_xyz.npy",
-        "raw_points_rtp.npy",
-        "raw_connection_length_m.npy",
-        "raw_plane_index.npy",
-        "raw_fieldline_id.npy",
-        "raw_source_direction.npy",
-        "plane_offsets.npy",
-        "wall_intersection_xyz.npy",
-    ):
-        (data_dir / obsolete_name).unlink(missing_ok=True)
+    data_dir = Path(data_dir)
     seed_plane_for_fieldline = seed_data["seed_plane_index"][
         seed_data["seed_id"]
     ]
@@ -1397,18 +1331,17 @@ def save_torch_outputs(
             )
 
     save_trace_metadata(
-        sim_io,
+        data_dir,
         seed_data,
         trace_data,
         major_radius,
-        analysis_subdir,
     )
     crossing_writer.finish(trace_data["connection_length"])
-    trace_data["crossing_source"] = open_plane_crossing_source(data_dir)
+    trace_data["crossing_source"] = ShardedPlaneCrossingSource(data_dir)
     trace_data["fieldline_connection_length"] = trace_data[
         "connection_length"
     ]
-    sim_io.log.info(
+    log.info(
         "Saved %d raw Torch samples across %d toroidal planes: %s",
         crossing_writer.counts.sum(),
         crossing_writer.n_planes,
@@ -1522,7 +1455,8 @@ def plot_plane_samples(
     levels,
     norm,
     extend,
-    sim_io,
+    plot_dir,
+    log,
     params,
 ):
     """Plot one unstructured slice with LCFS-interior triangles masked."""
@@ -1589,7 +1523,7 @@ def plot_plane_samples(
                 extend=extend,
             )
         except (RuntimeError, ValueError) as exc:
-            sim_io.log.warning(
+            log.warning(
                 "Falling back to scatter at phi=%g deg: %s",
                 phi_deg,
                 exc,
@@ -1653,22 +1587,18 @@ def plot_plane_samples(
         colorbar.set_label("Connection length [m]")
 
     plot_name = f"connection_length_{phi_deg:03.0f}.png"
-    sim_io.saveFig(
-        plot_name,
-        dpi=params["DPI"],
-        subdir=params["ANLYS_SUBDIR"],
-    )
-    sim_io.log.info(
+    fig.savefig(Path(plot_dir) / plot_name, dpi=params["DPI"])
+    log.info(
         "Saved figure with %d samples: %s/%s",
         points_rtp.shape[0],
-        params["ANLYS_SUBDIR"],
+        plot_dir,
         plot_name,
     )
     plt.close(fig)
     gc.collect()
 
 
-def plot_all_planes(analysis_dir, lcfs_index, trace_data, sim_io, params):
+def plot_all_planes(magnetic_data, lcfs_index, trace_data, plot_dir, log, params):
     """Produce one unstructured filled-contour plot per toroidal plane."""
     fieldline_values = trace_data["fieldline_connection_length"]
     source = trace_data["crossing_source"]
@@ -1695,7 +1625,7 @@ def plot_all_planes(analysis_dir, lcfs_index, trace_data, sim_io, params):
             plane_points = np.empty((0, 3), dtype=np.float64)
             plane_values = np.empty(0, dtype=np.float64)
         boundary, _ = load_lcfs_boundary(
-            analysis_dir,
+            magnetic_data,
             phi_deg,
             lcfs_index,
             spline_smoothing=params["LCFS_SPLINE_SMOOTHING"],
@@ -1709,7 +1639,8 @@ def plot_all_planes(analysis_dir, lcfs_index, trace_data, sim_io, params):
             levels,
             norm,
             extend,
-            sim_io,
+            plot_dir,
+            log,
             params,
         )
 

@@ -1,61 +1,17 @@
 """Generate magnetic-field arrays from coil geometry."""
 
 import torch
-import argparse
 import numpy as np
 import pandas as pd
 from time import perf_counter
-from illiad.utilities.run_config import load_inputs_json, merge_input_params
 
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
-DEFAULT_INPUTS = {
-    "OUTPUT_NAME": "It0000_Ih1000_Iv000_1p000_1p000_64bit",
-    "MESH_SIZE": [191, 180, 360],
-
-    "I_TORO": 0.0,
-    "I_HELI": 1000.0,
-    "I_VERT": 0.0,
-
-    "COILFILE": "input_files/coils.wega_with_VFCoils",
-    "RMAJOR": 0.72,
-    "RMINOR": 0.19,
-    "MESH_PERIODICITY": [0, 1, 5],
-}
-
-_CLI_INPUTS = object()
-
-
-def parse_args():
-    parser = argparse.ArgumentParser(description="Run ILLIAD Biot-Savart magnetic field generation.")
-    parser.add_argument(
-        "inputs_path",
-        nargs="?",
-        metavar="INPUTS",
-        help="Optional positional path to the workflow JSON input.",
-    )
-    inputs_group = parser.add_mutually_exclusive_group()
-    inputs_group.add_argument(
-        "--inputs",
-        dest="inputs",
-        default=None,
-        help="Optional path to a JSON object overriding built-in workflow defaults.",
-    )
-    inputs_group.add_argument(
-        "--inputs-json",
-        dest="inputs",
-        help=argparse.SUPPRESS,
-    )
-    args = parser.parse_args()
-    if args.inputs_path is not None and args.inputs is not None:
-        parser.error("provide INPUTS or --inputs, not both")
-    args.inputs = args.inputs if args.inputs is not None else args.inputs_path
-    return args
 
 def biotsavart_mesh(mesh, filament, current, Npoints):
     """Calculates the magnetic field on a mesh of Cartesian points using the Biot-Savart Law for a single current filament.
     Args:
-        mesh (torch.Tensor): A tensor of shape (..., 3) representing the Cartesian coordinates of the mesh points where the magnetic field is to be calculated.
+        mesh (torch.Tensor): A tensor of shape (3, nr, ntheta, nphi) representing the Cartesian coordinates of the mesh points where the magnetic field is to be calculated.
         filament (torch.Tensor): A tensor of shape (3, Npoints) representing the 3D coordinates of the filament points defining the current path.
         current (float or torch.Tensor): The current (in Amperes) flowing through the filament.
         Npoints (int): The number of points along the filament (must match filament's second dimension).
@@ -86,7 +42,7 @@ def biotsavart_mesh(mesh, filament, current, Npoints):
 
     return 1.0e-7 * B # [Tesla]
 
-def loop_through_coils(Bxyz, xyz_mesh, mycoils, coiltype, turns, params):
+def loop_through_coils(Bxyz, xyz_mesh, mycoils, coiltype, turns, currents):
     """
     Computes and sums the magnetic field contributions from multiple coils over a mesh grid.
     For each coil in `mycoils`, determines the current based on its type and number of turns,
@@ -97,19 +53,14 @@ def loop_through_coils(Bxyz, xyz_mesh, mycoils, coiltype, turns, params):
         mycoils (list): List of coil definitions, each as an array-like of points describing the coil geometry.
         coiltype (list of str): List of coil type strings (e.g., 'Helix', 'toroidal_field', 'Vertical_Field_Coil').
         turns (list or np.ndarray): Number of turns for each coil.
-    Returns:
-        np.ndarray or torch.Tensor: The updated magnetic field array/tensor `Bxyz` with all coil contributions summed.
+        currents (dict): Current per turn in amperes, keyed by coil type.
     """
     ## CALLS FIELDSOLVER FOR EVERY CURRENT LOOP, SUMS RESULTS
     tic  = perf_counter()
     for n, coil in enumerate(mycoils):
 
         print('Coil({:02d}'.format(n+1)+'/{:02d}) '.format(len(mycoils))+coiltype[n])
-        if coiltype[n] == 'Helix':                 current = turns[n] * params["I_HELI"] # * 0.955 # Otte's error field correction
-        elif coiltype[n] == 'toroidal_field':      current = turns[n] * params["I_TORO"]
-        elif coiltype[n] == 'Vertical_Field_Coil': current = turns[n] * params["I_VERT"]
-        else:
-            raise ValueError(f"COIL-TYPE ERROR! Unknown coil type: {coiltype[n]}")
+        current = turns[n] * currents[coiltype[n]]
 
         coilpts = np.asarray(coil, dtype=np.float64)
         thiscoil = torch.tensor(coilpts) #, dtype=torch.float64)
@@ -122,26 +73,15 @@ def loop_through_coils(Bxyz, xyz_mesh, mycoils, coiltype, turns, params):
     toc = perf_counter()
     print('Solution took {:.5f}s'.format(toc-tic))
 
-    #return Bxyz
 
-def main(input_overrides=_CLI_INPUTS):
-    """Main function to set up the mesh, read coil data, and compute the magnetic field using Biot-Savart law.
-    It initializes the mesh parameters, reads coil data from a file, and computes the magnetic field.
-    The results are saved to a specified output file."""
-    if input_overrides is _CLI_INPUTS:
-        args = parse_args()
-        input_overrides = load_inputs_json(args.inputs, "Fieldsolver inputs") if args.inputs else None
-    params = merge_input_params(DEFAULT_INPUTS, input_overrides)
+def field_from_coils(coil_file, mesh_size, mesh_periodicity, major_radius, minor_radius, currents):
+    """Return a Cartesian basis array in tesla with axes (component, r, theta, phi).
 
-    ## READ COIL INPUT FILE
-    coildata = pd.read_csv(
-    params["COILFILE"],
-    header=None,
-    skiprows=3,
-    index_col=None,
-    #delim_whitespace=True,
-    sep='\s+',
-    names=range(6)) #irregularly-sized rows, pad with NaN's
+    Supply currents in amperes keyed by the coil file's type names (Helix,
+    toroidal_field and Vertical_Field_Coil). Radii and coil positions are in metres.
+    """
+    # Coil type markers occupy the sixth column of an irregular whitespace table.
+    coildata = pd.read_csv(coil_file, header=None, skiprows=3, sep=r"\s+", names=range(6))
 
     ## PARSE COIL DATA
     coil_delim = coildata.loc[coildata[5].isnull()==False].index.values.tolist() # find index of rows with coil tag
@@ -159,8 +99,6 @@ def main(input_overrides=_CLI_INPUTS):
     ## 0: NOT PERIODIC
     ## 1: 2PI PERIODIC
     ## >1: HIGHER PERIODICITY (i.e (2PI)/N  PERIODIC)
-    mesh_size = params["MESH_SIZE"]
-    mesh_periodicity = params["MESH_PERIODICITY"]
 
     nr     = int( mesh_size[0] / max(1, mesh_periodicity[0]) )
     ntheta = int( mesh_size[1] / max(1, mesh_periodicity[1]) )
@@ -171,11 +109,11 @@ def main(input_overrides=_CLI_INPUTS):
     ## IF THE DIMENSION IS NOT PERIODIC, START AT 0
     ## IF IT IS PERIODIC, START AT DX (WHERE X IS THE COORDINATE)
     if r_prd:
-        r_maximum = params["RMINOR"]*r_prd
+        r_maximum = minor_radius*r_prd
         dr = r_maximum/nr
         r_minimum = dr
     else:
-        r_maximum = params["RMINOR"]
+        r_maximum = minor_radius
         dr = r_maximum/(nr-1)
         r_minimum = 0.
 
@@ -209,15 +147,12 @@ def main(input_overrides=_CLI_INPUTS):
 
     # Create Cartesian Mesh
     rr, tt, pp = torch.meshgrid(i_R, i_THETA, i_PHI)
-    xx = (params["RMAJOR"] + rr*torch.cos(tt))*torch.cos(pp)
-    yy = -(params["RMAJOR"] + rr*torch.cos(tt))*torch.sin(pp)
+    xx = (major_radius + rr*torch.cos(tt))*torch.cos(pp)
+    yy = -(major_radius + rr*torch.cos(tt))*torch.sin(pp)
     zz = rr*torch.sin(tt)
     xyz_mesh = torch.stack([xx, yy, zz]).to(device)
 
     # Loop through coils, summing each one's contribution to get total field
     B_XYZ = torch.zeros(( 3, nr, ntheta, nphi ), dtype=torch.float64, device=device) #.to(device)
-    loop_through_coils(B_XYZ, xyz_mesh, mycoils, coiltype, turns, params)
-    np.save(params["OUTPUT_NAME"], B_XYZ.cpu())
-
-if __name__ == '__main__':
-    main()
+    loop_through_coils(B_XYZ, xyz_mesh, mycoils, coiltype, turns, currents)
+    return B_XYZ.cpu().numpy()

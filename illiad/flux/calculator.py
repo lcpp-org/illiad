@@ -2,7 +2,6 @@
 
 import logging
 import gc
-import os
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 from scipy.integrate import dblquad
@@ -15,7 +14,7 @@ from .fourier import fit_fourier_contour
 
 np.set_printoptions(threshold=np.inf)
 mpl.rcParams.update({
-    # --- fonts & text (simIOP-friendly, ~8–12 pt at final size) ---
+    # --- fonts & text (publication, ~8–12 pt at final size) ---
     "font.family": "serif",
     "font.serif": ["Times New Roman", "Times", "Nimbus Roman", "DejaVu Serif"],
     "mathtext.fontset": "dejavuserif",
@@ -27,37 +26,20 @@ mpl.rcParams.update({
 
 class FluxCalculator:
     """Class to handle toroidal flux calculation."""
-    def __init__(self, IO_handler, b_hidra, input_params, *, logger=None):
-        """
-        Initialize the flux calculator.
-
-        Args:
-            IO_handler: An object responsible for handling output operations, such as logging and directory creation.
-            b_hidra: Magnetic field mesh/object.
-            input_params (dict): Dictionary of flux calculation input parameters.
-        """
-
-        self.simIO = IO_handler
-        self.log = IO_handler.log if IO_handler is not None else logger or logging.getLogger(__name__)
+    def __init__(self, b_hidra, input_params, *, logger=None):
+        self.log = logger or logging.getLogger(__name__)
         self.field = b_hidra
 
         # Input parameters
-        self.anlys_subdir = input_params.get('ANLYS_SUBDIR', '')
-        self.plot_subdir = os.path.join(self.anlys_subdir, 'flux_calculator')
         self.lcfs_index = input_params['LCFS_INDEX']
         self.ntheta = input_params['NTHETA']
-        self.phi_gens = input_params['PHI_GENs']
+        self.phi_gens = input_params['PHI_DEG']
         self.max_subsets = input_params['MAX_SUBSETS']
         self.fourier_modes = input_params.get('FOURIER_MODES', 8)
         self.fourier_regularization = input_params.get('FOURIER_REGULARIZATION', 1e-6)
         self.fourier_max_gap = np.deg2rad(input_params.get('FOURIER_MAX_GAP_DEG', 90.0))
-        if 'SMOOTH_FCTR' in input_params:
-            self.log.warning("Legacy SMOOTH_FCTR has no Fourier equivalent and is ignored")
         self.integrate_epsabs = input_params['INTEGRATE_EPSABS']
         self.integrate_epsrel = input_params['INTEGRATE_EPSREL']
-        # Retained attributes for callers of the legacy constructor.
-        self.island_algorithm = input_params.get('ISLAND_ALGORITHM')
-        self.hist_bins = input_params.get('HIST_BINS')
         self.plot_all = input_params['PLOT_ALL']
         self.big_mesh = input_params['BIG_MESH']
 
@@ -77,10 +59,10 @@ class FluxCalculator:
         self.flat_point_meshes = None
 
 
-    def process_all_phi_angles(self, planes=None, *, plot_dir=None):
+    def process_all_phi_angles(self, planes, *, plot_dir=None):
         """Reconstruct each plane independently, in source launch order."""
-        if planes is None:
-            planes = (self.load_poincare_data(phi) for phi in self.phi_gens)
+        if self.plot_all and plot_dir is None:
+            raise ValueError("plot_dir is required when PLOT_ALL is enabled")
         self.island_indices = []
         for phi_index, (phi_deg, flux_surfaces) in enumerate(zip(self.phi_gens, planes, strict=True)):
             self.log.info("Reconstructing plane %d at %g deg", phi_index, phi_deg)
@@ -96,7 +78,7 @@ class FluxCalculator:
                                               iota_values, rational_iotas, *axes)
                 if self.plot_all:
                     self.finalize_plotting(fig, *axes, phi_deg,
-                                           plot_dir / f"splines_{phi_index:04d}.png" if plot_dir else None)
+                                           plot_dir / f"splines_{phi_index:04d}.png")
             finally:
                 if fig is not None:
                     plt.close(fig)
@@ -126,33 +108,6 @@ class FluxCalculator:
         self.total_flux_norm = 1.0 - self.psi_norm  # Legacy inward profile.
 
 
-    def save_output(self):
-        # save the core flux arrays
-        filename_fluxes = self.anlys_subdir + '/CalculatedFLuxes.npy'
-        filename_fluxNorms = self.anlys_subdir + '/CalculatedFLuxes-normalized.npy'
-        filename_validSurfaces = self.anlys_subdir + '/ValidSurfaces.npy'
-        self.simIO.saveNumpyData(self.tot_flux_array, filename_fluxes)
-        self.simIO.saveNumpyData(self.total_flux_norm, filename_fluxNorms)
-        self.simIO.saveNumpyData(self.valid_surfs, filename_validSurfaces)
-
-        fig_post = self.flux_figure()
-        self.simIO.saveFig(self.plot_subdir + '/Flux_v_Surface.png', dpi=250)
-        plt.close(fig_post)
-        self.log.info('Finished, LCFS=#{}, ISLAND AXIS=#{}'.format(self.lcfs_index, self.smallest_island_index))
-
-        # save the numpy arrays to individual files using simIO method
-        for surf_index in range(self.lcfs_index, self.nsurfaces):
-            filename_center = self.anlys_subdir + '/fSurf_{:03d}_center.npy'.format(surf_index)
-            self.simIO.saveNumpyData(self.centers_array[surf_index], filename_center)
-
-            if self.big_mesh:
-                filename_pt_mesh = self.anlys_subdir + '/fSurf_{:03d}_POINTmesh.npy'.format(surf_index)
-                self.simIO.saveNumpyData(self.flat_point_meshes[surf_index], filename_pt_mesh)
-            elif surf_index == self.lcfs_index:
-                filename_pt_mesh = self.anlys_subdir + '/fSurf_{:03d}_POINTmesh.npy'.format(surf_index)
-                self.simIO.saveNumpyData(self.lcfs_flat_point, filename_pt_mesh)
-
-
     def flux_figure(self, *, outward=False):
         """Plot plane-by-plane flux and the requested normalization against launch index."""
         fig_post = plt.figure()
@@ -171,13 +126,6 @@ class FluxCalculator:
         ax_norm.grid(which='both', linestyle=':', linewidth=0.5)
 
         return fig_post
-
-
-    def load_poincare_data(self, phi_deg):
-        """Loads Poincare data for a specific toroidal angle."""
-        filename = 'Poincare_{:03.0f}.npy'.format(phi_deg)
-        flux_surfaces = self.simIO.loadNumpyData(filename, subdir="Poincare")
-        return flux_surfaces
 
 
     def init_output_arrays(self):
@@ -340,7 +288,7 @@ class FluxCalculator:
             ax_polar.scatter(surface_centers_geoAxis[0], surface_centers_geoAxis[1], s=15, color='k', marker='x',  linewidths=0.5)
 
 
-    def finalize_plotting(self, fig, ax_rect, ax_hist, ax_polar, phi_deg, path=None):
+    def finalize_plotting(self, fig, ax_rect, ax_hist, ax_polar, phi_deg, path):
         """Format and save the plot for one toroidal angle."""
         fig.suptitle(r'Toroidal Angle $\phi={}\degree$'.format(int(phi_deg)), fontsize=12, x=0.18, y=0.98)
         # rectangular plot
@@ -370,10 +318,7 @@ class FluxCalculator:
                         labels=['', '5cm', '', '10cm', '', '15cm', ''], angle=0, fontsize=4)
 
         self.log.info('Plotting Flux Surfaces @ phi={}'.format(phi_deg))
-        if path is None:
-            self.simIO.saveFig(self.plot_subdir + '/Splines_{:03d}deg.png'.format(int(phi_deg)), dpi=300)
-        else:
-            fig.savefig(path, dpi=300)
+        fig.savefig(path, dpi=300)
 
 
     def find_axis(self, theta_vals: np.ndarray, r_vals: np.ndarray, field: Mesh) -> np.ndarray:
@@ -487,16 +432,3 @@ class FluxCalculator:
 
         flux, _ = dblquad(integrand, 0.0, 2*np.pi, 0.0, contour, epsabs=err_abs, epsrel=err_rel)
         return float(flux)
-
-
-    def run(self):
-        """
-        Run the full flux calculation workflow.
-
-        This method processes all requested toroidal angles to calculate fluxes, normalizes the calculated
-        fluxes relative to the LCFS, and saves output files. Results are stored in
-        'tot_flux_array', 'total_flux_norm', and 'valid_surfs' attributes.
-        """
-        self.process_all_phi_angles()
-        self.normalize_fluxes()
-        self.save_output()

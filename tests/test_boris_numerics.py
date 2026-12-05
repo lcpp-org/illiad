@@ -1,8 +1,5 @@
 """Independent checks of the staggered Boris advance and HIDRA mesh conventions."""
 
-import logging
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
 import torch
@@ -27,7 +24,7 @@ def simulate(bz, ex, velocity, dt, updates, *, position=(0.80, 0, 0), stride=1):
     ion = Ion(position, 6.941, 1)
     ion.initVelocity(velocity)
     solver = Boris()
-    solver.setConditions([ion], "", dt, dt*updates, max_time_levels=updates+1)
+    solver.setConditions([ion], dt=dt, tmax=dt*updates, max_time_levels=updates+1)
     return solver.integrate([ion], uniform_field([0, 0, bz], 5), uniform_field([ex, 0, 0]),
                             trace_IDs=[0], trace_stride=stride)
 
@@ -89,7 +86,7 @@ def test_first_shell_tracking_and_maxwellian_cosine_sampling(monkeypatch):
     monkeypatch.setattr(np.random, "chisquare", rng.chisquare)
     normals = np.array([[0, 0, -1], [1, 0, 0]])
     n = 8000
-    v = seeds.generate_MB_velocities(2*n, normals, 2, 6.941, n, SimpleNamespace(log=logging.getLogger()))
+    v = seeds.generate_MB_velocities(2*n, normals, 2, 6.941, n)
     speed = np.linalg.norm(v, axis=-1)
     mu = np.einsum("ij,ij->i", v, np.repeat(normals, n, axis=0)) / speed
     assert mu.min() >= 0 and mu.mean() == pytest.approx(2/3, abs=0.008)
@@ -115,7 +112,7 @@ def test_solver_uses_full_torus_corner_indices_for_electric_and_density(monkeypa
     monkeypatch.setattr(Boris, "_apply_collision_hstep", capture)
     dt = 1e-9
     solver = Boris()
-    solver.setConditions(ions, "", dt, dt)
+    solver.setConditions(ions, dt=dt, tmax=dt)
     h = solver.integrate(ions, magnetic, electric, density, trace_IDs=list(range(5)), ion_ion_collisions="linear_fp")
     iphi = (np.array(angles)//36 - 1) % 10
     expected_e = -2*np.column_stack((np.full(5, 2), np.ones(5), iphi))

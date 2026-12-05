@@ -4,7 +4,7 @@ import math
 
 import torch
 
-from illiad.cli import fieldsolver
+from illiad import fieldsolver
 
 
 def test_circular_loop_center(monkeypatch):

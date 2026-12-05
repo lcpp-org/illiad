@@ -5,17 +5,15 @@ import matplotlib.pyplot as plt
 from functools import partial
 from scipy.optimize import curve_fit, least_squares
 
-import illiad.io as out
+from pathlib import Path
 from illiad.mesh import Mesh
 from illiad.utilities.coordtrans import RTP_XYZ_JAC
 
 
 def main():
     ## SET UP RUN DIRECTORY (DATA AND PLOTS *WILL* BE OVERWRITTEN IF DIR ALREADY EXISTS!!)
-    simIO = out.IOHandler("BFIELD_VALIDATION_PLOTS")
-    simIO.startLog()
-    anlys_dir = 'It486_Ih900_Iv000'
-    simIO.createSubDir(anlys_dir)
+    plot_dir = Path("output") / "BFIELD_VALIDATION_PLOTS" / "plots"
+    plot_dir.mkdir(parents=True, exist_ok=True)
 
     ## DEFINE MESH AND LOAD FIELDS
     # Load Toroidal Field Coils
@@ -128,9 +126,9 @@ def main():
     ind_measured = measurements[:, :2]
     dep_measured = np.sqrt(measurements[:, 2]**2 + measurements[:, 3]**2 + measurements[:, 4]**2)
 
-    simIO.log.info('sigma_measured: {}'.format(sigma_measured[i_fitpoints]))    ## GET REAL VALUES FOR THE 9cm MEASUREMENTS!:
-    simIO.log.info('ind_measured: {}'.format(ind_measured[i_fitpoints]))
-    simIO.log.info('dep_measured: {}'.format(dep_measured[i_fitpoints]))
+    print('sigma_measured: {}'.format(sigma_measured[i_fitpoints]))    ## GET REAL VALUES FOR THE 9cm MEASUREMENTS!:
+    print('ind_measured: {}'.format(ind_measured[i_fitpoints]))
+    print('dep_measured: {}'.format(dep_measured[i_fitpoints]))
 
     ##########
     ## FITTING
@@ -175,13 +173,13 @@ def main():
     perr = np.sqrt(np.diag(pcov))   
     condition_num = np.linalg.cond(pcov)
 
-    simIO.log.info('\n** RESULTS ** :')
-    simIO.log.info('calc_errMag: {}'.format(calc_errMag))
-    simIO.log.info('calc_errDir: {}'.format(calc_errDir*180./np.pi ))    
-    simIO.log.info('calc_torMult: {}'.format(calc_torMult))
-    simIO.log.info('calc_helMult: {}'.format(calc_helMult))
-    simIO.log.info('perr: {}'.format(perr))
-    simIO.log.info('condition_num: {}'.format(condition_num))
+    print('\n** RESULTS ** :')
+    print('calc_errMag: {}'.format(calc_errMag))
+    print('calc_errDir: {}'.format(calc_errDir*180./np.pi ))
+    print('calc_torMult: {}'.format(calc_torMult))
+    print('calc_helMult: {}'.format(calc_helMult))
+    print('perr: {}'.format(perr))
+    print('condition_num: {}'.format(condition_num))
 
     resultString = f'{calc_errMag=:.4e}[Tesla], {calc_errDir_deg=:.3f}[deg], {calc_torMult=:.4f}, {calc_helMult=:.4f}\n{perr=}'
 
@@ -288,7 +286,7 @@ def main():
 
     plt.subplots_adjust(wspace=0.3, hspace=0.15)
     #plt.tight_layout()
-    simIO.saveFig(plot_name)
+    plt.savefig(plot_dir / (plot_name), dpi=300)
 
     ### ARTICLE PLOT ###
     fig = plt.figure()
@@ -312,7 +310,7 @@ def main():
     axSolo.set_xlim(0, 360)
     axSolo.set_xticks(np.arange(0, 361, 90))
     plt.tight_layout()
-    simIO.saveFig('solo_' + plot_name)
+    plt.savefig(plot_dir / ('solo_' + plot_name), dpi=300)
     
     '''UNUSED FUNCTIONS
     def return_Btor(independents, errMag=0.0, errDir=0.0, torMult=1.0, helMult=1.0):

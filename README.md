@@ -51,11 +51,12 @@ earlier releases.
 ## Repository Layout
 
 - `illiad/cli/`: adapters behind the installed commands.
-- `illiad/sol/`: official SOL tracing, regularization, profile, and shared
-  LCFS analyses.
+- `illiad/sol/`: numerical routines for SOL tracing, connection-length regularization,
+  density and potential profiles, and LCFS geometry.
 - `illiad/flux/`: flux calculation, interpolation, and gradient analyses.
 - `illiad/mesh/`: NumPy-backed `Mesh` and PyTorch-backed `TorchMesh` classes.
-- `illiad/`: Poincare, Boris, collision, particle, IO, and plotting code.
+- `illiad/fieldsolver.py`: Biot–Savart field calculation from coil geometry.
+- `illiad/`: Poincare, Boris, collision, particle, and plotting code.
 - `misc_scripts/`: source-only research and plotting scripts. They are not
   installed and are not public API.
 
@@ -138,10 +139,12 @@ illiad-poincare input_files/poincare_inputs.json
 Supply either the positional path or `--inputs`, but not both.
 
 All relative inputs and the `output/` tree are resolved from the process
-working directory. The preferred Python imports include:
+working directory. Existing completed v2 stages can be reused with the nested
+inputs. The preferred Python imports include:
 
 ```python
-from illiad.io import IOHandler
+from illiad.config import resolve_config
+from illiad.stages import StagePaths
 from illiad.mesh import Mesh, TorchMesh
 from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
 from illiad.sol.tracer import trace_connection_length_volume

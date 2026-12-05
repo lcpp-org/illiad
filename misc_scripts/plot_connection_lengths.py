@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from illiad.poincare_io import plane_index_at_angle, plane_path
+
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm, Normalize
 import numpy as np
@@ -39,8 +41,6 @@ LCFS_LINEWIDTH = 1.2
 LCFS_LABEL = "LCFS"
 
 SHOW_POINCARE = True
-POINCARE_SUBDIR = "Poincare"
-POINCARE_FILENAME = f"Poincare_{PHI_DEG:03.0f}.npy"
 POINCARE_COLOR = "black"
 POINCARE_MARKER_SIZE = 0.5
 POINCARE_LABEL = "Poincare surfaces"
@@ -150,14 +150,8 @@ def main():
     )
 
     if SHOW_POINCARE:
-        poincare_path = (
-            PROJECT_ROOT
-            / "output"
-            / ANALYSIS_DIR
-            / "data"
-            / POINCARE_SUBDIR
-            / POINCARE_FILENAME
-        )
+        magnetic_data = PROJECT_ROOT / "output" / ANALYSIS_DIR / "data"
+        poincare_path = plane_path(magnetic_data, plane_index_at_angle(magnetic_data, saved_phi_deg))
         poincare_theta, poincare_rho = load_poincare_points(poincare_path)
         ax.scatter(
             poincare_theta,
