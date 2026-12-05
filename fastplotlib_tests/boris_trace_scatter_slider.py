@@ -6,7 +6,7 @@ step/play controls.
 
 Example:
     conda run -n testenv python fastplotlib_tests/boris_trace_scatter_slider.py \
-        --trace-file output/.../data/Ion_traces_....npy
+        --trace-file output/EXAMPLE_BFIELD/profiles/EXAMPLE_PROFILE/transport/trace-001/data/Ion_traces.npy
 """
 
 from __future__ import annotations
@@ -145,7 +145,7 @@ def build_arg_parser() -> ArgFileParser:
         type=Path,
         action="append",
         default=None,
-        help="Path to Ion_traces_*.npy. Repeat or pass a JSON list to combine trace files.",
+        help="Path to Ion_traces.npy. Repeat or pass a JSON list to combine trace files.",
     )
     parser.add_argument("--no-mmap", action="store_true", help="Load the whole trace file into RAM.")
     parser.add_argument("--max-particles", type=int, default=None, help="Optional cap for testing.")

@@ -1,3 +1,4 @@
+import logging
 import numpy as np
 from scipy.interpolate import interp1d
 import matplotlib.pyplot as plt
@@ -39,8 +40,8 @@ def _filter_unique_poincare_pairs(thetas, radii):
     return finite_thetas, finite_radii, nonfinite_count, duplicate_count
 
 
-def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, genNormals=False,
-                       Efield=None, outputHandler='simIO', *, surfaces=None, fourier_settings=None):
+def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, Bfield, genNormals=False,
+                       Efield=None, *, surfaces, plot_dir, logger=None, fourier_settings=None):
     """
     Generates seed points on shells around the selected magnetic launch surface.
 
@@ -49,11 +50,11 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
         Ntheta (int): Number of theta points to sample along the launch surface.
         phi_array (array-like): Array of toroidal angles (in degrees) at which to generate seed points.
         lcfs_index (int): Index of the launch surface in the original Poincare data.
-        filename (str): Directory name for saving output data and plots.
         Bfield (object): Magnetic field object containing geometry and parameters (e.g., R0, a).
         genNormals (bool, optional): If True, generate normal vectors at seed points using Efield. Defaults to False.
         Efield (object, optional): Electric field object with interpField method for normal calculation. Required if genNormals is True.
-        outputHandler (object, optional): Handler for logging, saving data, and figures. Defaults to 'simIO'.
+        surfaces: Selected (theta, radius) samples in phi_array order.
+        plot_dir: Destination for indexed launch-plane figures.
 
     Returns:
         tuple: A tuple containing:
@@ -62,17 +63,11 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
     """
     seed_list = []
     normals_list = []
-    if surfaces is None:
-        outputHandler.createSubDir(filename)
-    outputHandler.log.info('Generating seed points for launch surface index %d', lcfs_index)
+    log = logger or logging.getLogger(__name__)
+    log.info('Generating seed points for launch surface index %d', lcfs_index)
 
     for index, phi_gen_deg in enumerate(phi_array):
-        if surfaces is None:
-            input_filename = 'Poincare_{:03.0f}.npy'.format(phi_gen_deg)
-            surface = outputHandler.loadNumpyData(input_filename, subdir="Poincare", mmap_mode='r')[lcfs_index]
-        else:
-            surface = surfaces[index]
-        th_in, r_in, _, _ = _filter_unique_poincare_pairs(*surface)
+        th_in, r_in, _, _ = _filter_unique_poincare_pairs(*surfaces[index])
 
         phi_deg = float(phi_gen_deg)
         phi_rad = np.deg2rad(phi_deg)
@@ -89,7 +84,7 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
             contour = fit_fourier_contour(*local, reject_conflicting_rays=True, **(fourier_settings or {}))
         except ValueError as exc:
             raise ValueError(f"Fourier launch surface {lcfs_index} at {phi_deg} degrees: {exc}") from exc
-        outputHandler.log.info("Fourier launch surface %d at %g degrees: %d fitted modes",
+        log.info("Fourier launch surface %d at %g degrees: %d fitted modes",
                                lcfs_index, phi_deg, contour.modes)
         theta_evals = np.linspace(0, 2*np.pi, Ntheta, endpoint=False)
         seedPts_0 = contour(theta_evals)
@@ -169,8 +164,8 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
 
         if genNormals:
             if n_invalid_normals > 0:
-                outputHandler.log.warning(
-                    f"{filename}: {n_invalid_normals}/{Ntheta*len(drList)} seed-point normals were zero/invalid at phi={phi_deg} deg; "
+                log.warning(
+                    f"Launch surface {lcfs_index}: {n_invalid_normals}/{Ntheta*len(drList)} seed-point normals were zero/invalid at phi={phi_deg} deg; "
                     f"using geometry fallback for {n_geom_fallback} and default [0,0,1] for {n_default_fallback}"
                 )
             # CONVERT NORMAL VECTORS TO RTP FOR PLOTTING
@@ -229,23 +224,17 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
                         labels=[], angle=0, fontsize=4)
         #plt.title(r'$\phi$={:02.0f}$\degree$'.format(phi_deg), loc='left')
         plt.tight_layout()
-        plot_name = (f"launch_plane_{index:04d}.png" if surfaces is not None else
-                     filename+'/'+'InitConds_phi={:03.0f}.png'.format(phi_deg))
-        outputHandler.saveFig(plot_name)
-        plt.close()
+        fig.savefig(plot_dir / f"launch_plane_{index:04d}.png", dpi=300)
+        plt.close(fig)
 
-        outArray = np.asarray(outData)
-        if surfaces is None:
-            outputHandler.saveNumpyData(outArray, filename)
-
-        seed_list.extend(outArray)
+        seed_list.extend(outData)
         normals_list.extend(outNormals)
 
-    outputHandler.log.info('FINISHED LOADING NUMPY DATA & GENERATING INIT. POSITIONS\n')
+    log.info('FINISHED LOADING NUMPY DATA & GENERATING INIT. POSITIONS\n')
     return seed_list, normals_list
 
 
-def generate_MB_velocities(N_particles, normals_list, ion_temp, ion_mass, nparticles_per_emitter=1, outputHandler='simIO'):
+def generate_MB_velocities(N_particles, normals_list, ion_temp, ion_mass, nparticles_per_emitter=1, *, logger=None):
     """
     Generates initial velocities for particles following a Maxwell-Boltzmann energy distribution.
 
@@ -263,7 +252,8 @@ def generate_MB_velocities(N_particles, normals_list, ion_temp, ion_mass, nparti
     Returns:
         np.ndarray: Array of shape (N_particles, 3) containing the generated velocity vectors.
     """
-    outputHandler.log.info(f'GENERATING INITIAL VELOCITIES (MAXWELLIAN DIST., T={ion_temp}eV):')
+    log = logger or logging.getLogger(__name__)
+    log.info(f'GENERATING INITIAL VELOCITIES (MAXWELLIAN DIST., T={ion_temp}eV):')
     kg_per_amu = 1.660_539_068E-27
     kboltz = 1.602_176_634E-19 # Joules/eV
 
@@ -299,7 +289,7 @@ def generate_MB_velocities(N_particles, normals_list, ion_temp, ion_mass, nparti
         velocity_array[start_idx:end_idx] = velocity_array[start_idx:end_idx] @ Rotater.T
 
     if n_bad_normals > 0:
-        outputHandler.log.warning(
+        log.warning(
             f"generate_MB_velocities: {n_bad_normals}/{len(normals_list)} normals were zero/invalid; "
             "skipped rotation (used identity) for those emitters"
         )
@@ -307,8 +297,8 @@ def generate_MB_velocities(N_particles, normals_list, ion_temp, ion_mass, nparti
     return velocity_array
 
 
-def ionInitializer(initial_conditions, ion_properties, bfield, efield, outputHandler='simIO', *,
-                   phi_deg=None, surfaces=None, fourier_settings=None):
+def ionInitializer(initial_conditions, ion_properties, bfield, efield, *,
+                   phi_deg, surfaces, plot_dir, logger=None, fourier_settings=None):
     """Prepare emitter-major ions, (velocity, position) rows, and launch normals.
 
     V2 supplies its resolved angles and matching selected (theta, radius) surfaces.
@@ -319,19 +309,14 @@ def ionInitializer(initial_conditions, ion_properties, bfield, efield, outputHan
 
     n_emitters = len(deltrs) * ntheta * nphi
     n_particles = n_emitters * nparticles_per_emitter
-    delimiter = '-'
-    dr_String = delimiter.join(str(int(dr*1000)) for dr in deltrs)
-
-    ## GENERATE INITIAL POSITIONS
-    phiGen_arr = np.linspace(360.0 / nphi, 360.0, nphi) if phi_deg is None else phi_deg
     seed_list, normals_list = generateSeedShells(
-        deltrs, ntheta, phiGen_arr, launch_index, 'IonSeedPts_{}mm'.format(dr_String), bfield,
-        Efield=efield, genNormals=True, outputHandler=outputHandler, surfaces=surfaces,
+        deltrs, ntheta, phi_deg, launch_index, bfield,
+        Efield=efield, genNormals=True, logger=logger, surfaces=surfaces, plot_dir=plot_dir,
         fourier_settings=fourier_settings)
     ## GENERATE INITIAL VELOCITIES
     initVel_array = generate_MB_velocities(N_particles=n_particles, normals_list=normals_list,
                                            ion_temp=temperature, ion_mass=mass,
-                                           nparticles_per_emitter=nparticles_per_emitter, outputHandler=outputHandler)
+                                           nparticles_per_emitter=nparticles_per_emitter, logger=logger)
 
     # Keep every particle-related array emitter-major:
     # (emitter, particle copy, coordinate) -> flattened particle dimension.

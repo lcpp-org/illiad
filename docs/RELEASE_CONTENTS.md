@@ -8,13 +8,13 @@ Python package. Release artifacts are narrower than the research working tree.
 The wheel contains:
 
 - The `illiad` package, including `illiad.cli`, `illiad.flux`, `illiad.mesh`,
-  `illiad.sol`, `illiad.workflows`, and the Poincare, Boris, collision, IO, particle,
+  `illiad.sol`, `illiad.workflows`, and the Poincare, Boris, collision, particle,
   utility and plotting modules.
 - `fastplotlib_tests` standalone viewer modules.
 - Distribution metadata, dependencies, the GPL-3.0-only license and three
   console commands: `illiad-poincare`, `illiad-flux-profile` and `illiad-boris`.
 
-`illiad-boris` runs the PyTorch selected-LCFS emitter workflow from
+`illiad-boris` runs the PyTorch selected-surface emitter workflow from
 `illiad.workflows.transport` using completed v2 stages. Production field
 arrays and run directories are supplied separately.
 
@@ -33,8 +33,7 @@ The source archive includes:
 - Python sources under `illiad/` and `fastplotlib_tests/`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
 
-SOL tracing, regularization, and profile construction are available as numerical
-functions in the `illiad.sol` package.
+The wheel also contains the Biot–Savart solver and SOL numerical utilities.
 
 ## Excluded Content
 

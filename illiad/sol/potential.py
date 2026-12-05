@@ -30,6 +30,7 @@ loading the resulting electric field.
 from contextlib import nullcontext
 import gc
 import os
+from pathlib import Path
 from time import perf_counter
 
 import matplotlib.pyplot as plt
@@ -141,13 +142,13 @@ def construct_plane(sol_plane, core_plane,
     diagnostics["potential_max"] = float(np.max(output))
     return output, diagnostics
 
-def build_piecewise_field(analysis_dir, sol_data, core_data,
+def build_piecewise_field(magnetic_data, sol_data, core_data,
                           rho, theta, phi_deg, lcfs_index,
                           vessel_radius, l_parallel_0,
                           phi_wall,
                           delta_phi_0w, delta_phi_sol,
                           alpha, sol_beta,
-                          output_path, sim_io, show_progress):
+                          output_path, log, show_progress):
 
     diagnostic_shape = (phi_deg.size, BOUNDARY_RESAMPLE_POINTS)
     boundary_all = np.empty(diagnostic_shape + (2,), dtype=np.float64)
@@ -169,12 +170,12 @@ def build_piecewise_field(analysis_dir, sol_data, core_data,
     ## SET UP PHI LOOP
     start_time = perf_counter()
     progress = tqdm( range(phi_deg.size), desc="Constructing piecewise potential", unit="plane", dynamic_ncols=True, disable=not show_progress)
-    log_context = (logging_redirect_tqdm(loggers=[sim_io.log]) if show_progress else nullcontext())
+    log_context = (logging_redirect_tqdm(loggers=[log]) if show_progress else nullcontext())
     try:
         with log_context:
             for phi_index in progress:
 
-                lcfs_points, _ = load_lcfs_boundary(analysis_dir, float(phi_deg[phi_index]), lcfs_index, spline_smoothing=1e-5, boundary_points=1000)
+                lcfs_points, _ = load_lcfs_boundary(magnetic_data, float(phi_deg[phi_index]), lcfs_index, spline_smoothing=1e-5, boundary_points=1000)
                 plane, diagnostics = construct_plane(sol_data[phi_index], core_data[phi_index], theta, rho,
                                                      grid_points, lcfs_points, vessel_radius, l_parallel_0,
                                                      phi_wall,
@@ -189,7 +190,7 @@ def build_piecewise_field(analysis_dir, sol_data, core_data,
                 wall_distance_all[phi_index] = diagnostics["path_wall_distance"]
                 bridge_width_all[phi_index] = diagnostics["bridge_width"]
                 chi_wall_all[phi_index] = diagnostics["chi_wall"]
-                sim_io.log.info(f"Constructed phi=%03.0f: %d interior/%d exterior cells, lambda_phi_0 %.6g/%.6g/%.6g m, bridge "
+                log.info(f"Constructed phi=%03.0f: %d interior/%d exterior cells, lambda_phi_0 %.6g/%.6g/%.6g m, bridge "
                                 "%.6g/%.6g/%.6g m, chi_w min %.6g, potential %.6g to %.6g.",
                                 phi_deg[phi_index], diagnostics["inside_cells"], diagnostics["outside_cells"],
                                 np.min(diagnostics["lambda_0"]), np.median(diagnostics["lambda_0"]), np.max(diagnostics["lambda_0"]),
@@ -210,7 +211,7 @@ def build_piecewise_field(analysis_dir, sol_data, core_data,
         raise
 
     elapsed = perf_counter() - start_time
-    sim_io.log.info("Constructed %d planes in %.3f s (%.3f s/plane).", phi_deg.size, elapsed, elapsed / phi_deg.size)
+    log.info("Constructed %d planes in %.3f s (%.3f s/plane).", phi_deg.size, elapsed, elapsed / phi_deg.size)
     metadata = {
         "phi_grid_deg": phi_deg,
         "lcfs_boundary_xz_m": boundary_all,
@@ -234,7 +235,7 @@ def build_piecewise_field(analysis_dir, sol_data, core_data,
     }
     return np.load(output_path, mmap_mode="r"), metadata
 
-def plot_plane(field_plane, grid_x, grid_z, boundary, vessel_radius, phi_deg, color_scale, plot_vmin, plot_vmax, show_lcfs, sim_io, output_subdir):
+def plot_plane(field_plane, grid_x, grid_z, boundary, vessel_radius, phi_deg, color_scale, plot_vmin, plot_vmax, show_lcfs, plot_dir):
     plot_x = np.vstack((grid_x[-1], grid_x))
     plot_z = np.vstack((grid_z[-1], grid_z))
     plot_field = np.vstack((field_plane[-1], field_plane))
@@ -269,23 +270,23 @@ def plot_plane(field_plane, grid_x, grid_z, boundary, vessel_radius, phi_deg, co
     fig.tight_layout()
 
     plot_name = OUTPUT_PLOT_FILENAME.format(phi_deg=phi_deg)
-    sim_io.saveFig(plot_name, subdir=output_subdir, dpi=DPI)
+    fig.savefig(Path(plot_dir) / plot_name, dpi=DPI)
     plt.close(fig)
 
-def generate_plots(field, rho, theta, phi_deg, boundaries, vessel_radius, color_scale, plot_vmin, plot_vmax, show_lcfs, sim_io, output_subdir, show_progress,):
+def generate_plots(field, rho, theta, phi_deg, boundaries, vessel_radius, color_scale, plot_vmin, plot_vmax, show_lcfs, log, plot_dir, show_progress,):
     _, grid_x, grid_z, _ = common.make_grid(rho, theta)
     progress = tqdm(range(phi_deg.size), desc="Plotting piecewise potential", unit="plane", dynamic_ncols=True, disable=not show_progress,)
-    log_context = (logging_redirect_tqdm(loggers=[sim_io.log]) if show_progress else nullcontext())
+    log_context = (logging_redirect_tqdm(loggers=[log]) if show_progress else nullcontext())
     with log_context:
         for phi_index in progress:
             plot_plane(np.asarray(field[phi_index]), grid_x, grid_z, boundaries[phi_index], vessel_radius,
-                       float(phi_deg[phi_index]), color_scale, plot_vmin, plot_vmax, show_lcfs, sim_io, output_subdir)
+                       float(phi_deg[phi_index]), color_scale, plot_vmin, plot_vmax, show_lcfs, plot_dir)
             if phi_index % 10 == 0:
                 gc.collect()
 
 def generate_midplane_trace_plot(field, rho, theta, phi_deg, vessel_radius,
                                  phi_wall, delta_phi_0w, delta_phi_sol,
-                                 sim_io, output_subdir,):
+                                 plot_dir,):
     """Plot LFS-to-HFS horizontal-midplane potential at selected phi."""
     theta_lfs_index = common.nearest_coordinate_index(theta, 2.0 * np.pi, "theta_LFS")
     theta_hfs_index = common.nearest_coordinate_index(theta, np.pi, "theta_HFS")
@@ -308,5 +309,5 @@ def generate_midplane_trace_plot(field, rho, theta, phi_deg, vessel_radius,
     ax.grid(color="0.75", linewidth=0.5)
     ax.legend(loc="best")
     fig.tight_layout()
-    sim_io.saveFig(MIDPLANE_TRACE_FILENAME, subdir=output_subdir, dpi=DPI)
+    fig.savefig(Path(plot_dir) / MIDPLANE_TRACE_FILENAME, dpi=DPI)
     plt.close(fig)

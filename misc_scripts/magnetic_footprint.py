@@ -8,6 +8,8 @@ saved data.
 """
 
 import argparse
+import json
+import logging
 import os
 from pathlib import Path
 import sys
@@ -23,13 +25,11 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 os.chdir(PROJECT_ROOT)
 
-from illiad.io import IOHandler
 from illiad.mesh import Mesh
 from illiad.plotting import global_plotPorts
 from illiad.poincare import Poincare
 from illiad.utilities.coordtrans import XYZ_to_RTP_many
 from illiad.utilities.phi_events import inVV
-from illiad.utilities.run_config import load_inputs_json, merge_input_params
 
 
 LOGGER_NAME = "MagneticFootprint"
@@ -309,8 +309,7 @@ def plot_magnetic_footprint(
     theta_grid_deg,
     connection_length,
     params,
-    sim_io,
-    plot_name,
+    plot_path,
 ):
     """Plot summed connection length over the regular wall launch grid."""
     connection_grid = connection_length.reshape(phi_grid_deg.shape)
@@ -338,7 +337,7 @@ def plot_magnetic_footprint(
         cmap=params["COLORMAP"],
         extend=extend,
     )
-    global_plotPorts(ax, sim_io)
+    global_plotPorts(ax)
 
     ax.set_xlim(0.0, 360.0)
     ax.set_ylim(-180.0, 180.0)
@@ -361,15 +360,15 @@ def plot_magnetic_footprint(
 
     colorbar = fig.colorbar(contours, ax=ax, pad=0.02)
     colorbar.set_label("Connection length [m]")
-    sim_io.saveFig(
-        plot_name,
+    fig.savefig(
+        plot_path,
         dpi=params["DPI"],
     )
     plt.close(fig)
 
 
 def save_outputs(
-    sim_io,
+    run_dir,
     params,
     initial_conditions_rtp,
     phi_grid_deg,
@@ -378,8 +377,8 @@ def save_outputs(
 ):
     data_name = "magnetic_footprint.npz"
     plot_name = "magnetic_footprint.png"
-    data_path = Path(sim_io.data_dir) / data_name
-    plot_path = Path(sim_io.plot_dir) / plot_name
+    data_path = (run_dir / "data") / data_name
+    plot_path = (run_dir / "plots") / plot_name
 
     wall_phi_deg, wall_theta_deg = wall_rtp_to_map_degrees(
         trace_output["wall_rtp"],
@@ -427,8 +426,7 @@ def save_outputs(
         theta_grid_deg,
         trace_output["connection_length"],
         params,
-        sim_io,
-        plot_name,
+        plot_path,
     )
     return data_path, plot_path
 
@@ -437,23 +435,18 @@ def main(input_overrides=_CLI_INPUTS):
     if input_overrides is _CLI_INPUTS:
         args = parse_args()
         input_overrides = (
-            load_inputs_json(args.inputs_json, "Magnetic-footprint inputs")
+            json.loads(Path(args.inputs_json).read_text())
             if args.inputs_json
             else None
         )
-    params = merge_input_params(DEFAULT_INPUTS, input_overrides)
+    params = {**DEFAULT_INPUTS, **(input_overrides or {})}
     validate_inputs(params)
 
-    (PROJECT_ROOT / "output" / "magnetic_footprint").mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-    run_name = f"magnetic_footprint/{params['ANALYSIS_NAME']}"
-    sim_io = IOHandler(run_name)
-    sim_io.startLog(
-        log_name=os.path.join("logs", "magnetic_footprint.log"),
-        logger_name=LOGGER_NAME,
-    )
+    run_dir = PROJECT_ROOT / "output" / "magnetic_footprint" / params["ANALYSIS_NAME"]
+    for subdir in ("logs", "data", "plots"):
+        (run_dir / subdir).mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(filename=run_dir / "logs/magnetic_footprint.log", level=logging.INFO)
+    log = logging.getLogger(LOGGER_NAME)
 
     initial_conditions_rtp, phi_grid_deg, theta_grid_deg = (
         make_initial_conditions(params)
@@ -464,41 +457,9 @@ def main(input_overrides=_CLI_INPUTS):
         "DOUBLE_LINE": True,
         "TRACED_FIELD_LINES": initial_conditions_rtp.shape[0],
         "DIRECTIONAL_SOLVES": 2 * initial_conditions_rtp.shape[0],
-        "OUTPUT_DIR": run_name,
+        "OUTPUT_DIR": str(run_dir),
     }
-    sim_io.inputsBoilerplate(
-        "MAGNETIC-FOOTPRINT INPUTS",
-        run_settings,
-        [
-            "CURRENT_TOR",
-            "CURRENT_HEL",
-            "CONFIG_TOR",
-            "CONFIG_HEL",
-            "ENABLE_ERRFIELD",
-            "RMAJOR",
-            "RMINOR",
-            "WALL_OFFSET_M",
-            "START_RADIUS",
-            "NPHI",
-            "NTHETA",
-            "TRACED_FIELD_LINES",
-            "DIRECTIONAL_SOLVES",
-            "SPINS",
-            "SOLVER",
-            "RTOL",
-            "ATOL",
-            "NTHREADS",
-            "DOUBLE_LINE",
-            "PHI_WALL_OFFSET_DEG",
-            "COLOR_SCALE",
-            "COLORMAP",
-            "N_LEVELS",
-            "VMIN",
-            "VMAX",
-            "DPI",
-            "OUTPUT_DIR",
-        ],
-    )
+    log.info("Magnetic footprint settings: %s", run_settings)
 
     magnetic_field = build_magnetic_field(params)
     trace_output = trace_field_lines(
@@ -507,7 +468,7 @@ def main(input_overrides=_CLI_INPUTS):
         magnetic_field,
     )
     data_path, plot_path = save_outputs(
-        sim_io,
+        run_dir,
         params,
         initial_conditions_rtp,
         phi_grid_deg,
@@ -517,14 +478,14 @@ def main(input_overrides=_CLI_INPUTS):
 
     hit_count = np.count_nonzero(trace_output["hit_wall"])
     total_directions = trace_output["hit_wall"].size
-    sim_io.log.info(
+    log.info(
         "Wall intersections: %d of %d directional traces.",
         hit_count,
         total_directions,
     )
-    sim_io.log.info("Saved magnetic-footprint data: %s", data_path)
-    sim_io.log.info("Saved magnetic-footprint plot: %s", plot_path)
-    sim_io.log.info("## MAGNETIC-FOOTPRINT ANALYSIS FINISHED ##")
+    log.info("Saved magnetic-footprint data: %s", data_path)
+    log.info("Saved magnetic-footprint plot: %s", plot_path)
+    log.info("## MAGNETIC-FOOTPRINT ANALYSIS FINISHED ##")
     print(f"Saved data: {data_path}")
     print(f"Saved plot: {plot_path}")
 

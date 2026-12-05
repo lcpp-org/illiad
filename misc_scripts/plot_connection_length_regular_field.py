@@ -18,14 +18,16 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from illiad.sol import load_lcfs_boundary, load_poincare_settings
+from illiad.manifest import read_manifest
+from illiad.stages import StagePaths
+from illiad.sol import load_lcfs_boundary
 
 
 # DEFAULT DATA SETTINGS
 ANALYSIS_DIR = "IOTA5_1000sp_atol1e-9"
 DATA_SUBDIR = "SOLtrace_500c_RegularGrid"
 OUTPUT_SUBDIR = None  # None writes under plots/<DATA_SUBDIR>/
-LCFS_INDEX = None     # None reads LCFS_INDEX from the Poincare log
+LCFS_INDEX = None     # None reads the detected LCFS from the magnetic manifest
 
 # None plots every plane. A scalar or iterable selects computational angles;
 # for example, 18 or [18, 90, 180]. The --phi option overrides this setting.
@@ -115,7 +117,7 @@ def parse_args():
         "--lcfs-index",
         type=int,
         default=LCFS_INDEX,
-        help="LCFS surface index (default: read from the Poincare log).",
+        help="LCFS surface index (default: read from the magnetic manifest).",
     )
     parser.add_argument(
         "--phi",
@@ -343,6 +345,7 @@ def plot_plane(plane, rho, theta, phi_deg, boundary, levels, norm, extend,
 
 def main():
     args = parse_args()
+    magnetic = StagePaths(args.analysis_dir, output_root=PROJECT_ROOT / "output")
     data_dir = (
         PROJECT_ROOT / "output" / args.analysis_dir / "data" / args.data_subdir
     )
@@ -362,11 +365,7 @@ def main():
 
     lcfs_index = args.lcfs_index
     if SHOW_LCFS and lcfs_index is None:
-        lcfs_index = load_poincare_settings(args.analysis_dir).get("LCFS_INDEX")
-        if lcfs_index is None:
-            raise ValueError(
-                "No LCFS index was found; pass --lcfs-index or set LCFS_INDEX."
-            )
+        lcfs_index = read_manifest(magnetic)["results"]["DETECTED_LCFS_INDEX"]
 
     print(f"Reading regular field: {data_dir / FIELD_FILENAME}")
     print(f"Field shape (phi, theta, rho): {field.shape}")
@@ -378,7 +377,7 @@ def main():
         boundary = None
         if SHOW_LCFS:
             boundary, _ = load_lcfs_boundary(
-                args.analysis_dir,
+                magnetic.data,
                 phi_deg,
                 lcfs_index,
             )

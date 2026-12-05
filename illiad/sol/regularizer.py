@@ -34,7 +34,7 @@ INDEX_SPOOL_DTYPE = np.dtype(
 
 
 def validate_regularizer_settings(params):
-    """Validate the public regularization settings."""
+    """Validate the regularization settings."""
     for key in (
         "N_RHO",
         "N_THETA",
@@ -464,7 +464,7 @@ def fill_missing_cells(field, exterior, grid_x, grid_z, params):
 
 
 def regularize_field(
-    analysis_dir,
+    magnetic_data,
     source,
     lcfs_index,
     rho,
@@ -472,7 +472,7 @@ def regularize_field(
     grid_x,
     grid_z,
     output_path,
-    sim_io,
+    log,
     params,
 ):
     """Build and atomically save the regular connection-length field."""
@@ -496,7 +496,7 @@ def regularize_field(
         disable=not params["SHOW_PROGRESS"],
     )
     log_context = (
-        logging_redirect_tqdm(loggers=[sim_io.log])
+        logging_redirect_tqdm(loggers=[log])
         if params["SHOW_PROGRESS"]
         else nullcontext()
     )
@@ -505,7 +505,7 @@ def regularize_field(
             for plane_index in progress:
                 phi_deg = float(source.plane_phi_deg[plane_index])
                 boundary, _ = load_lcfs_boundary(
-                    analysis_dir,
+                    magnetic_data,
                     phi_deg,
                     lcfs_index,
                 )
@@ -524,7 +524,7 @@ def regularize_field(
                 )
                 field[plane_index] = regular
                 plane_samples = source.plane_sample_count(plane_index)
-                sim_io.log.info(
+                log.info(
                     "Regularized phi=%03.0f deg: %d/%d raw samples used, "
                     "%d directly occupied exterior cells, %d filled cells, "
                     "%d samples in the busiest cell.",
@@ -548,7 +548,7 @@ def regularize_field(
         temporary_path.unlink(missing_ok=True)
         raise
 
-    sim_io.log.info(
+    log.info(
         "REGULAR CONNECTION-LENGTH FIELD FINISHED IN %.3f seconds.",
         perf_counter() - start_time,
     )
@@ -556,7 +556,7 @@ def regularize_field(
 
 
 def regularize_accumulator(
-    analysis_dir,
+    magnetic_data,
     accumulator,
     plane_phi_deg,
     lcfs_index,
@@ -565,7 +565,7 @@ def regularize_accumulator(
     grid_x,
     grid_z,
     output_path,
-    sim_io,
+    log,
     params,
 ):
     """Fill LCFS-exterior gaps and atomically save direct statistics."""
@@ -580,7 +580,7 @@ def regularize_accumulator(
     try:
         for plane_index, phi_deg in enumerate(plane_phi_deg):
             boundary, _ = load_lcfs_boundary(
-                analysis_dir,
+                magnetic_data,
                 float(phi_deg),
                 lcfs_index,
             )
@@ -594,7 +594,7 @@ def regularize_accumulator(
                 params,
             )
             field[plane_index] = regular
-            sim_io.log.info(
+            log.info(
                 "Regularized direct phi=%03.0f deg: %d samples, %d "
                 "directly occupied exterior cells, %d filled cells, %d "
                 "samples in the busiest cell.",
@@ -625,7 +625,8 @@ def plot_plane(
     levels,
     norm,
     extend,
-    sim_io,
+    plot_dir,
+    log,
     params,
 ):
     """Plot one regular field plane in the Cartesian cross-section."""
@@ -685,14 +686,10 @@ def plot_plane(
     colorbar.set_label("Connection length [m]")
 
     plot_name = f"connection_length_field_{phi_deg:03.0f}.png"
-    sim_io.saveFig(
-        plot_name,
-        dpi=params["DPI"],
-        subdir=params["ANLYS_SUBDIR"],
-    )
-    sim_io.log.info(
+    fig.savefig(Path(plot_dir) / plot_name, dpi=params["DPI"])
+    log.info(
         "Saved regular-grid contour: %s/%s",
-        params["ANLYS_SUBDIR"],
+        plot_dir,
         plot_name,
     )
     plt.close(fig)
@@ -700,13 +697,14 @@ def plot_plane(
 
 
 def plot_field(
-    analysis_dir,
+    magnetic_data,
     field,
     rho,
     theta,
     source,
     lcfs_index,
-    sim_io,
+    plot_dir,
+    log,
     params,
 ):
     """Plot every plane of a completed regular field."""
@@ -714,7 +712,7 @@ def plot_field(
         source,
         params,
     )
-    sim_io.log.info(
+    log.info(
         "Regular-grid plot color range: %g to %g m (%s).",
         value_min,
         value_max,
@@ -728,7 +726,7 @@ def plot_field(
         disable=not params["SHOW_PROGRESS"],
     )
     log_context = (
-        logging_redirect_tqdm(loggers=[sim_io.log])
+        logging_redirect_tqdm(loggers=[log])
         if params["SHOW_PROGRESS"]
         else nullcontext()
     )
@@ -736,7 +734,7 @@ def plot_field(
         for plane_index in progress:
             phi_deg = float(source.plane_phi_deg[plane_index])
             boundary, _ = load_lcfs_boundary(
-                analysis_dir,
+                magnetic_data,
                 phi_deg,
                 lcfs_index,
             )
@@ -749,6 +747,7 @@ def plot_field(
                 levels,
                 norm,
                 extend,
-                sim_io,
+                plot_dir,
+                log,
                 params,
             )

@@ -175,53 +175,15 @@ class Collisions():
 
         return nu_s, nu_perp, nu_parallel
 
-    def _resolve_collision_model(self, collisions):
-        if collisions is None or collisions is False:
-            return None
-
-        if not isinstance(collisions, str):
-            raise ValueError(
-                f'Unknown collisions option {collisions!r}. '
-                'Use a named collision model or None.'
-            )
-
-        collision_key = str(collisions).strip().lower()
-        collision_models = {
-            'none': None,
-            'false': None,
-            'off': None,
-            'viscous_drag': 'viscous_drag',
-            'langevin': 'langevin',
-            'linear_fp': 'linear_fp',
-            'fokker_planck': 'fokker_planck',
-        }
-
-        if collision_key not in collision_models:
-            valid = ', '.join([
-                'viscous_drag',
-                'langevin',
-                'linear_fp',
-                'fokker_planck',
-                'None',
-            ])
-            raise ValueError(f'Unknown collisions option {collisions!r}. Use one of: {valid}.')
-
-        return collision_models[collision_key]
-
     def _resolve_ion_neutral_collision_model(self, collisions):
-        collision_model = self._resolve_collision_model(collisions)
-        if collision_model in (None, 'viscous_drag', 'langevin'):
-            return collision_model
+        if collisions in (None, 'viscous_drag', 'langevin'):
+            return collisions
         raise ValueError(f'Unknown ion-neutral collisions option {collisions!r}.')
 
     def _resolve_ion_ion_collision_model(self, collisions):
-        collision_model = self._resolve_collision_model(collisions)
-        if collision_model in (None, 'linear_fp', 'fokker_planck'):
-            return collision_model
+        if collisions in (None, 'linear_fp', 'fokker_planck'):
+            return collisions
         raise ValueError(f'Unknown ion-ion collisions option {collisions!r}.')
-
-    def _collision_uses_density(self, collision_model):
-        return collision_model in ('linear_fp', 'fokker_planck')
 
     def _apply_collision_hstep(self, collision_model, x, v, n_e=None, n_gas=3e18, Ti_ev=2.0, kbTgasqMi=None):
         if collision_model == 'viscous_drag':

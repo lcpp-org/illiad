@@ -18,6 +18,7 @@ the Boris ``PLASMA_DENSITY`` input when loaded as a density field.
 from contextlib import nullcontext
 import gc
 import os
+from pathlib import Path
 from time import perf_counter
 
 import matplotlib.pyplot as plt
@@ -134,11 +135,11 @@ def construct_density_plane(sol_plane, linear_profile_plane,
     diagnostics["density_max"] = float(np.max(output))
     return output, diagnostics
 
-def build_density_field(analysis_dir, sol, linear_profile, rho, theta, phi_deg,
+def build_density_field(magnetic_data, sol, linear_profile, rho, theta, phi_deg,
                         lcfs_index, vessel_radius, l_parallel_0,
                         n_axis, n_lcfs, n_wall,
                         alpha, sol_beta,
-                        output_path, sim_io, show_progress):
+                        output_path, log, show_progress):
 
     diagnostic_shape = (phi_deg.size, BOUNDARY_RESAMPLE_POINTS)
     boundaries = np.empty(diagnostic_shape + (2,), dtype=np.float64)
@@ -160,12 +161,12 @@ def build_density_field(analysis_dir, sol, linear_profile, rho, theta, phi_deg,
     ## SET UP PHI LOOP
     start_time = perf_counter()
     progress = tqdm(range(phi_deg.size), desc="Constructing piecewise density", unit="plane", dynamic_ncols=True, disable=not show_progress)
-    log_context = (logging_redirect_tqdm(loggers=[sim_io.log]) if show_progress else nullcontext())
+    log_context = (logging_redirect_tqdm(loggers=[log]) if show_progress else nullcontext())
     try:
         with log_context:
             for plane_index in progress:
 
-                boundary, _ = load_lcfs_boundary(analysis_dir, float(phi_deg[plane_index]), lcfs_index)
+                boundary, _ = load_lcfs_boundary(magnetic_data, float(phi_deg[plane_index]), lcfs_index)
                 plane, diagnostics = construct_density_plane(sol[plane_index], linear_profile[plane_index], theta, rho,
                                                              grid_points, boundary, vessel_radius, l_parallel_0,
                                                              n_axis, n_lcfs, n_wall, alpha, sol_beta)
@@ -180,7 +181,7 @@ def build_density_field(analysis_dir, sol, linear_profile, rho, theta, phi_deg,
                 wall_distance[plane_index] = diagnostics["path_wall_distance"]
                 bridge_width[plane_index] = diagnostics["bridge_width"]
                 chi_wall[plane_index] = diagnostics["chi_wall"]
-                sim_io.log.info("Constructed density phi=%03.0f: %d interior/%d exterior cells, lambda_n,0 %.6g/%.6g/%.6g m, bridge "
+                log.info("Constructed density phi=%03.0f: %d interior/%d exterior cells, lambda_n,0 %.6g/%.6g/%.6g m, bridge "
                     "%.6g/%.6g/%.6g m, chi_n,w min %.6g, density %.6g to %.6g.",
                     phi_deg[plane_index],
                     diagnostics["inside_cells"],
@@ -208,7 +209,7 @@ def build_density_field(analysis_dir, sol, linear_profile, rho, theta, phi_deg,
         raise
 
     elapsed = perf_counter() - start_time
-    sim_io.log.info("Constructed %d density planes in %.3f s (%.3f s/plane).",
+    log.info("Constructed %d density planes in %.3f s (%.3f s/plane).",
                     phi_deg.size, elapsed, elapsed / phi_deg.size)
 
     metadata = {
@@ -236,7 +237,7 @@ def build_density_field(analysis_dir, sol, linear_profile, rho, theta, phi_deg,
 
 def plot_density_plane(density_plane, grid_x, grid_z, boundary, vessel_radius, phi_value,
                        n_axis, color_scale, plot_vmin, plot_vmax, show_lcfs,
-                       sim_io, output_subdir):
+                       plot_dir):
 
     plot_x = np.vstack((grid_x[-1], grid_x))
     plot_z = np.vstack((grid_z[-1], grid_z))
@@ -269,26 +270,26 @@ def plot_density_plane(density_plane, grid_x, grid_z, boundary, vessel_radius, p
     colorbar = fig.colorbar(contour, ax=ax, pad=0.03)
     colorbar.set_label(r"Normalized density $n/n_0$")
     fig.tight_layout()
-    sim_io.saveFig(OUTPUT_PLOT_FILENAME.format(phi_deg=phi_value), subdir=output_subdir, dpi=DPI)
+    fig.savefig(Path(plot_dir) / OUTPUT_PLOT_FILENAME.format(phi_deg=phi_value), dpi=DPI)
     plt.close(fig)
 
 def generate_density_plots(field, rho, theta, phi_deg, boundaries, vessel_radius,
                            n_axis, color_scale, plot_vmin, plot_vmax, show_lcfs,
-                           sim_io, output_subdir, show_progress):
+                           log, plot_dir, show_progress):
 
     _, grid_x, grid_z, _ = common.make_grid(rho, theta)
     progress = tqdm(  range(phi_deg.size), desc="Plotting piecewise density", unit="plane", dynamic_ncols=True, disable=not show_progress)
-    log_context = (logging_redirect_tqdm(loggers=[sim_io.log]) if show_progress else nullcontext())
+    log_context = (logging_redirect_tqdm(loggers=[log]) if show_progress else nullcontext())
     with log_context:
         for plane_index in progress:
             plot_density_plane(np.asarray(field[plane_index]), grid_x, grid_z, boundaries[plane_index], vessel_radius, float(phi_deg[plane_index]),
                                n_axis, color_scale, plot_vmin, plot_vmax, show_lcfs,
-                               sim_io, output_subdir)
+                               plot_dir)
             if plane_index % 10 == 0:
                 gc.collect()
 
 def generate_midplane_density_plot(field, rho, theta, phi_deg,
-                                   vessel_radius, n_axis, n_lcfs, sim_io, output_subdir):
+                                   vessel_radius, n_axis, n_lcfs, plot_dir):
 
     theta_lfs_index = common.nearest_coordinate_index(theta, 2.0 * np.pi, "theta_LFS")
     theta_hfs_index = common.nearest_coordinate_index(theta, np.pi, "theta_HFS")
@@ -310,5 +311,5 @@ def generate_midplane_density_plot(field, rho, theta, phi_deg,
     ax.grid(color="0.75", linewidth=0.5)
     ax.legend(loc="best")
     fig.tight_layout()
-    sim_io.saveFig(MIDPLANE_TRACE_FILENAME, subdir=output_subdir, dpi=DPI)
+    fig.savefig(Path(plot_dir) / MIDPLANE_TRACE_FILENAME, dpi=DPI)
     plt.close(fig)

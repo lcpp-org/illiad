@@ -1,11 +1,11 @@
 """Plotting helpers used by the Poincare and Boris workflows."""
 
-import gc
 import os
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
-from matplotlib import patches, colors, cm, colormaps
+from matplotlib import patches, colors, colormaps
 import copy
 import numpy as np
 import logging
@@ -25,23 +25,26 @@ UIUC = {
     }
 
 ## PORT PLOTTING CONVENIENCE FUNCTION
-def global_plotPorts(ax_, simIO):
+def global_plotPorts(ax_, port_file="input_files/HIDRA_ports.csv", *, logger=None):
     """Plots the ports on the given axis."""
     # Import data on HIDRA port size/locations for plotting
     try:
-        ports = simIO.loadPorts_fromCSV('input_files/HIDRA_ports.csv')
+        phi, theta, major, minor, diameter_mm = np.loadtxt(
+            port_file, delimiter=",", skiprows=1, usecols=(2, 3, 4, 5, 6), ndmin=2).T
+        diameter = diameter_mm / 1000
+        ports = np.array([phi, theta, np.degrees(np.arcsin(diameter / major)),
+                          np.degrees(np.arcsin(diameter / minor))])
     except FileNotFoundError:
-        simIO.log.info("Port overlay omitted (input_files/HIDRA_ports.csv unavailable)")
+        (logger or logging.getLogger(__name__)).info("Port overlay omitted (%s unavailable)", port_file)
         return
     for port in ports.T:
         port_plot = patches.Ellipse((port[0], port[1]), port[2], port[3],
                                     fill=True, alpha=0.2, facecolor='black', edgecolor='black', linewidth=0.0)
         ax_.add_patch(port_plot)
 
-def boris_plotWallHist(wallPtArray, runString, simIO, cond_string=None, *, ion_temp_eV=None, histogram=None):
+def boris_plotWallHist(wallPtArray, *, plot_dir, ion_temp_eV, logger=None, histogram=None):
     """Plot the legacy wall-hit distribution, normalized over impacts."""
-    if ion_temp_eV is None:
-        ion_temp_eV = cond_string.split('_')[2][:-2]
+    log = logger or logging.getLogger(__name__)
     if histogram is None:
         histogram = deposition_histogram(wallPtArray)
     counts, phi_edges, theta_edges = histogram
@@ -54,7 +57,7 @@ def boris_plotWallHist(wallPtArray, runString, simIO, cond_string=None, *, ion_t
     ax = fig.add_subplot(polar=False, aspect=0.2)
 
     plt.grid(which='both', linewidth=0.5)
-    global_plotPorts(ax, simIO)
+    global_plotPorts(ax, logger=logger)
 
     plt.imshow( H, interpolation='nearest', origin='lower',
                 extent=[phi_edges[0], phi_edges[-1], theta_edges[0], theta_edges[-1]],
@@ -93,18 +96,19 @@ def boris_plotWallHist(wallPtArray, runString, simIO, cond_string=None, *, ion_t
 
     plt.tight_layout()
     plotname = 'Wall_Histogram.png'
-    simIO.saveFig(plotname, dpi=600)
-    simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
+    plt.savefig(Path(plot_dir) / plotname, dpi=600)
+    log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
 
-def boris_plotWallPoints(phi_plot_deg, theta_plot_deg, color_data=None, colorRange=None, colorLabel=None, runString='default', simIO=None):
+def boris_plotWallPoints(phi_plot_deg, theta_plot_deg, color_data=None, colorRange=None, colorLabel=None, runString='default', *, plot_dir, logger=None):
     """Plots the discrete wall intersection points from the simulation."""
+    log = logger or logging.getLogger(__name__)
     #log = logging.getLogger()
     plt.rcParams.update({'font.size': 6})
     #plt.rcParams.update({'figure.autolayout':True})
     fig = plt.figure()
     ax = fig.add_subplot(polar=False, aspect=0.2)
-    global_plotPorts(ax, simIO)
+    global_plotPorts(ax, logger=logger)
 
     # plot wall event locations
     #plt.scatter(phi_plot_deg, theta_plot_deg, s=0.25, c='k', linewidths=0.0)
@@ -138,14 +142,14 @@ def boris_plotWallPoints(phi_plot_deg, theta_plot_deg, color_data=None, colorRan
     ax.set_title('Distribution of Field Line Intersections with HIDRA Wall\n' + runString )
     plt.tight_layout()
     plotname = 'Wallpoints_BorisPts.png'
-    simIO.saveFig(plotname, dpi=700)
-    simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
+    plt.savefig(Path(plot_dir) / plotname, dpi=700)
+    log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
 
-def boris_plotWallPoints3D(phi_plot_deg, theta_plot_deg, b_hidra, runString, simIO):
+def boris_plotWallPoints3D(phi_plot_deg, theta_plot_deg, b_hidra, runString, *, plot_dir, logger=None):
     """Plots the discrete wall intersection points in 3D."""
+    log = logger or logging.getLogger(__name__)
     #log = logging.getLogger()
-    #simIO.log.info('Attempting 3D plot...')
     ntheta = int(360*1 + 1)
     nphi = int(360*2 + 1)
 
@@ -206,19 +210,20 @@ def boris_plotWallPoints3D(phi_plot_deg, theta_plot_deg, b_hidra, runString, sim
     plt.title('Distribution of Field Line Intersections with HIDRA Wall\n' + runString)
 
     plotname = 'WallHist3D.png'
-    simIO.saveFig(plotname, dpi=600)
-    simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
+    plt.savefig(Path(plot_dir) / plotname, dpi=600)
+    log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
     #plt.show()
 
-def boris_plotInitEnergies(init_file, mass, runString='default', simIO=None):
+def boris_plotInitEnergies(init_file, mass, *, plot_dir, logger=None):
     """Plots the initial energy distribution of particles to validate Maxwellian profile and ion temperature."""
+    log = logger or logging.getLogger(__name__)
     ## SOME PHYSICAL CONSTANTS
     kg_per_amu = 1.66054E-27
     kboltz = 1.602E-19 # Joules/eV
 
     if isinstance(init_file, (str, os.PathLike)):
-        init_conds = simIO.loadNumpyData(init_file)
+        init_conds = np.load(init_file, allow_pickle=False)
     else:
         init_conds = np.asarray(init_file)
 
@@ -255,12 +260,13 @@ def boris_plotInitEnergies(init_file, mass, runString='default', simIO=None):
     plt.tight_layout()
 
     plotname = 'E0_Dist.png'
-    simIO.saveFig(plotname, dpi=300)
-    simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
+    plt.savefig(Path(plot_dir) / plotname, dpi=300)
+    log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
 
-def boris_plotInitVelocities(init_conds, initial_normals, Rmajor=0.72, runString='default', simIO=None):
+def boris_plotInitVelocities(init_conds, initial_normals, Rmajor=0.72, *, plot_dir, logger=None):
     """Plot local initial-velocity components and emission angle from the launch normal."""
+    log = logger or logging.getLogger(__name__)
     init_conds = np.asarray(init_conds)
     initial_normals = np.asarray(initial_normals)
     velocities = init_conds[:, 0:3]
@@ -334,12 +340,13 @@ def boris_plotInitVelocities(init_conds, initial_normals, Rmajor=0.72, runString
     fig.tight_layout()
 
     plotname = 'V0_Dist.png'
-    simIO.saveFig(plotname, dpi=300)
-    simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
+    plt.savefig(Path(plot_dir) / plotname, dpi=300)
+    log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close(fig)
 
-def boris_plotFinalEnergies(energy_array, mass, runString='default', simIO=None):
+def boris_plotFinalEnergies(energy_array, mass, *, plot_dir, logger=None):
     """Plots the final energy distribution of particles."""
+    log = logger or logging.getLogger(__name__)
     ## create a 1d histogram of initial energies using numpy hist
     counts, bin_edges= np.histogram(energy_array, bins=500, range=(0., 4000.), density=False)
     bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
@@ -377,12 +384,13 @@ def boris_plotFinalEnergies(energy_array, mass, runString='default', simIO=None)
     plt.tight_layout()
 
     plotname = 'Ef_Dist.png'
-    simIO.saveFig(plotname, dpi=300)
-    simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
+    plt.savefig(Path(plot_dir) / plotname, dpi=300)
+    log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
 
-def boris_plotDepoAngles(angle_array, runString='default', simIO=None):
+def boris_plotDepoAngles(angle_array, *, plot_dir, logger=None):
     """Plots the distribution of deposition angles from the simulation."""
+    log = logger or logging.getLogger(__name__)
     plt.figure()
     plt.grid(which='both', zorder=0)
     plt.hist(angle_array, bins=90, density=False, color=UIUC['il_blue'], edgecolor=UIUC['il_orange'], linewidth=0.3, zorder=2)
@@ -395,17 +403,16 @@ def boris_plotDepoAngles(angle_array, runString='default', simIO=None):
     plt.tight_layout()
 
     plotname = 'Angle_Dist.png'
-    simIO.saveFig(plotname, dpi=300)
-    simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
+    plt.savefig(Path(plot_dir) / plotname, dpi=300)
+    log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
 
-def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colorLabel=None, myColormap='viridis', runString='default', simIO=None, cond_string=None, *, ion_temp_eV=None):
+def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colorLabel=None, myColormap='viridis', runString='default', *, plot_dir, ion_temp_eV, logger=None):
     """Plots the combined 2D histogram and 1D statistical distribution of the given data."""
+    log = logger or logging.getLogger(__name__)
     plt.rcParams.update({'font.size': 6})
     #plt.rcParams.update({'figure.autolayout':True})
 
-    if ion_temp_eV is None:
-        ion_temp_eV = cond_string.split('_')[2][:-2]
 
     height = 0.75
 
@@ -426,7 +433,7 @@ def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colo
     axWall.set_aspect(0.2)  # height/width
 
     axDist = fig.add_axes([right_start, bottom_start, width_right, height])
-    global_plotPorts(axWall, simIO)
+    global_plotPorts(axWall, logger=logger)
 
     if colorRange is None:
         colorRange = np.array([0, 3*np.mean(data)])  # default color range if not provided
@@ -483,13 +490,13 @@ def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colo
     # Remove all padding between subplots
     #plt.subplots_adjust(wspace=0, hspace=0)
     plotname = 'WallPts_' + runString +  '.png'
-    simIO.saveFig(plotname, dpi=400)
-    simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
+    plt.savefig(Path(plot_dir) / plotname, dpi=400)
+    log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
 
-def boris_plotParticlesOverTime(maxN_array, tot_particles, tmax, dt, runString='default', simIO=None,
-                                *, survival_data=None):
+def boris_plotParticlesOverTime(maxN_array, tot_particles, tmax, dt, *, plot_dir, logger=None, survival_data=None):
     """Plot survival and its finite-window integral, with a tail estimate when measurable."""
+    log = logger or logging.getLogger(__name__)
     if survival_data is None:
         time_steps = np.arange(0, tmax, dt)
         sorted_maxTime = np.sort(maxN_array) * dt
@@ -527,14 +534,15 @@ def boris_plotParticlesOverTime(maxN_array, tot_particles, tmax, dt, runString='
     #plt.tight_layout()
 
     plotname = 'IonsVtime.png'
-    simIO.saveFig(plotname, dpi=300)
-    simIO.log.info('OUTPUT PLOT: {}, residence time = {:.3f}ms, corr = {:.3f}ms, slope = {:.3f}'
+    plt.savefig(Path(plot_dir) / plotname, dpi=300)
+    log.info('OUTPUT PLOT: {}, residence time = {:.3f}ms, corr = {:.3f}ms, slope = {:.3f}'
                    .format(plotname, tau_res*1000, tau_res_corr*1000, slope))
     plt.close()
 
-def boris_plotCombined_Hist(wallPtArray, maxN_array, tot_particles, tmax, dt, runString, simIO):
+def boris_plotCombined_Hist(wallPtArray, maxN_array, tot_particles, tmax, dt, runString, *, plot_dir, logger=None):
     """Plots a combined histogram of wall intersection points and the percent of particles running over time."""
-    simIO.log.info('Plotting Combined Histogram...')
+    log = logger or logging.getLogger(__name__)
+    log.info('Plotting Combined Histogram...')
 
     ## CREATE HISTOGRAM
     # extract theta and phi
@@ -591,7 +599,7 @@ def boris_plotCombined_Hist(wallPtArray, maxN_array, tot_particles, tmax, dt, ru
     fig = plt.figure(figsize=(24, 4))
     axWall = fig.add_axes([left_start, bottom_start, width_left, tot_scale])
     axWall.set_aspect(0.2)  # height/width
-    global_plotPorts(axWall, simIO)
+    global_plotPorts(axWall, logger=logger)
     # axRight = fig.add_axes([right_start, bottom_start, width_right, tot_scale])
 
     axWall.imshow( H, interpolation='nearest', origin='lower',
@@ -641,12 +649,13 @@ def boris_plotCombined_Hist(wallPtArray, maxN_array, tot_particles, tmax, dt, ru
     axRight.grid(which='major', linestyle='-', linewidth=1)
 
     plotname = 'CombinedHistogram.png'
-    simIO.saveFig(plotname, dpi=400)
-    simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
+    plt.savefig(Path(plot_dir) / plotname, dpi=400)
+    log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
 
-def boris_plotTraces(ion_traces, b_hidra, runString='default', simIO=None):
+def boris_plotTraces(ion_traces, b_hidra, *, plot_dir, logger=None):
     """Plots the ion traces in 3D."""
+    log = logger or logging.getLogger(__name__)
     fig = plt.figure()
     ax = fig.add_subplot(111, projection='3d')
     ax.set_title('Ion Traces')
@@ -687,12 +696,13 @@ def boris_plotTraces(ion_traces, b_hidra, runString='default', simIO=None):
     plt.tight_layout()
 
     plotname = 'IonTraces.png'
-    simIO.saveFig(plotname, dpi=600)
-    simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
+    plt.savefig(Path(plot_dir) / plotname, dpi=600)
+    log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
 
-def boris_plotTracesPoincare(ion_traces, b_hidra, runString='default', simIO=None):
+def boris_plotTracesPoincare(ion_traces, b_hidra, *, plot_dir, logger=None):
     """Plots the ion traces in polar coordinates (Poincare plot)."""
+    log = logger or logging.getLogger(__name__)
     print('ion_traces shape:', ion_traces.shape)
     fig = plt.figure()
     ax = fig.add_subplot(111, projection='polar')
@@ -719,8 +729,8 @@ def boris_plotTracesPoincare(ion_traces, b_hidra, runString='default', simIO=Non
                 labels=['', '', '', '', '', '', '', ''], fontsize=12)
 
     plotname = 'IonTracesPoin.png'
-    simIO.saveFig(plotname, dpi=300)
-    simIO.log.info('OUTPUT PLOT: {}'.format(plotname))
+    plt.savefig(Path(plot_dir) / plotname, dpi=300)
+    log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
     #plt.show()
 
@@ -1315,7 +1325,7 @@ _RESOLUTION_MAP = {
     '4k':    (3840, 2160),
 }
 
-def boris_plotTraceAnim(ion_traces, b_hidra, runString='default', simIO=None,
+def boris_plotTraceAnim(ion_traces, b_hidra, runString='default', *, plot_dir, logger=None,
                         interval=50, skip_indices=None, stride=1, max_frames=None, steps_per_frame=1,
                         linewidth=1.0, linecolor=None, line_alpha=1.0, line_window=None,
                         trail_length=10, markersize=4, markercolor=None,
@@ -1348,6 +1358,7 @@ def boris_plotTraceAnim(ion_traces, b_hidra, runString='default', simIO=None,
       - trail_length (int): number of recent positions shown as scatter dots with
         alpha fading from 0 (oldest) to 1 (newest).
     """
+    log = logger or logging.getLogger(__name__)
     import os
 
     if skip_indices is None:
@@ -1367,7 +1378,7 @@ def boris_plotTraceAnim(ion_traces, b_hidra, runString='default', simIO=None,
 
     trace_entries = _build_trace_entries(trace_sources, stride)
     if len(trace_entries) == 0:
-        simIO.log.info('boris_plotTraceAnim: no valid traces to animate.')
+        log.info('boris_plotTraceAnim: no valid traces to animate.')
         return
 
     max_data_pts = max(entry['strided_length'] for entry in trace_entries)
@@ -1402,7 +1413,7 @@ def boris_plotTraceAnim(ion_traces, b_hidra, runString='default', simIO=None,
                  b_hidra.R0, b_hidra.a, num_frames - 1)
                 for frame_start in range(0, num_frames, chunk_size)
             ]
-            simIO.log.info(
+            log.info(
                 f'boris_plotTraceAnim: rendering {num_frames} frames in {len(worker_args)} chunks on {n} workers...'
             )
             ctx = multiprocessing.get_context('fork')   # fork avoids re-importing on Linux
@@ -1411,7 +1422,7 @@ def boris_plotTraceAnim(ion_traces, b_hidra, runString='default', simIO=None,
                     for frames_done in pool.imap_unordered(_anim_render_chunk, worker_args):
                         pbar.update(frames_done)
 
-            save_path = simIO._outputPath(simIO.plot_dir, plotname_mp4)
+            save_path = Path(plot_dir) / plotname_mp4
             os.makedirs(os.path.dirname(save_path), exist_ok=True)
             ffmpeg_bin = animation.FFMpegWriter.bin_path()
             ffmpeg_cmd = [ffmpeg_bin, '-y',
@@ -1422,16 +1433,16 @@ def boris_plotTraceAnim(ion_traces, b_hidra, runString='default', simIO=None,
                 '-crf', '18', save_path]
             subprocess.run(ffmpeg_cmd, check=True, capture_output=True)
 
-            simIO.log.info('OUTPUT PLOT: {} (parallel, steps_per_frame={}, fps={})'.format(plotname_mp4, steps_per_frame, fps))
+            log.info('OUTPUT PLOT: {} (parallel, steps_per_frame={}, fps={})'.format(plotname_mp4, steps_per_frame, fps))
         except subprocess.CalledProcessError as e:
             if isinstance(e.stderr, bytes):
                 stderr = e.stderr.decode('utf-8', errors='replace').strip()
             else:
                 stderr = str(e.stderr).strip() if e.stderr else 'ffmpeg produced no stderr output.'
-            simIO.log.warning(f'boris_plotTraceAnim parallel path failed ({e}); ffmpeg stderr: {stderr}; falling back to serial.')
+            log.warning(f'boris_plotTraceAnim parallel path failed ({e}); ffmpeg stderr: {stderr}; falling back to serial.')
             parallel = False   # fall through to serial below
         except Exception as e:
-            simIO.log.warning(f'boris_plotTraceAnim parallel path failed ({e}); falling back to serial.')
+            log.warning(f'boris_plotTraceAnim parallel path failed ({e}); falling back to serial.')
             parallel = False   # fall through to serial below
         finally:
             shutil.rmtree(frame_dir, ignore_errors=True)
@@ -1452,18 +1463,18 @@ def boris_plotTraceAnim(ion_traces, b_hidra, runString='default', simIO=None,
 
     try:
         writer = animation.FFMpegWriter(fps=fps, bitrate=-1)
-        save_path = simIO._outputPath(simIO.plot_dir, plotname_mp4)
+        save_path = Path(plot_dir) / plotname_mp4
         os.makedirs(os.path.dirname(save_path), exist_ok=True)
         ani.save(save_path, writer=writer)
-        simIO.log.info('OUTPUT PLOT: {} (serial, steps_per_frame={}, fps={})'.format(
+        log.info('OUTPUT PLOT: {} (serial, steps_per_frame={}, fps={})'.format(
             plotname_mp4, steps_per_frame, fps))
     except Exception:
-        simIO.log.warning('FFMpeg not available; falling back to GIF (fps capped at ~50).')
+        log.warning('FFMpeg not available; falling back to GIF (fps capped at ~50).')
         writer = animation.PillowWriter(fps=fps)
-        save_path = simIO._outputPath(simIO.plot_dir, plotname_gif)
+        save_path = Path(plot_dir) / plotname_gif
         os.makedirs(os.path.dirname(save_path), exist_ok=True)
         ani.save(save_path, writer=writer)
-        simIO.log.info('OUTPUT PLOT: {} (serial GIF, steps_per_frame={}, fps={})'.format(
+        log.info('OUTPUT PLOT: {} (serial GIF, steps_per_frame={}, fps={})'.format(
             plotname_gif, steps_per_frame, fps))
     plt.close()
 

@@ -1,5 +1,6 @@
 """Smoke checks for the installed distribution and its console scripts."""
 
+from importlib.util import find_spec
 from importlib.metadata import distribution, version
 import subprocess
 
@@ -21,6 +22,8 @@ def test_core_imports():
     import illiad.workflows.flux
     import illiad.workflows.poincare
     import illiad.workflows.transport
+
+    assert find_spec("illiad.io") is None
 
     assert illiad.__version__ == version("illiad-fieldlines")
 

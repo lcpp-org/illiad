@@ -4,16 +4,9 @@ from time import perf_counter
 from tqdm import tqdm
 import numpy as np
 
-import matplotlib.pyplot as plt
-
-from . import plotting as plotFuncs
-plt.rcParams.update({'font.size': 10})
-#plt.rcParams.update({'figure.autolayout':True})
-
 import torch
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
-from .boris_diagnostics import impact_diagnostics
 from .collisions import Collisions, kg_per_amu, kboltz
 
 
@@ -39,29 +32,14 @@ def _boris_velocity(velocity, electric_kick, rotation):
 
 class Boris(Collisions):
     """Full-orbit Boris ion transport with optional split collision operators."""
-    def __init__(self, io_handler=None, anlys_name='Boris', tag=None):
-        """Attach the legacy diagnostics when using Boris as a standalone analysis.
+    def __init__(self, *, logger=None):
+        self.log = logger or logging.getLogger(__name__)
 
-        Args:
-            io_handler: An object responsible for handling output operations, such as logging and directory creation.
-            anlys_name (str, optional): Name of the analysis or subdirectory. Defaults to 'Boris'.
-        """
-
-        for name in dir(plotFuncs):
-            func = getattr(plotFuncs, name)
-            if name.startswith("boris_") and callable(func):
-                setattr(self, name.removeprefix("boris_"), func)
-
-        self.IO = io_handler
-        self.anlys_name = anlys_name
-        self.solver = 'boris_buneman'
-        self.tag = tag
-
-    def setConditions(self, ion_list, cond_string="", dt=1e-8, tmax=1e-3, T_gas_eV=0.025, Ti_eV=2.0, n_gas=3e18, n_e=1e18, m_gas_amu=4.002603, *, max_time_levels=None):
+    def setConditions(self, ion_list, *, dt=1e-8, tmax=1e-3, T_gas_eV=0.025, Ti_eV=2.0, n_gas=3e18, n_e=1e18, m_gas_amu=4.002603, max_time_levels=None):
         """Set prepared ions, time levels and background collision parameters.
 
         Args:
-            ion_list (list): List of Ion objects containing initial conditions and properties.
+            ion_list (list): Prepared ions for this run.
             dt (float, optional): Time step for the simulation. Defaults to 1e-8.
             tmax (float, optional): Maximum time for the simulation. Defaults to 1e-3.
             n_gas (float, optional): Neutral gas density for neutral collision models.
@@ -71,10 +49,10 @@ class Boris(Collisions):
         Returns:
             None
         """
+        self.ion_list = ion_list
         self.dt = dt
         self.tmax = tmax
         self.nsteps = int(tmax // dt) + 1 if max_time_levels is None else max_time_levels
-        self.ion_list = ion_list
 
         self.T_gas_eV = T_gas_eV # eV, room temperature
         self.m_gas_amu = m_gas_amu #amu, background gas mass
@@ -82,8 +60,6 @@ class Boris(Collisions):
         self.m_ion_amu = m_gas_amu  # The linear FP operator uses the background mass.
         self.n_gas = n_gas
         self.n_e = n_e
-
-        self.cond_string = cond_string
 
     def integrate(self, ions, Bfield, Efield=None, nfield=None, trace_IDs=(), trace_stride=1,
                   freq_corr=False, ion_neutral_collisions=None, ion_ion_collisions=None, *,
@@ -100,7 +76,7 @@ class Boris(Collisions):
         if trace_stride < 1:
             raise ValueError('trace_stride must be a positive integer')
 
-        log = self.IO.log if self.IO is not None else logging.getLogger(__name__)
+        log = self.log
         log.info('Starting integration of %d particles', len(ions))
 
         ion_neutral_collision_model = self._resolve_ion_neutral_collision_model(ion_neutral_collisions)
@@ -277,74 +253,3 @@ class Boris(Collisions):
                             trace_output[:len(saved_steps)],
                             velocity_output[:len(saved_steps)] if save_velocities else None,
                             saved_steps, final_step)
-
-    def parallel_solver(self, ions, Bfield, Efield=None, nfield=None, trace_IDs=(),
-                        trace_stride=1, freq_corr=False, ion_neutral_collisions=None, ion_ion_collisions=None):
-        """Original low-level interface with zero-filled wall arrays for surviving ions."""
-        for ion in ions:
-            ion.setPosition(0, ion.pos0_XYZ)
-        history = self.integrate(ions, Bfield, Efield, self.n_e if nfield is None else nfield,
-                                 trace_IDs, trace_stride, freq_corr, ion_neutral_collisions,
-                                 ion_ion_collisions, save_velocities=False)
-        wall = history.wall_xyz.new_zeros((len(ions), 3))
-        velocities = torch.zeros_like(wall)
-        wall[history.impact_ids] = history.wall_xyz
-        velocities[history.impact_ids] = history.wall_velocity
-        return wall, velocities, history.last_inside_step, history.positions
-
-    def post_solver(self, solver_output, Bfield):
-        """Convert wall hits and tracked positions from the original low-level interface."""
-        wall, velocity, last_inside, traces = solver_output
-        hits = torch.any(wall != 0, dim=1)
-        products = impact_diagnostics(wall[hits].cpu().numpy(), velocity[hits].cpu().numpy(),
-                                      last_inside[hits].cpu().numpy(), self.ion_list[0].mass, Bfield.R0)
-        return (*products, traces.cpu().numpy())
-
-    def save_output(self, outputArray, ion_traces):
-        """Saves the output data to files in the specified output directory."""
-        trace_filename = 'Ion_traces'
-        self.IO.saveNumpyData(ion_traces, trace_filename)
-        self.IO.log.info('OUTPUT ION TRACES: {}'.format(trace_filename))
-
-        wallpts_filename = 'Wallpt_OUTPUT'
-        self.IO.saveNumpyData(outputArray, wallpts_filename)
-        self.IO.log.info('OUTPUT RESULT DATA: {}'.format(wallpts_filename))
-
-    def run(self, Bfield, Efield=None, nfield=None,
-            ion_neutral_collisions=None, ion_ion_collisions=None, trace_IDs=[],
-            trace_stride=1):
-        """Runs the Boris solver and processes the results.
-
-        Args:
-            Bfield: Magnetic field object providing field interpolation methods.
-            Efield: Electric field object providing field interpolation methods. Defaults to None.
-            nfield: Neutral field object providing field interpolation methods. Defaults to None.
-            ion_neutral_collisions: Ion-neutral collision model name, or None.
-            ion_ion_collisions: Ion-ion collision model name, or None.
-            trace_IDs: List of particle IDs to trace. Defaults to [].
-            trace_stride: Save one trace sample every trace_stride timesteps.
-
-        Returns:
-            Tuple containing:
-                outputArray (np.ndarray): Array of wall point and velocity data.
-                energy_output (np.ndarray): Array of particle energies at termination (in eV).
-                deposition_angles_deg (np.ndarray): Array of deposition angles (in degrees).
-                toroidal_angles_deg (np.ndarray): Array of toroidal angles (in degrees).
-                ion_traces (np.ndarray): Array of traced particle positions.
-        """
-        solv_out = self.parallel_solver(
-            ions = self.ion_list,
-            Bfield = Bfield,
-            Efield = Efield,
-            nfield = nfield,
-            ion_neutral_collisions = ion_neutral_collisions,
-            ion_ion_collisions = ion_ion_collisions,
-            trace_IDs = trace_IDs,
-            trace_stride = trace_stride
-        )
-
-        outputArray, energy_output, deposition_angles_deg, toroidal_angles_deg, ion_traces = self.post_solver(solv_out, Bfield)
-
-        self.save_output(outputArray, ion_traces)
-
-        return outputArray, energy_output, deposition_angles_deg, toroidal_angles_deg, ion_traces

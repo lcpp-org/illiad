@@ -14,14 +14,13 @@ import numpy as np
 from numpy.polynomial import Polynomial
 import pandas as pd
 import matplotlib.pyplot as plt
-import illiad.io as out
 from illiad.mesh import Mesh
 
 
 def main():
     ## SET UP RUN DIRECTORY AND LOGGING
-    simIO = out.IOHandler(OUTPUT_DIRECTORY_NAME) 
-    simIO.startLog()
+    plot_dir = Path("output") / OUTPUT_DIRECTORY_NAME / "plots"
+    plot_dir.mkdir(parents=True, exist_ok=True)
     ## LOAD SCALAR FIELDS FOR ALL CONDITIONS
     ne_mesh_period = np.array([0, 1, 1]) # meshes defined over full phi domain, so period in phi is 1 (not 5)
     psi_iota3_dflt = Mesh(R0=0.72, a=0.19)
@@ -84,11 +83,13 @@ def main():
         plt.legend(loc='upper right', fontsize=8)
         plt.grid(which='both')
         plt.tick_params(axis='both', labelsize=8)
-        simIO.saveFig(cond + '_' + TAG + '_psi_profile.png', dpi=300)
+        plt.savefig(plot_dir / (cond + '_' + TAG + '_psi_profile.png'), dpi=300)
 
         # save data as csv
         output_data = np.hstack((DIST_PLOT.reshape(-1, 1), scaled_profile.reshape(-1, 1)))
-        simIO.saveCSV(output_data, cond+'_output.csv', header='d [cm], ne_norm')
+        data_dir = plot_dir.parent / 'data'
+        data_dir.mkdir(exist_ok=True)
+        np.savetxt(data_dir / (cond + '_output.csv'), output_data, delimiter=',', header='d [cm], ne_norm', comments='')
 
 
 if __name__ == "__main__":

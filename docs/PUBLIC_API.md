@@ -4,10 +4,9 @@ This document defines the public interface on the ILLIAD v2.0 release branch. In
 not listed here are implementation details even when they are importable from
 a source checkout.
 
-ILLIAD is research software for a staged field-line, flux-surface, SOL, and
-impurity-ion transport workflow. Its primary interface is the installed
-command set and JSON configuration files; selected analysis classes are also
-available for programmatic use.
+The installed commands and their nested JSON inputs support magnetic tracing,
+flux profiles, and ion transport. The Python namespace also exposes numerical
+routines for programmatic research use.
 
 ## Versioning Policy
 
@@ -119,89 +118,12 @@ and returns wall hits and strided particle histories in memory. The
 [transport contract](IO_ARCHITECTURE.md#ion-transport) specifies the field
 units, potential prescriptions, collision inputs and output conventions.
 
-## Python API
+## Python API and output compatibility
 
-The preferred import root is `illiad`. Former `classes.*`, `utility.*`, and
-`plot_funcs.*` packages have been removed.
-
-### Stable Utilities
-
-```python
-from illiad import __version__
-from illiad.utilities.run_config import (
-    load_inputs_json,
-    merge_input_params,
-    normalize_phi_gens,
-)
-```
-
-| Import | Contract |
-| --- | --- |
-| `__version__` | Installed version string. |
-| `load_inputs_json(path, label="Inputs")` | Load a top-level JSON object or exit with a readable input error. |
-| `merge_input_params(defaults, overrides=None)` | Return a shallow defaults copy updated by supplied overrides. |
-| `normalize_phi_gens(input_params)` | Mutate and return the mapping after deriving or normalizing `PHI_GENs`. |
-
-### Provisional Research Interfaces
-
-The following analysis objects and helper functions are documented for
-programmatic research use, but their constructors, methods, and detailed
-return formats are not part of the stable 1.x compatibility contract. The
-installed commands and JSON interfaces above are the stable workflow surface.
-
-```python
-from illiad.io import IOHandler
-from illiad.mesh import Mesh, TorchMesh
-from illiad.particle import Particle, FieldLine, Ion
-from illiad.poincare import Poincare
-from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
-from illiad.sol import (
-    CrossingChunk,
-    NpyPlaneCrossingSource,
-    PlaneCrossingSource,
-    open_plane_crossing_source,
-)
-from illiad.boris import Boris
-from illiad.collisions import Collisions
-from illiad.utilities.coordtrans import RTP_to_XYZ, XYZ_to_RTP
-from illiad.utilities.point_generators import (
-    generateSeedShells,
-    generate_MB_velocities,
-    ionInitializer,
-)
-from illiad import plotting
-```
-
-| Object | Constructor and documented methods |
-| --- | --- |
-| `IOHandler` | `IOHandler(run_name)`; logging, subdirectory, NumPy, CSV, figure, and input-boilerplate methods |
-| `Mesh` | `Mesh(R0=0.72, a=0.19)`; field/scalar loading, perturbation, rotation, and interpolation methods |
-| `TorchMesh` | `TorchMesh(R0=0.0, a=0.0)`; torch field/scalar loading, interpolation, weight, and return methods |
-| `Poincare` | `Poincare(field, *, solver, rtol, atol, workers)` traces lines with `trace_line` or `trace_lines`. `run(seeds_rtp, spins, nplanes, *, double_line=False, on_trace=None)` returns ordered crossings, connection lengths, available launch indices and the detected inner LCFS. The optional `on_trace(trace)` callback runs in the parent process once per consumed directional integration. |
-| `FluxCalculator` | `FluxCalculator(io_handler, field, input_params)`; `run` |
-| `FluxInterpolator` | `FluxInterpolator(io_handler, field, input_params)`; `run` |
-| `FluxGradientor` | `FluxGradientor(io_handler, field, input_params)`; `run` |
-| `Boris` | `Boris(io_handler, anlys_name="Boris", tag=None)`; condition, solver, output, diagnostic, and `run` methods |
-| `Collisions` | Collision-model resolution and ion-neutral and ion-ion numerical operators |
-
-`illiad.sol` also exports `build_torch_magnetic_field`,
-`load_lcfs_boundary`, `load_poincare_settings`,
-`minimum_boundary_distance`, `resolve_device`, `CrossingChunk`,
-`PlaneCrossingSource`, `NpyPlaneCrossingSource`, and
-`open_plane_crossing_source`.
-
-## Output and Data Compatibility
-
-The directory convention `output/<run>/logs`, `output/<run>/data`, and
-`output/<run>/plots` is supported. Stage outputs are contracts between stages
-of the same ILLIAD release, not yet stable cross-version interchange formats.
-
-## Explicitly Non-Public Interfaces
-
-- Modules under `illiad.cli` and their `main()` functions.
-- `misc_scripts`, including the current density and potential prototypes.
-- `fastplotlib_tests`, notebooks, scratch scripts, and unpublished helpers.
-- Generated arrays not explicitly documented above and local output trees.
-
-An internal Python interface becomes public only when it is listed here and
-exported through an `illiad` namespace.
+The [Python namespace](PUBLIC_NAMESPACE.md) lists the stage and numerical
+interfaces. Flat v1 inputs, `IOHandler`, and the v1 fieldsolver, flux and SOL
+command interfaces are retired. Each v2 stage publishes its effective
+configuration and product references in `manifest.json`. The
+[I/O contract](IO_ARCHITECTURE.md) specifies the filenames, axes, units, stage
+hierarchy and rerun behavior. Source-only research scripts and the standalone
+viewers have their own inputs.

@@ -1,12 +1,12 @@
 """Standalone fastplotlib prototype for Boris trace animation.
 
-This is intentionally separate from ``plot_funcs.plotFuncs.boris_plotTraceAnim``.
-It loads the same ``Ion_traces_*.npy`` arrays and renders them with fastplotlib
+This is intentionally separate from ``illiad.plotting.boris_plotTraceAnim``.
+It loads the same ``Ion_traces.npy`` arrays and renders them with fastplotlib
 so you can compare interactive redraw performance against the Matplotlib path.
 
 Example:
     python3 fastplotlib_tests/boris_fastplotlib_anim.py \
-        --trace-file output/.../data/Ion_traces_....npy \
+        --trace-file output/EXAMPLE_BFIELD/profiles/EXAMPLE_PROFILE/transport/trace-001/data/Ion_traces.npy \
         --max-particles 256 --mode trails --line-window 300
 
 If no trace file is provided, the script uses synthetic torus-like traces.
@@ -39,7 +39,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="fastplotlib benchmark/prototype for Boris ion trace animation."
     )
-    parser.add_argument("--trace-file", type=Path, default=None, help="Path to Ion_traces_*.npy.")
+    parser.add_argument("--trace-file", type=Path, default=None, help="Path to Ion_traces.npy.")
     parser.add_argument("--no-mmap", action="store_true", help="Load the entire trace file into RAM.")
     parser.add_argument("--max-particles", type=int, default=256, help="Limit plotted particles.")
     parser.add_argument("--skip-indices", default="", help="Comma-separated particle indices to skip.")
