@@ -10,7 +10,7 @@ The total potential drop and axis density remain normalized to 1.0; density
 at the wall remains 0.0001. Linear refers to the interior profile exponent;
 the SOL retains the connection-length attenuation model.
 
-Prerequisite: supply the linear interior profiles at these paths beneath
+The proposed linear interior profile paths were relative to
 output/IOTA<iota>_1000sp_atol1e-9/data/:
 
 | iota | Full island input | Flat island input |
@@ -19,22 +19,6 @@ output/IOTA<iota>_1000sp_atol1e-9/data/:
 | 4 | LCFS30_full/nField_LCFS30_linear.npy | LCFS30_flat/nField_LCFS30_linear.npy |
 | 5 | LCFS11_full/nField_LCFS11_linear.npy | LCFS11_flat/nField_LCFS11_linear.npy |
 
-These interior files were absent when the JSONs were created. The paths are
-chosen names, not verified existing artifacts; adjust NFIELD_SUBDIR and
-NFIELD_FILENAME if the profiles are generated elsewhere. Full/flat behavior
-comes from those input profiles, not a stitcher switch. They must match the
-SOL grid and selected LCFS and use the linear 1 - Psi_bar convention.
-
-From the repository root, after preparing the interior profiles:
-
-```bash
-for iota in 3 4 5; do
-  for island in full flat; do
-    illiad-sol-potential --inputs "input_files/sol_potential_inputs_iota${iota}_${island}.json"
-    illiad-sol-density --inputs "input_files/sol_density_inputs_iota${iota}_${island}.json"
-  done
-done
-```
-
-Each JSON selects a distinct output subdirectory. Plots are enabled.
-The stitching runs have not been executed.
+The proposed profiles were absent when the inputs were prepared. Each assumed
+the linear `1 - Psi_bar` convention on the selected SOL grid and LCFS. The
+runs were never executed. The associated v1 SOL launchers have been retired.

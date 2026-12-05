@@ -9,7 +9,6 @@ recursive-include fastplotlib_tests *.py *.args
 
 include input_files/*.csv
 include input_files/*.example.json
-exclude input_files/sol_connection_length_inputs.example.json
 include input_files/coils.wega_with_VFCoils
 
 prune output

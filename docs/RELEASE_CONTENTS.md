@@ -11,16 +11,8 @@ The wheel contains:
   `illiad.sol`, `illiad.workflows`, and the Poincare, Boris, collision, IO, particle,
   utility and plotting modules.
 - `fastplotlib_tests` standalone viewer modules.
-- Distribution metadata, dependencies, the GPL-3.0-only license, and ten
-  command entry points:
-  `illiad-fieldsolver`, `illiad-poincare`, `illiad-flux-profile`, `illiad-flux-calc`,
-  `illiad-flux-grad`, `illiad-sol-trace`, `illiad-sol-regularize`,
-  `illiad-sol-density`, `illiad-sol-potential`, and `illiad-boris`.
-
-`illiad-sol-density` and `illiad-sol-potential` use the package-native
-`SOLDensity` and `SOLPotential` implementations. Their shared geometry and
-attenuation helpers live in `illiad.sol.stitching`; the installed commands do
-not depend on `misc_scripts`.
+- Distribution metadata, dependencies, the GPL-3.0-only license and three
+  console commands: `illiad-poincare`, `illiad-flux-profile` and `illiad-boris`.
 
 `illiad-boris` runs the PyTorch selected-LCFS emitter workflow from
 `illiad.workflows.transport` using completed v2 stages. Production field
@@ -35,15 +27,9 @@ The source archive includes:
 
 - `README.md`, `CHANGELOG.md`, `LICENSE`, `pyproject.toml`, `MANIFEST.in`, and
   Markdown files under `docs/`.
-- Complete tracked JSON templates under `input_files/`:
-  `fieldsolver_inputs.example.json`, `poincare_inputs.example.json`,
-  `flux_calc_inputs.example.json`, `flux_grad_inputs.example.json`,
-  `sol_trace_inputs.example.json`, `sol_regularize_inputs.example.json`,
-  `sol_density_inputs.example.json`, `sol_potential_inputs.example.json`,
-  `boris_inputs.example.json`, and `animation_inputs.example.json`.
-  The installed Poincaré, flux-profile and Boris commands and the Python
-  stage resolver use the three `v2_*.example.json` templates. The flat
-  `boris_inputs.example.json` is a historical v1 input.
+- The three `v2_*.example.json` stage inputs, the alternate nested magnetic
+  input `poincare_inputs.example.json`, and the standalone viewer template
+  `animation_inputs.example.json`.
 - Python sources under `illiad/` and `fastplotlib_tests/`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
 

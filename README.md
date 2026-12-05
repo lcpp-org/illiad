@@ -109,18 +109,11 @@ pip install -e ".[fitting,viewer,export]"
 ## Commands
 
 Installing ILLIAD provides the following `illiad-*` commands. Each accepts
-JSON inputs.
+nested JSON inputs.
 
 ```bash
-illiad-fieldsolver --inputs input_files/fieldsolver_inputs.example.json
 illiad-poincare --inputs input_files/v2_magnetic.example.json
 illiad-flux-profile --inputs input_files/v2_flux_profile.example.json
-illiad-flux-calc --inputs input_files/flux_calc_inputs.example.json
-illiad-flux-grad --inputs input_files/flux_grad_inputs.example.json
-illiad-sol-trace --inputs input_files/sol_trace_inputs.example.json
-illiad-sol-regularize --inputs input_files/sol_regularize_inputs.example.json
-illiad-sol-density --inputs input_files/sol_density_inputs.example.json
-illiad-sol-potential --inputs input_files/sol_potential_inputs.example.json
 illiad-boris --inputs input_files/v2_ion_transport.example.json
 ```
 
@@ -190,66 +183,10 @@ to save just the surface products. Set `FLUX.LCFS_INDEX` to any available
 launch index, or use `null` to accept the detected LCFS.
 
 Results, figures, and logs appear under `output/<NAME>/profiles/<PROFILE>/`.
-Use the completed manifest to locate the arrays. The legacy flux commands
-remain available for flat inputs. See the [profile contract](docs/IO_ARCHITECTURE.md#flux-profile)
+Use the completed manifest to locate the arrays. See the [profile contract](docs/IO_ARCHITECTURE.md#flux-profile)
 for array layouts, alpha scans, voltage scaling, and supplied potentials.
 
-### 3. Trace the SOL
-
-Configure the magnetic field, LCFS, seed grid, integration, device, and plots
-in `input_files/sol_trace_inputs.example.json` or an ignored working copy:
-
-```bash
-illiad-sol-trace --inputs input_files/sol_trace_inputs.example.json
-```
-
-`SOLTracer` samples exterior seed points, traces both field directions until
-the wall or configured length limit, and captures crossings at regular
-toroidal planes. The tracer continuously appends packed records under
-`raw_crossings/`, publishes its manifest only after a successful trace, and
-retains `plane_phi_deg.npy`, `fieldline_connection_length_m.npy`, seed,
-directional, and wall-hit metadata. The reader also remains compatible with
-the earlier monolithic NumPy representation.
-
-Regularize those saved crossings onto the flux-compatible
-`(phi, theta, rho)` mesh with:
-
-```bash
-illiad-sol-regularize --inputs input_files/sol_regularize_inputs.example.json
-```
-
-`SOLRegularizer` reads each toroidal plane through a bounded chunk interface,
-averages finite positive samples at their nearest regular-grid nodes, and
-fills unsampled exterior cells in seam-free poloidal `(x, z)` coordinates.
-It writes `connection_length_field_m.npy` and its coordinate arrays for the
-density and potential stages.
-
-### 4. SOL density and potential
-
-Build the density and normalized electrostatic-potential fields from the
-linear interior profile, the regular SOL connection-length field, and saved
-Poincare surfaces:
-
-```bash
-illiad-sol-density --inputs input_files/sol_density_inputs.example.json
-illiad-sol-potential --inputs input_files/sol_potential_inputs.example.json
-```
-
-`SOLDensity` and `SOLPotential` preserve the float64
-`(phi, theta, rho)` scalar-field and coordinate-file contract used by
-`FluxGradientor`. Both models anchor at the LCFS, bridge the unsampled
-LCFS-to-SOL interval, integrate the connection-length-dependent attenuation
-to the wall, and can produce contour and midplane diagnostics.
-
-Their official defaults consume `DEFAULT/data/SOLTrace_RegularGrid` together
-with `DEFAULT/data/LCFS19/nField_LCFS19alpha1p0.npy`. Before constructing any
-planes, both analyses verify the complete regular-grid convention, every
-selected Poincare LCFS plane, the vessel boundary, and any propagated trace
-geometry metadata. Unless explicitly configured, `L_PARALLEL_0_M` comes from
-the SOL trace-length metadata when available and otherwise falls back to the
-Poincare spin count for legacy artifacts.
-
-### 5. Run lithium ion transport
+### 3. Run lithium ion transport
 
 Use the same `ANALYSIS.NAME` and `ANALYSIS.PROFILE` as the completed magnetic and
 flux-profile stages. Choose `ANALYSIS.RUN` for this transport run.

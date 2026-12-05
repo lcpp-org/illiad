@@ -40,33 +40,15 @@ The stage schemas and validation boundaries are documented in
 
 | Command | Status | Purpose | Configuration |
 | --- | --- | --- | --- |
-| `illiad-fieldsolver` | Active | Generate Cartesian magnetic-field arrays from coil geometry. | `input_files/fieldsolver_inputs.example.json` |
 | `illiad-poincare` | Active | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_magnetic.example.json` |
 | `illiad-flux-profile` | Active | Reconstruct a v2 profile and optionally generate scalar and electric fields. | `input_files/v2_flux_profile.example.json` |
-| `illiad-flux-calc` | Legacy | Integrate toroidal flux and diagnose island chains. | `input_files/flux_calc_inputs.example.json` |
-| `illiad-flux-grad` | Legacy | Interpolate a scalar profile and/or generate its Cartesian electric field. | `input_files/flux_grad_inputs.example.json` |
-| `illiad-sol-trace` | Active | Trace open SOL field lines with the PyTorch solver. | `input_files/sol_trace_inputs.example.json` |
-| `illiad-sol-regularize` | Active | Regularize saved SOL crossings onto a scalar-field mesh. | `input_files/sol_regularize_inputs.example.json` |
-| `illiad-sol-density` | Active | Construct a piecewise core/SOL plasma-density field. | `input_files/sol_density_inputs.example.json` |
-| `illiad-sol-potential` | Active | Construct a piecewise core/SOL electrostatic-potential field. | `input_files/sol_potential_inputs.example.json` |
 | `illiad-boris` | Active | Run full-orbit lithium-ion transport. | `input_files/v2_ion_transport.example.json` |
 
-The installed commands accept
-
-```text
---inputs PATH
-```
-
-`PATH` is a UTF-8 JSON file whose top-level value is an object. Supplied values
-override built-in defaults. Poincaré, flux-profile and Boris require nested stage inputs.
-The other commands use their built-in defaults when invoked without a path. Each
-command also accepts the path as the positional `INPUTS` argument. Supplying
-both forms is an input error.
-Relative input paths and `output/` are resolved from the process working
-directory.
-
-Large generated scientific inputs and outputs are not bundled. See
-[Release Contents](RELEASE_CONTENTS.md).
+Pass one UTF-8 JSON file as `INPUTS` or `--inputs INPUTS`. The file must
+contain an `ANALYSIS` object. Relative paths resolve from the invocation
+directory. Each command accepts `--help` and `--rerun`; the latter archives
+and replaces an existing leaf. Invalid input exits with status 2, workflow
+failure exits with status 1, and successful completion exits with status 0.
 
 ## JSON Configuration Interface
 
@@ -75,17 +57,6 @@ Copy a template to a filename ending in `.json` before customizing
 it; ordinary JSON files are ignored so run-specific inputs are not committed
 accidentally. Values use JSON types, array-like values use arrays, and optional
 values use `null`.
-
-### `fieldsolver_inputs.example.json`
-
-| Key | Meaning |
-| --- | --- |
-| `OUTPUT_NAME` | Basename for the generated magnetic-field array. |
-| `MESH_SIZE` | Three integer mesh dimensions. |
-| `I_TORO`, `I_HELI`, `I_VERT` | Toroidal, helical, and vertical coil currents in amperes. |
-| `COILFILE` | Coil-geometry input file. |
-| `RMAJOR`, `RMINOR` | Major and minor radii in meters. |
-| `MESH_PERIODICITY` | Three-element mesh periodicity descriptor. |
 
 ### `v2_magnetic.example.json`
 
@@ -115,142 +86,6 @@ integrates the signed toroidal flux in webers. The center is vessel-relative
 `(theta_rad, radius_m)` and the toroidal angle is in computational radians.
 The [profile contract](IO_ARCHITECTURE.md#flux-profile) gives the file names,
 units, coordinate conventions, and an example.
-
-### `flux_calc_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Input/output location | `ANLYS_DIR`, `ANLYS_SUBDIR`, `FIELD_FILE_TOR`, `FIELD_FILE_HEL` |
-| Magnetic configuration | `CURRENT_TOR`, `CURRENT_HEL`, `CONFIG_TOR`, `CONFIG_HEL`, `ENABLE_ERRFIELD` |
-| Surface sampling | `LCFS_INDEX`, `NPHI`, `NTHETA`, optional `PHI_GENs` |
-| Flux integration | `MAX_SUBSETS`, `FOURIER_MODES`, `FOURIER_REGULARIZATION`, `FOURIER_MAX_GAP_DEG`, `INTEGRATE_EPSABS`, `INTEGRATE_EPSREL` |
-| Retained legacy inputs | `ISLAND_ALGORITHM`, `HIST_BINS`, `SMOOTH_FCTR` |
-| Diagnostics | `PLOT_ALL`, `BIG_MESH` |
-
-When `PHI_GENs` is absent or `null`, positive `NPHI` produces
-`numpy.linspace(360.0 / NPHI, 360.0, NPHI)` in degrees. Explicit values are
-normalized to a floating-point NumPy array.
-
-The active island detector measures rotational transform from each ordered
-Poincare surface, matches low-order rationals with denominators no greater
-than `MAX_SUBSETS`, and splits matched chains by striding the crossing array.
-This permits distinct island-chain subset counts in one run.
-`ISLAND_ALGORITHM` and `HIST_BINS` remain accepted and logged for existing
-inputs but do not control the active detector. The flat CLI accepts the retired
-`SMOOTH_FCTR` and logs that the Fourier fit ignores it.
-
-### `flux_grad_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Shared analysis and magnetic inputs | `ANLYS_DIR`, `ANLYS_SUBDIR`, `CURRENT_TOR`, `CURRENT_HEL`, `CONFIG_TOR`, `CONFIG_HEL`, `ENABLE_ERRFIELD`, `LCFS_INDEX`, `NPHI`, `NTHETA`, optional `PHI_GENs` |
-| Prior flux selection | `SMALLEST_ISLAND_INDEX`, `MAX_SUBSETS` |
-| Interpolation control | `RUN_INTERPOLATOR`, `INPUT_FIELD_NAME`, `ALPHA`, `DEBUG`, `INV_SURF_INDICES`, `GUESS_PHI_INDEX`, `OUTPUT_FILE_NAME`, `FLUX_INTERPOLATION_MODE` |
-| RBF interpolation | `RBF_KERNEL`, `RBF_NEIGHBORS`, `RBF_SMOOTHING`, `RBF_EPSILON`, `RBF_QUERY_BATCH_SIZE` |
-| Periodic 3-D interpolation | `RBF_PHI_HALF_WINDOW`, `RBF_PHI_SCALE`, `RBF_POINTS_PER_SURFACE_PER_PHI` |
-| Gradient construction | `LEGACY_FILTER_GRADIENTS_OUTSIDE_LCFS`, `GRADIENT_FILTER_BUFFER` |
-
-With `RUN_INTERPOLATOR` set to `true`, `FLUX_INTERPOLATION_MODE` accepts
-exactly `2d` or `3d`:
-
-- `2d` fits each output plane from that plane's Poincare samples.
-- `3d` fits from a periodically wrapped local toroidal window.
-  `RBF_PHI_HALF_WINDOW` selects adjacent source planes,
-  `RBF_PHI_SCALE` supplies the angular length scale, and
-  `RBF_POINTS_PER_SURFACE_PER_PHI` limits each surface's contribution.
-  `RBF_QUERY_BATCH_SIZE` bounds how many target mesh points are evaluated in
-  one local-RBF solve batch without changing the fitted sources or query order.
-
-Both modes retain float64 source, query, interpolated, and saved arrays. Source
-labels run from 1 at the magnetic axis to 0 at the LCFS, and `rho=0` is filled
-from the poloidal average of the innermost repaired radial shell.
-
-With `RUN_INTERPOLATOR` set to `false`, interpolation is skipped and
-`INPUT_FIELD_NAME` names an existing scalar array relative to
-`output/<ANLYS_DIR>/data/`. The gradient stage still writes
-`Efield_<OUTPUT_FILE_NAME>.npy` and its plots.
-
-Gradients use radian angular coordinates and periodic centered differences in
-toroidal and poloidal directions. `LEGACY_FILTER_GRADIENTS_OUTSIDE_LCFS`
-enables the historical exterior mask; `GRADIENT_FILTER_BUFFER` is its
-nonnegative radial buffer in meters.
-
-### `sol_trace_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Output location | `ANLYS_DIR`, `ANLYS_SUBDIR` |
-| Magnetic configuration | `CURRENT_TOR`, `CURRENT_HEL`, `CONFIG_TOR`, `CONFIG_HEL`, `ENABLE_ERRFIELD`, `MAJOR_RADIUS_M`, `VESSEL_RADIUS_M` |
-| LCFS and seeds | `LCFS_INDEX`, `N_PLANES`, `N_SEED_PLANES`, `SEED_PHI_DEG`, `N_RHO`, `N_THETA`, `RHO_MIN`, `RHO_MAX`, `LCFS_CLEARANCE_M`, `LCFS_SPLINE_SMOOTHING`, `LCFS_BOUNDARY_POINTS` |
-| Trace length | `SPINS` |
-| Device and integration | `DEVICE`, `INTEGRATOR`, `STEP_SIZE_M`, `BATCH_SIZE`, `CROSSING_BUFFER_SIZE`, `STEP_CHUNK_SIZE`, `COMPILE_STEP_CHUNKS`, `WALL_BISECTION_STEPS`, `MIN_FIELD_MAGNITUDE` |
-| Progress | `PROGRESS_INTERVAL_STEPS`, `PROGRESS_REFRESH_STEPS`, `SHOW_PROGRESS` |
-| Plots | `GENERATE_PLOTS`, `COLOR_SCALE`, `COLORMAP`, `N_LEVELS`, `VMIN`, `VMAX`, `DPI`, `PLOT_MAX_SAMPLES`, `PLOT_SAMPLE_SEED`, `PHYSICAL_PHI_OFFSET_DEG` |
-
-`DEVICE` accepts `auto`, `cpu`, `cuda`, or an explicit CUDA device.
-`INTEGRATOR` accepts `euler`, `midpoint`, or `rk4`. Tracing uses float64
-values, integrates both directions from each valid exterior seed, and
-terminates each solve at the wall or numerical length limit
-`2*pi*MAJOR_RADIUS_M*SPINS`.
-
-Compact raw output is appended directly to packed per-plane files under
-`raw_crossings/`. Its `manifest.json` records the plane coordinates and sample
-counts, while each crossing record stores RTP, field-line ID, and source
-direction. `fieldline_connection_length_m.npy` resolves the value for each
-field-line ID. Directional lengths, wall intersections, masks, seed
-coordinates, and plane coordinates are saved alongside the shards. The
-crossing reader continues to accept the earlier plane-sorted monolithic NumPy
-files for existing runs.
-
-### `sol_regularize_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Input/output location | `ANLYS_DIR`, `ANLYS_SUBDIR`, `TRACE_SUBDIR`, `OUTPUT_FIELD_FILENAME` |
-| Surface and grid | `LCFS_INDEX`, `N_RHO`, `N_THETA`, `RHO_MIN`, `RHO_MAX`, `VESSEL_RADIUS_M` |
-| Accumulation and fill | `INTERPOLATION_SPACE`, `FILL_METHOD`, `IDW_NEIGHBORS`, `IDW_POWER`, `TREE_WORKERS`, `RAW_CHUNK_SIZE` |
-| Plots | `GENERATE_PLOTS`, `SHOW_PROGRESS`, `COLOR_SCALE`, `COLORMAP`, `N_LEVELS`, `VMIN`, `VMAX`, `CONTOUR_EXTEND`, `DPI`, `PHYSICAL_PHI_OFFSET_DEG` |
-
-The regularizer consumes either compact field-line-indexed trace output or
-the legacy expanded connection-length array through a plane/chunk source
-interface. It preserves the nearest-node accumulation, optional linear or
-logarithmic averaging, and seam-free exterior fill used by the research
-interpolator. Output is a float64 `(phi, theta, rho)` field plus matching
-coordinate arrays.
-
-### `sol_density_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Input/output location | `ANLYS_DIR`, `ANLYS_SUBDIR`, `SOL_SUBDIR`, `SOL_FIELD_FILENAME`, `NFIELD_SUBDIR`, `NFIELD_FILENAME` |
-| Surface selection | Optional `LCFS_INDEX`; `null` infers `LCFS<number>` from `NFIELD_FILENAME`, then falls back to the Poincare log |
-| Density model | `N_AXIS`, `N_LCFS`, `N_WALL`, `ALPHA`, `SOL_BETA`, optional `L_PARALLEL_0_M` |
-| Diagnostics | `GENERATE_PLOTS`, `SHOW_LCFS`, `COLOR_SCALE`, `SHOW_PROGRESS` |
-
-The density model requires `N_AXIS > N_LCFS > N_WALL >= 0`. The output is a
-float64 `(phi, theta, rho)` field normalized by `N_AXIS` when the default
-`N_AXIS=1` is retained. The official defaults select the generic
-`DEFAULT/LCFS19` workflow. Before calculation, the command validates the
-regular grid, all selected LCFS planes, the vessel radius, and propagated
-trace geometry metadata. With `L_PARALLEL_0_M=null`, trace-length metadata is
-preferred; legacy artifacts fall back to the positive `SPINS` value recorded
-by the Poincare workflow.
-
-### `sol_potential_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Input/output location | `ANLYS_DIR`, `ANLYS_SUBDIR`, `SOL_SUBDIR`, `SOL_FIELD_FILENAME`, `NFIELD_SUBDIR`, `NFIELD_FILENAME` |
-| Surface selection | Optional `LCFS_INDEX`, with the same inference rule as the density command |
-| Potential model | `PHI_WALL`, `DELTA_PHI_0W`, `DELTA_PHI_SOL`, `ALPHA`, `SOL_BETA`, optional `L_PARALLEL_0_M` |
-| Diagnostics | `GENERATE_PLOTS`, `SHOW_LCFS`, `COLOR_SCALE`, `SHOW_PROGRESS` |
-
-The potential model requires
-`0 < DELTA_PHI_SOL < DELTA_PHI_0W`. It preserves the gradient-compatible
-float64 `(phi, theta, rho)` layout, enforces `PHI_WALL` at the vessel wall,
-and writes coordinate arrays and compressed model metadata beside the field.
-It uses the same generic defaults, artifact preflight, and
-`L_PARALLEL_0_M` provenance order as the density command.
 
 ### `v2_ion_transport.example.json`
 
