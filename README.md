@@ -258,8 +258,11 @@ flux-profile stages. Choose `ANALYSIS.RUN` for this transport run.
 illiad-boris --inputs input_files/v2_ion_transport.example.json
 ```
 
-Boris launches emitters on the profile-selected LCFS with the requested shell
-offsets. Particles have Maxwellian speeds and cosine-weighted directions about
+Boris applies the requested shell offsets to the profile-selected LCFS by default.
+To launch from another surface, set `SAMPLING.LAUNCH_SURFACE_INDEX` to a zero-based
+index in the magnetic manifest's `results.AVAILABLE_SURFACE_INDICES`. Runs with
+different launch surfaces can reuse the same flux profile and electric field.
+Particles have Maxwellian speeds and cosine-weighted directions about
 the local physical electric field, with the geometric normal as fallback.
 The Cartesian input is **−∇ψ in 1/m**, including for external overrides.
 The signed plasma potential in volts multiplies this field once. Supply the

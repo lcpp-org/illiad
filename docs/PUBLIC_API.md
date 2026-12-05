@@ -266,8 +266,14 @@ results = run_ion_transport(resolved)
 completed magnetic and profile ancestors. `rerun=True` in Python corresponds
 to `--rerun`. The return value is the published transport results dictionary.
 
-The workflow reads the profile's selected LCFS and normalized electric field,
-prepares the emitter-major initial conditions, and publishes numerical arrays,
+The resolver stores the profile LCFS in `FLUX.LCFS_INDEX`. Omitting
+`SAMPLING.LAUNCH_SURFACE_INDEX` or setting it to `null` selects that LCFS for
+ion initialization. To reuse the profile and its electric field with a different
+emitter geometry, supply a zero-based Poincaré surface index from the magnetic
+manifest's `results.AVAILABLE_SURFACE_INDICES`. The returned results record
+`SELECTED_LCFS_INDEX` and the effective `LAUNCH_SURFACE_INDEX`.
+
+The workflow prepares the emitter-major initial conditions and publishes numerical arrays,
 plots and a log. `Boris.integrate` advances prepared ions with PyTorch meshes
 and returns wall hits and strided particle histories in memory. The
 [transport contract](IO_ARCHITECTURE.md#ion-transport) specifies the field
