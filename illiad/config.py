@@ -273,6 +273,8 @@ def _transport_parent(config, paths, base, available):
     if selected != schema.index(profile_index, f"{key}: configuration.FLUX.LCFS_INDEX") or selected not in available:
         raise ConfigError(f"{key}: profile results.SELECTED_LCFS_INDEX conflicts with FLUX.LCFS_INDEX or available surfaces")
     config["FLUX"] = {"LCFS_INDEX": selected}
+    for setting in ("FOURIER_MODES", "FOURIER_REGULARIZATION", "FOURIER_MAX_GAP_DEG"):
+        config["FLUX"][setting] = parent["FLUX"].get(setting, schema.PROFILE["FLUX"][setting][1])
     sampling = config["SAMPLING"]
     if sampling["LAUNCH_SURFACE_INDEX"] is None:
         sampling["LAUNCH_SURFACE_INDEX"] = selected

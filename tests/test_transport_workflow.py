@@ -42,9 +42,9 @@ def magnetic(tmp_path):
     return cfg.paths
 
 
-def profile(root, *, units="1/m", count=10, with_density=True, product="fields"):
+def profile(root, *, units="1/m", count=10, with_density=True, product="fields", max_gap=90):
     settings = {"FLUX": {"PRODUCT": product, "LCFS_INDEX": 1, "NPHI": 2, "NTHETA": 12,
-                         "MAX_SUBSETS": 1, "PLOT_ALL": False}}
+                         "MAX_SUBSETS": 1, "PLOT_ALL": False, "FOURIER_MAX_GAP_DEG": max_gap}}
     if product == "fields":
         settings["INTERPOLATION"] = {"NPHI": count, "MODE": "2d", "GUESS_PHI_INDEX": -1, "DEBUG": False}
     cfg = resolve(root, "flux_profile", ANALYSIS={"NAME": "torus", "PROFILE": "core"}, **settings)
@@ -74,7 +74,7 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     # Produce a genuine normalized profile electric field from a supplied scalar.
     np.save(tmp_path / "potential.npy", np.broadcast_to(np.linspace(1, 0, 4), (10, 6, 4)))
     parent = resolve(tmp_path, "flux_profile", ANALYSIS={"NAME": "torus", "PROFILE": "core"},
-                     FLUX={"LCFS_INDEX": 1, "NPHI": 2, "NTHETA": 12, "MAX_SUBSETS": 1, "PLOT_ALL": False},
+                     FLUX={"LCFS_INDEX": 1, "NPHI": 2, "NTHETA": 12, "MAX_SUBSETS": 1, "PLOT_ALL": False, "FOURIER_MODES": 5},
                      INTERPOLATION={"NPHI": 10}, GRADIENT={"INPUT_FIELD_FILE": "potential.npy", "FILTER_OUTSIDE_LCFS": False})
     flux.run_flux_profile(parent)
     cfg = transport_input(tmp_path)
@@ -93,6 +93,7 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     assert result["LAUNCH_SURFACE_INDEX"] == 1
     log = (paths.logs / "boris.log").read_text()
     assert "Profile LCFS index: 1" in log and "Ion launch surface index: 1" in log
+    assert "Fourier launch surface 1 at 180 degrees: 5 fitted modes" in log
     assert result["N_WALL_IMPACTS"] == 0 and result["N_SURVIVORS"] == 24
     assert result["POTENTIAL_SOURCE"] == "input" and result["ELECTRIC_FIELD_MULTIPLIER_V"] == -3
     assert result["ELECTRIC_FIELD_UNITS"] == "1/m"
@@ -290,3 +291,15 @@ def test_independent_collisions_and_external_overrides(magnetic, tmp_path, monke
     result = transport.run_ion_transport(cfg)
     assert result["N_SURVIVORS"] == result["N_PARTICLES"]
     assert observed == list(models.values()) * 6
+
+
+@pytest.mark.parametrize("index,gap,reason", [(3, 90, "distinct angles"), (2, 10, "angular gap")])
+def test_unfit_launch_row_leaves_stage_incomplete(magnetic, tmp_path, index, gap, reason):
+    profile(tmp_path, max_gap=gap)
+    cfg = transport_input(tmp_path, SAMPLING={"LAUNCH_SURFACE_INDEX": index, "NPHI": 2,
+                                              "NTHETA": 3, "NPARTICLES_PER_EMITTER": 2})
+    with pytest.raises(ValueError, match=rf"Fourier launch surface {index} at 180.*{reason}"):
+        transport.run_ion_transport(cfg)
+    doc = read_manifest(cfg.paths, require_complete=False)
+    assert not doc["complete"] and doc["results"] == {}
+    assert not (cfg.paths.data / "initVelPos.npy").exists()

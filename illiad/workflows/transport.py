@@ -186,7 +186,10 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
         ions, initial, normals = ionInitializer(
             [launch_index, sampling["NPHI"], sampling["NTHETA"], sampling["DELTRS"], sampling["NPARTICLES_PER_EMITTER"]],
             [ion["ION_MASS"], ion["CHARGE_NUM"], ion["ION_TEMP"]], field, electric, io,
-            phi_deg=sampling["PHI_DEG"], surfaces=surfaces)
+            phi_deg=sampling["PHI_DEG"], surfaces=surfaces,
+            fourier_settings=dict(modes=config["FLUX"]["FOURIER_MODES"],
+                                  regularization=config["FLUX"]["FOURIER_REGULARIZATION"],
+                                  max_gap=np.deg2rad(config["FLUX"]["FOURIER_MAX_GAP_DEG"])))
         np.save(paths.data / "initVelPos.npy", initial)
         plotting.boris_plotInitEnergies(initial, ion["ION_MASS"], simIO=io)
         plotting.boris_plotInitVelocities(initial, normals, field.R0, simIO=io)

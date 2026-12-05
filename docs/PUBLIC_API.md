@@ -273,6 +273,11 @@ emitter geometry, supply a zero-based Poincaré surface index from the magnetic
 manifest's `results.AVAILABLE_SURFACE_INDICES`. The returned results record
 `SELECTED_LCFS_INDEX` and the effective `LAUNCH_SURFACE_INDEX`.
 
+Each launch plane uses the flux Fourier fitter with the profile's fitting settings
+and the selected row's own local center. Signed shell offsets follow the local
+radial rays. The analytical outward normal supplies the emission direction when
+the electric field is zero or invalid.
+
 The workflow prepares the emitter-major initial conditions and publishes numerical arrays,
 plots and a log. `Boris.integrate` advances prepared ions with PyTorch meshes
 and returns wall hits and strided particle histories in memory. The
