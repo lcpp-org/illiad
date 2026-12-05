@@ -159,10 +159,6 @@ from illiad.sol import (
     CrossingChunk,
     NpyPlaneCrossingSource,
     PlaneCrossingSource,
-    SOLDensity,
-    SOLPotential,
-    SOLRegularizer,
-    SOLTracer,
     open_plane_crossing_source,
 )
 from illiad.boris import Boris
@@ -185,10 +181,6 @@ from illiad import plotting
 | `FluxCalculator` | `FluxCalculator(io_handler, field, input_params)`; `run` |
 | `FluxInterpolator` | `FluxInterpolator(io_handler, field, input_params)`; `run` |
 | `FluxGradientor` | `FluxGradientor(io_handler, field, input_params)`; `run` |
-| `SOLTracer` | `SOLTracer(io_handler, magnetic_field, input_params)`; `build_initial_conditions`, `log_inputs`, `trace`, `plot`, `run` |
-| `SOLRegularizer` | `SOLRegularizer(io_handler, input_params, crossing_source=None)`; `run` |
-| `SOLDensity` | `SOLDensity(io_handler, input_params)`; `run` |
-| `SOLPotential` | `SOLPotential(io_handler, input_params)`; `run` |
 | `Boris` | `Boris(io_handler, anlys_name="Boris", tag=None)`; condition, solver, output, diagnostic, and `run` methods |
 | `Collisions` | Collision-model resolution and ion-neutral and ion-ion numerical operators |
 

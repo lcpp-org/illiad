@@ -40,7 +40,7 @@ earlier releases.
 - Integrate toroidal flux and interpolate normalized interior profiles with
   independent 2-D or periodically wrapped local 3-D RBF fits.
 - Trace open SOL field lines on CPU or CUDA with the PyTorch-backed
-  `SOLTracer`, retaining compact plane-sorted crossing data, and regularize
+  functions in `illiad.sol.tracer`, retaining compact plane-sorted crossing data, and regularize
   saved crossings onto the package-standard scalar-field mesh.
 - Generate a Cartesian electric field from either a newly interpolated flux
   profile or an existing regular scalar field.
@@ -144,7 +144,7 @@ working directory. The preferred Python imports include:
 from illiad.io import IOHandler
 from illiad.mesh import Mesh, TorchMesh
 from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
-from illiad.sol import SOLDensity, SOLPotential, SOLRegularizer, SOLTracer
+from illiad.sol.tracer import trace_connection_length_volume
 ```
 
 See [`docs/PUBLIC_API.md`](docs/PUBLIC_API.md) for command and configuration

@@ -9,12 +9,7 @@ from .crossings import (
     ShardedPlaneCrossingSource,
     open_plane_crossing_source,
 )
-from .density import SOLDensity
-from .potential import SOLPotential
-from .regularizer import SOLRegularizer
-from .workflow import SOLTraceRegularizer
 from .tracer import (
-    SOLTracer,
     build_torch_magnetic_field,
     load_lcfs_boundary,
     load_poincare_settings,
@@ -23,11 +18,6 @@ from .tracer import (
 )
 
 __all__ = [
-    "SOLDensity",
-    "SOLPotential",
-    "SOLRegularizer",
-    "SOLTracer",
-    "SOLTraceRegularizer",
     "CrossingChunk",
     "NpyPlaneCrossingSource",
     "PlaneShardWriter",
