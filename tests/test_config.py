@@ -426,14 +426,11 @@ def test_reconstruction_only(workspace, magnetic):
         resolve(workspace, "flux_profile", FLUX={"PRODUCT": "reconstruction"}, INTERPOLATION={"NPHI": 20})
 
 
-def test_existing_boris_entry_point_still_reads_flat_overrides(tmp_path, monkeypatch):
-    import sys
+def test_boris_entry_point_rejects_flat_overrides(tmp_path):
     from illiad.cli import boris
 
     path = tmp_path / "legacy.json"
     path.write_text('{"NPHI": 71, "DT": 2e-8}')
-    captured = {}
-    monkeypatch.setattr(sys, "argv", ["illiad-boris", "--inputs", str(path)])
-    monkeypatch.setattr(boris, "boris_runner", captured.update)
-    boris.main()
-    assert captured == {**boris.DEFAULT_INPUTS, "NPHI": 71, "DT": 2e-8}
+    with pytest.raises(SystemExit) as exc:
+        boris.main(["--inputs", str(path)])
+    assert exc.value.code == 2

@@ -39,7 +39,7 @@ def _filter_unique_poincare_pairs(thetas, radii):
     return finite_thetas, finite_radii, nonfinite_count, duplicate_count
 
 
-def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, genNormals=False, Efield=None, outputHandler='simIO'):
+def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, genNormals=False, Efield=None, outputHandler='simIO', *, surfaces=None):
     """
     Generates seed points on the last closed flux surface (LCFS) for a given magnetic field configuration.
 
@@ -61,20 +61,17 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
     """
     seed_list = []
     normals_list = []
-    outputHandler.createSubDir(filename)
+    if surfaces is None:
+        outputHandler.createSubDir(filename)
     outputHandler.log.info('GENERATING SEED POINTS FOR LCFS INDEX: {}'.format(lcfs_index))
 
-    for phi_gen_deg in phi_array:
-        input_filename = 'Poincare_{:03.0f}.npy'.format(phi_gen_deg)
-        th_in, r_in = outputHandler.loadNumpyData(input_filename, subdir="Poincare", mmap_mode='r')[lcfs_index]
-        th_in, r_in, nonfinite_count, duplicate_count = _filter_unique_poincare_pairs(
-            th_in, r_in
-        )
-        # outputHandler.log.info(
-        #     f"{input_filename}, surface {lcfs_index}: removed "
-        #     f"{nonfinite_count} nonfinite samples and {duplicate_count} exact "
-        #     f"duplicate (theta, rho) pairs; retained {th_in.size}"
-        # )
+    for index, phi_gen_deg in enumerate(phi_array):
+        if surfaces is None:
+            input_filename = 'Poincare_{:03.0f}.npy'.format(phi_gen_deg)
+            surface = outputHandler.loadNumpyData(input_filename, subdir="Poincare", mmap_mode='r')[lcfs_index]
+        else:
+            surface = surfaces[index]
+        th_in, r_in, _, _ = _filter_unique_poincare_pairs(*surface)
 
         phi_deg = float(phi_gen_deg)
         phi_rad = phi_gen_deg * np.pi / 180.
@@ -117,6 +114,9 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
         theta_evals = np.linspace(0, 2*np.pi*(1 - 1/Ntheta), Ntheta)
         seedPts_0 = splev(theta_evals, fSurface_splineParms)
         derivs =  splev(theta_evals, fSurface_splineParms, der=1)
+
+        if not (np.isfinite(seedPts_0).all() and np.isfinite(derivs).all()):
+            raise ValueError(f"Nonfinite LCFS spline on launch plane {phi_deg} degrees")
 
         # Geometry-based surface normals (fallback when E-field normals are zero/invalid).
         # LCFS in poloidal plane is parameterized by r(θ). In the cross-section (x,z):
@@ -168,8 +168,6 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
         n_invalid_normals = 0
         n_geom_fallback = 0
         n_default_fallback = 0
-        tensor_ind_XYZ = torch.zeros((Ntheta, 3), dtype=torch.float32, device=device)
-        vec_norm = 1.0
 
         for dr in drList:
             for i, theta in enumerate(theta_evals):
@@ -185,26 +183,20 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
                 # convert rtp vector to xyz
                 output_ind[i] = np.array([output_ind_geo[i][1], output_ind_geo[i][0], output_ind_geo[i][2]])
                 output_ind_XYZ[i] = RTP_to_XYZ(output_ind[i], Bfield.R0)
-                tensor_ind_XYZ[i] = torch.tensor(output_ind_XYZ[i], dtype=torch.float32, device=device)
-
-                # HERE WE CAN GENERATE UNIT VECTOR NORMALS(in Cartesian)
-                if genNormals:
-                    vec = Efield.interpField(tensor_ind_XYZ[i], Cart=True).cpu().numpy()
-                    vec_norm_temp = np.linalg.norm(vec)
-                    if np.isfinite(vec_norm_temp) and vec_norm_temp > 0:
-                        output_ind_normal[i] = vec / vec_norm_temp
-                        vec_norm = vec_norm_temp
-                    else:
-                        # Direction undefined (E=0 or invalid). Fall back to geometry-based LCFS normal.
-                        g = geom_normals[i]
-                        g_norm = np.linalg.norm(g)
-                        if np.isfinite(g_norm) and g_norm > 0:
-                            output_ind_normal[i] = g / g_norm
-                            n_geom_fallback += 1
-                        else:
-                            output_ind_normal[i] = np.array([0.0, 0.0, 1.0])
-                            n_default_fallback += 1
-                        n_invalid_normals += 1
+            if genNormals:
+                points = torch.as_tensor(output_ind_XYZ, dtype=torch.float32, device=device)
+                vectors = Efield.interpField(points, Cart=True).T.cpu().numpy()
+                lengths = np.linalg.norm(vectors, axis=1)
+                valid = np.isfinite(lengths) & (lengths > 0)
+                output_ind_normal[valid] = vectors[valid] / lengths[valid, None]
+                # Zero E has no direction. Use the LCFS normal wherever defined.
+                geom_lengths = np.linalg.norm(geom_normals, axis=1)
+                use_geom = ~valid & np.isfinite(geom_lengths) & (geom_lengths > 0)
+                output_ind_normal[use_geom] = geom_normals[use_geom] / geom_lengths[use_geom, None]
+                output_ind_normal[~(valid | use_geom)] = [0.0, 0.0, 1.0]
+                n_invalid_normals += np.count_nonzero(~valid)
+                n_geom_fallback += np.count_nonzero(use_geom)
+                n_default_fallback += np.count_nonzero(~(valid | use_geom))
 
             ## PLOTTING THE SEED POINTS
             ax.plot(*output_ind_geo.T[:2], '--ok', linewidth=0.25, markersize=2)
@@ -274,17 +266,17 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, filename, Bfield, 
                         labels=[], angle=0, fontsize=4)
         #plt.title(r'$\phi$={:02.0f}$\degree$'.format(phi_deg), loc='left')
         plt.tight_layout()
-        plot_name = filename+'/'+'InitConds_phi={:03.0f}.png'.format(phi_deg)
+        plot_name = (f"launch_plane_{index:04d}.png" if surfaces is not None else
+                     filename+'/'+'InitConds_phi={:03.0f}.png'.format(phi_deg))
         outputHandler.saveFig(plot_name)
         plt.close()
 
         outArray = np.asarray(outData)
-        outputHandler.saveNumpyData(outArray, filename)
-
-        if genNormals: outNormalsArray = np.asarray(outNormals)
+        if surfaces is None:
+            outputHandler.saveNumpyData(outArray, filename)
 
         seed_list.extend(outArray)
-        normals_list.extend(outNormalsArray)
+        normals_list.extend(outNormals)
 
     outputHandler.log.info('FINISHED LOADING NUMPY DATA & GENERATING INIT. POSITIONS\n')
     return seed_list, normals_list
@@ -352,7 +344,12 @@ def generate_MB_velocities(N_particles, normals_list, ion_temp, ion_mass, nparti
     return velocity_array
 
 
-def ionInitializer(initial_conditions, ion_properties, bfield, efield, outputHandler='simIO'):
+def ionInitializer(initial_conditions, ion_properties, bfield, efield, outputHandler='simIO', *,
+                   phi_deg=None, surfaces=None):
+    """Prepare emitter-major ions, (velocity, position) rows, and launch normals.
+
+    V2 supplies its resolved angles and matching selected (theta, radius) surfaces.
+    """
 
     mass, charge, temperature = ion_properties
     lcfs_index, nphi, ntheta, deltrs, nparticles_per_emitter = initial_conditions
@@ -363,9 +360,9 @@ def ionInitializer(initial_conditions, ion_properties, bfield, efield, outputHan
     dr_String = delimiter.join(str(int(dr*1000)) for dr in deltrs)
 
     ## GENERATE INITIAL POSITIONS
-    phiGen_arr = np.linspace(360.0 / nphi, 360.0, nphi)
+    phiGen_arr = np.linspace(360.0 / nphi, 360.0, nphi) if phi_deg is None else phi_deg
     seed_list, normals_list =  generateSeedShells(deltrs, ntheta, phiGen_arr, lcfs_index, 'IonSeedPts_{}mm'.format(dr_String),
-                                                    bfield, Efield=efield, genNormals=True, outputHandler=outputHandler)
+                                                    bfield, Efield=efield, genNormals=True, outputHandler=outputHandler, surfaces=surfaces)
     ## GENERATE INITIAL VELOCITIES
     initVel_array = generate_MB_velocities(N_particles=n_particles, normals_list=normals_list,
                                            ion_temp=temperature, ion_mass=mass,

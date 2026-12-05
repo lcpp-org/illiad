@@ -7,7 +7,7 @@ import numpy as np
 from ..mesh import Mesh, load_magnetic_field
 
 
-def load_field(config, stage_directory):
+def load_field(config, stage_directory, *, mesh_type=Mesh):
     magnetic = config["MAGNETIC"]
     shape = None
     for key in ("FIELD_FILE_TOR", "FIELD_FILE_HEL"):
@@ -31,7 +31,7 @@ def load_field(config, stage_directory):
             raise ValueError(f"MAGNETIC.{key} ({path}): {exc}") from exc
 
     geometry = config["GEOMETRY"]
-    mesh = Mesh(R0=geometry["RMAJOR_M"], a=geometry["RMINOR_M"])
+    mesh = mesh_type(R0=geometry["RMAJOR_M"], a=geometry["RMINOR_M"])
     with np.errstate(over="raise", invalid="raise"):
-        load_magnetic_field(mesh, magnetic)
+        load_magnetic_field(mesh, magnetic, periodicity=geometry["MAGNETIC_PERIODICITY"])
     return mesh

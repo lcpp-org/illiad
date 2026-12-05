@@ -110,7 +110,7 @@ def XYZ_to_RTP2(p_XYZ, Rmajor=0.72):
     y2 = y*y
     R = torch.sqrt(x2 + y2)
 
-    p_RTP[..., 0] = torch.sqrt( x2 + y2 + z*z + Rmajor*Rmajor - 2*Rmajor*R )
+    p_RTP[..., 0] = torch.hypot(R - Rmajor, z)
 
     den = R - Rmajor
     theta = torch.arctan2(z,den) # arctan2 returns radians from (-pi to +pi)
@@ -315,9 +315,7 @@ def align_z_to_vector(v):
         return np.eye(3)
     if np.allclose(v, -z_axis):
         # 180 degree rotation around any perpendicular axis
-        return np.array([[-1,  0,  0],
-                         [ 0, -1,  0],
-                         [ 0,  0,  1]])
+        return np.diag([1.0, -1.0, -1.0])
     axis = np.cross(z_axis, v)
     axis_norm = np.linalg.norm(axis)
     if (not np.isfinite(axis_norm)) or axis_norm < 1e-15:

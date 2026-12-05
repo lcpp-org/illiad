@@ -11,7 +11,8 @@
   },
   "PLASMA": {
     "ELECTRON_TEMP_EV": 50.0,
-    "BACKGROUND_GAS_SPECIES": "He"
+    "BACKGROUND_GAS_SPECIES": "He",
+    "ION_ELECTRON_SAT_CURRENT_RATIO": 0.5
   },
   "INTEGRATION": {
     "DT": 1e-8,
@@ -20,7 +21,8 @@
   "SAMPLING": {
     "NPHI": 120,
     "NTHETA": 60,
-    "NPARTICLES_PER_EMITTER": 10
+    "NPARTICLES_PER_EMITTER": 10,
+    "DELTRS": [0.0]
   },
   "TRACKING": {
     "NPHI": 60,

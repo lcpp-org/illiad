@@ -7,7 +7,7 @@ from pathlib import Path, PureWindowsPath
 
 from . import _config_schema as schema
 from ._config_schema import ConfigError
-from .manifest import ManifestError, read_manifest
+from .manifest import ManifestError, manifest_revision, read_manifest
 from .stages import StagePaths, StageType, _validate_name
 from .utilities import physical_constants as constants
 
@@ -21,6 +21,7 @@ class ResolvedConfig:
     paths: StagePaths
     input_file: Path
     _json: str = field(repr=False)
+    ancestor_revisions: tuple = field(default=(), repr=False)
 
     @property
     def configuration(self) -> dict:
@@ -376,6 +377,12 @@ def resolve_config(
     paths = _stage_paths(config["ANALYSIS"], base)
     if path.is_relative_to(paths.output_root):
         raise ConfigError("Input JSON must be outside ANALYSIS.OUTPUT_ROOT")
+    revisions = ()
+    if stage == StageType.ION_TRANSPORT:
+        try:
+            revisions = tuple(map(manifest_revision, paths.ancestors))
+        except OSError as exc:
+            raise ConfigError(f"Ancestor manifest: {exc}") from exc
     if stage == StageType.MAGNETIC:
         _magnetic(config, base)
     else:
@@ -385,4 +392,4 @@ def resolve_config(
         else:
             _transport_parent(config, paths.ancestors[1], base, available)
             _transport(config, raw, nplanes)
-    return ResolvedConfig(paths, path, json.dumps(config, allow_nan=False, separators=(",", ":")))
+    return ResolvedConfig(paths, path, json.dumps(config, allow_nan=False, separators=(",", ":")), revisions)

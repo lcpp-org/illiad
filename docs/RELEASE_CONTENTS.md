@@ -22,6 +22,10 @@ The wheel contains:
 attenuation helpers live in `illiad.sol.stitching`; the installed commands do
 not depend on `misc_scripts`.
 
+`illiad-boris` runs the PyTorch selected-LCFS emitter workflow from
+`illiad.workflows.transport` using completed v2 stages. Production field
+arrays and run directories are supplied separately.
+
 The source distribution provides the example JSON files, documentation sources,
 and reference inputs.
 
@@ -37,8 +41,9 @@ The source archive includes:
   `sol_trace_inputs.example.json`, `sol_regularize_inputs.example.json`,
   `sol_density_inputs.example.json`, `sol_potential_inputs.example.json`,
   `boris_inputs.example.json`, and `animation_inputs.example.json`.
-  The three `v2_*.example.json` templates demonstrate the Python stage resolver.
-  The installed Poincaré and flux-profile commands use the magnetic and profile templates.
+  The installed Poincaré, flux-profile and Boris commands and the Python
+  stage resolver use the three `v2_*.example.json` templates. The flat
+  `boris_inputs.example.json` is a historical v1 input.
 - Python sources under `illiad/` and `fastplotlib_tests/`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
 

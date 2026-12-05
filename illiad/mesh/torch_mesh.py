@@ -85,7 +85,8 @@ class TorchMesh:
         Raises:
             ValueError: If the input array dimensions do not match.
         """
-        Bx_, By_, Bz_ = np.load(file_path)
+        array = file_path if isinstance(file_path, np.ndarray) else np.load(file_path, mmap_mode="r")
+        Bx_, By_, Bz_ = array
 
         if Bx_.shape != By_.shape or Bx_.shape != Bz_.shape:
             print("INPUT ARRAY DIMENSIONS DO NOT MATCH!!")
@@ -106,7 +107,7 @@ class TorchMesh:
             total_mult = att_mult * coilCurrent
             self.nr, self.ntheta, self.nphi = Bx_.shape
             self.periodicity = period_
-            self.B = torch.as_tensor(np.stack([Bx_, By_, Bz_], axis=-1) * total_mult,
+            self.B = torch.as_tensor(np.multiply(np.moveaxis(array, 0, -1), total_mult, dtype=np.float64, order="C"),
                                         dtype=torch.float64, device=device)
             self.Bx = self.B[..., 0]
             self.By = self.B[..., 1]
@@ -163,7 +164,8 @@ class TorchMesh:
         Raises:
             ValueError: If the input array dimensions do not match the mesh field dimensions.
         """
-        Bx_, By_, Bz_ = np.load(file_path)
+        array = np.load(file_path, mmap_mode="r")
+        Bx_, By_, Bz_ = array
 
         if Bx_.shape != self.Bx.shape or By_.shape != self.By.shape or Bz_.shape != self.Bz.shape:
             print("INPUT ARRAY DIMENSIONS DO NOT MATCH!!")
@@ -183,7 +185,7 @@ class TorchMesh:
 
             total_mult = att_mult * coilCurrent
 
-            self.B += torch.as_tensor(np.stack([Bx_, By_, Bz_], axis=-1) * total_mult,
+            self.B += torch.as_tensor(np.multiply(np.moveaxis(array, 0, -1), total_mult, dtype=np.float64, order="C"),
                                         dtype=torch.float64, device=device)
 
     def loadScalarField(self, file_path, period_=np.array([0, 1, 1], dtype=np.int32), att_mult=1.0):
@@ -193,15 +195,15 @@ class TorchMesh:
         (phi, theta, r) and is transposed into the internal (r, theta, phi)
         layout used by the interpolation routines.
         """
-        val_ = np.load(file_path)
+        val_ = file_path if isinstance(file_path, np.ndarray) else np.load(file_path, mmap_mode="r")
         val_ = np.transpose(val_, (2, 1, 0))
 
         self.nr, self.ntheta, self.nphi = val_.shape
         self.periodicity = period_
         self.att_mult = float(att_mult)
 
-        value = torch.as_tensor(val_ * self.att_mult, dtype=torch.float64, device=device)
-        self.value = torch.clamp(value, min=0.0)
+        value = torch.as_tensor(np.multiply(val_, self.att_mult, dtype=np.float64), dtype=torch.float64, device=device)
+        self.value = value.clamp_min_(0.0)
         self.errField = torch.tensor(False, dtype=torch.bool).to(device)
 
         if self.periodicity[0]:
@@ -337,7 +339,7 @@ class TorchMesh:
         ph_localN = torch.div(point_RTP[2], self.phi_max, rounding_mode='floor') # keep phi within 0 and phi_max!  #floor?
 
         rindex = torch.where( r_local >= self.r_max, self.nr - 2, torch.div(r_local, self.dr, rounding_mode='floor'))
-        r_el = torch.remainder(r_local, self.dr)
+        r_el = torch.where(r_local >= self.r_max, self.dr, torch.remainder(r_local, self.dr))
 
         thindex = torch.div(th_local, self.dtheta, rounding_mode='floor')
         th_el = torch.remainder(th_local, self.dtheta)

@@ -49,7 +49,7 @@ The stage schemas and validation boundaries are documented in
 | `illiad-sol-regularize` | Active | Regularize saved SOL crossings onto a scalar-field mesh. | `input_files/sol_regularize_inputs.example.json` |
 | `illiad-sol-density` | Active | Construct a piecewise core/SOL plasma-density field. | `input_files/sol_density_inputs.example.json` |
 | `illiad-sol-potential` | Active | Construct a piecewise core/SOL electrostatic-potential field. | `input_files/sol_potential_inputs.example.json` |
-| `illiad-boris` | Active | Run full-orbit lithium-ion transport. | `input_files/boris_inputs.example.json` |
+| `illiad-boris` | Active | Run full-orbit lithium-ion transport. | `input_files/v2_ion_transport.example.json` |
 
 The installed commands accept
 
@@ -58,7 +58,7 @@ The installed commands accept
 ```
 
 `PATH` is a UTF-8 JSON file whose top-level value is an object. Supplied values
-override built-in defaults. Poincaré and flux-profile require nested stage inputs.
+override built-in defaults. Poincaré, flux-profile and Boris require nested stage inputs.
 The other commands use their built-in defaults when invoked without a path. Each
 command also accepts the path as the positional `INPUTS` argument. Supplying
 both forms is an input error.
@@ -244,33 +244,26 @@ and writes coordinate arrays and compressed model metadata beside the field.
 It uses the same generic defaults, artifact preflight, and
 `L_PARALLEL_0_M` provenance order as the density command.
 
-### `boris_inputs.example.json`
+### `v2_ion_transport.example.json`
 
-| Group | Keys |
-| --- | --- |
-| Magnetic configuration | `CONFIG_TOR`, `CONFIG_HEL`, `ENABLE_ERRFIELD`, `TOROIDAL_CURRENT`, `HELICAL_CURRENT` |
-| Upstream fields | `FIELD_FILE_DENSITY`, `FIELD_FILE_ELECTRIC` |
-| Collision selection | `ION_NEUTRAL_COLLISIONS`, `ION_ION_COLLISIONS` |
-| Background plasma | `ELECTRON_TEMP_EV`, `BACKGROUND_GAS_SPECIES`, `NEUTRAL_GAS_TEMP_EV`, `NEUTRAL_GAS_DENSITY`, `PLASMA_DENSITY`, `ION_ELECTRON_SAT_CURRENT_RATIO` |
-| Ion properties | `ION_MASS`, `ION_TEMP`, `CHARGE_NUM` |
-| Plasma potential | Optional `PLASMA_POTENTIAL`; otherwise derived from background inputs. |
-| Particle initialization | `LCFS_INDEX`, `DELTRS`, `NPHI`, `NTHETA`, `NPARTICLES_PER_EMITTER` |
-| Time integration | `DT`, `TMAX` |
-| Trace selection | `TRACK_NPHI`, `TRACK_NTHETA`, `TRACK_NPARTICLES_PER_EMITTER`, `STRIDE` |
-| Output | `OUTPUT_DIRECTORY_NAME`, `TAG` |
+```python
+from illiad.config import resolve_config
+from illiad.workflows.transport import run_ion_transport
 
-`ION_NEUTRAL_COLLISIONS` accepts `viscous_drag`, `langevin`, or `null`.
-`ION_ION_COLLISIONS` accepts `linear_fp`, `fokker_planck`, or `null`. Enabled
-models are applied as half-steps before and after each Boris push.
+resolved = resolve_config("input_files/v2_ion_transport.example.json", "ion_transport")
+results = run_ion_transport(resolved)
+```
 
-Particle initialization uses an emitter-major layout. Initial speeds follow
-the configured Maxwellian, and launch directions are cosine-weighted over a
-hemisphere about the normalized local electric field, with the outward
-geometric LCFS normal as fallback. Every run writes `E0_Dist.png` and the
-four-panel `V0_Dist.png`. `STRIDE` must be a positive integer.
+`illiad-boris --inputs INPUTS` uses this workflow. Both interfaces require
+completed magnetic and profile ancestors. `rerun=True` in Python corresponds
+to `--rerun`. The return value is the published transport results dictionary.
 
-Unknown configuration keys are not part of the API. Current runners do not
-validate every key up front, so begin with the supplied example.
+The workflow reads the profile's selected LCFS and normalized electric field,
+prepares the emitter-major initial conditions, and publishes numerical arrays,
+plots and a log. `Boris.integrate` advances prepared ions with PyTorch meshes
+and returns wall hits and strided particle histories in memory. The
+[transport contract](IO_ARCHITECTURE.md#ion-transport) specifies the field
+units, potential prescriptions, collision inputs and output conventions.
 
 ## Python API
 

@@ -8,15 +8,23 @@ import matplotlib.pyplot as plt
 import logging
 import logging.config
 
+from .stages import StagePaths
+
 class IOHandler:
     """
     Class to handle output and logging.
     Creates an output folder underneath the module directory if none exists.
-    Creates a 'run_name' sub-directory in '\output' with further sub-dirs for plot and data output.
+    Creates a 'run_name' sub-directory in the output tree with further sub-dirs for plot and data output.
     Includes a method to instantiate and configure logging.
     Includes methods for storing data output and plots output in proper sub-directories.
     """
-    def __init__(self, run_name):
+    def __init__(self, run_name, *, logger=None):
+        if isinstance(run_name, StagePaths):
+            self.run_dir = run_name.directory
+            self.data_dir, self.plot_dir, self.log_dir = run_name.data, run_name.plots, run_name.logs
+            self.log = logger
+            self.active_subdir = None
+            return
         # get script directory
         self.module_path = os.path.realpath(os.path.dirname(__file__))
         self.module_path = os.path.join(self.module_path, '..')

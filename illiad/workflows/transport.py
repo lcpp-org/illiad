@@ -1,0 +1,213 @@
+"""Launch ions on the profile-selected LCFS and publish a v2 transport run."""
+
+from contextlib import ExitStack
+from time import perf_counter
+
+import numpy as np
+import torch
+
+from .. import plotting
+from ..boris import Boris
+from ..boris_diagnostics import deposition_histogram, impact_diagnostics, residence_time
+from ..config import ResolvedConfig
+from ..io import IOHandler
+from ..manifest import read_manifest, start_stage
+from ..mesh import TorchMesh
+from ..poincare_io import PHI_FILENAME, load_plane, load_plane_coordinates
+from ..stages import StageType, _check_stage_directory
+from ..utilities.point_generators import ionInitializer
+from ._logging import stage_log, status
+from ._magnetic import load_field
+
+
+def _launch_surfaces(parent, config):
+    document = read_manifest(parent)
+    sampling = document["configuration"]["SAMPLING"]
+    result = document["results"]
+    source = load_plane_coordinates(parent.data)
+    if (result.get("PHI_DEG_FILE") != PHI_FILENAME or result.get("NPLANES") != len(source)
+            or not np.array_equal(source, sampling["PHI_DEG"])):
+        raise ValueError(f"Indexed Poincaré coordinates disagree with {parent.manifest}")
+    angles = config["SAMPLING"]["PHI_DEG"]
+    stride = len(source) // len(angles)
+    indices = np.arange(stride - 1, len(source), stride)
+    if not np.allclose(source[indices], angles, rtol=0, atol=1e-12):
+        raise ValueError("Emitter angles disagree with the magnetic plane grid")
+    surfaces = []
+    for index in indices:
+        plane = load_plane(parent.data, index, mmap_mode="r")
+        if (not isinstance(plane, np.ndarray) or plane.ndim != 3
+                or plane.shape[:2] != (sampling["NLINES"], 2) or plane.dtype.kind != "f"):
+            raise ValueError(f"Invalid (surface, theta/radius, hit) array on magnetic plane {index}")
+        # Retain only the selected crossings and release each plane's memory map.
+        surfaces.append(plane[config["FLUX"]["LCFS_INDEX"]].copy())
+    return surfaces
+
+
+def _plasma_fields(paths, config, magnetic):
+    plasma = config["PLASMA"]
+    profile = paths.ancestors[1]
+    parent = read_manifest(profile)
+    results = parent["results"]
+    count = magnetic.nphi * magnetic.periodicity[2]
+    # The profile producer takes r and theta directly from the magnetic mesh.
+    # A bare external NPY declares the same node locations by convention.
+    def load(key, expected_shape):
+        path = (profile.data / plasma[key]).resolve()
+        if path.is_relative_to(paths.directory):
+            raise ValueError(f"PLASMA.{key} must survive stage replacement: {path}")
+        published = profile.data / results[key] if key in results else None
+        if published is not None and published.is_file() and path.samefile(published):
+            if key == "FIELD_FILE_ELECTRIC":
+                units = results.get("ELECTRIC_FIELD_UNITS")
+                if (units != "1/m" or results.get("POTENTIAL_UNITS") == "volts"
+                        or parent["configuration"].get("GRADIENT", {}).get("INPUT_FIELD_UNITS") == "volts"):
+                    raise ValueError(f"Profile electric field requires normalized 1/m units, found {units!r}")
+            if config["INTERPOLATION"]["NPHI"] != count:
+                raise ValueError(f"Profile INTERPOLATION.NPHI must match the full magnetic grid ({count})")
+        array = np.load(path, mmap_mode="r", allow_pickle=False)
+        if not isinstance(array, np.ndarray):
+            array.close()
+            raise ValueError(f"PLASMA.{key} requires a single NPY array")
+        if array.shape != expected_shape or array.dtype.kind not in "fiu":
+            raise ValueError(f"PLASMA.{key} requires a real array of shape {expected_shape}, got {array.shape}")
+        if not all(np.isfinite(slab).all() for slab in array):
+            raise ValueError(f"Nonfinite values in PLASMA.{key}: {path}")
+        return array
+
+    full_period = [0, 1, 1]
+    electric = TorchMesh(magnetic.R0, magnetic.a)
+    density = None
+    with np.errstate(over="raise", invalid="raise"):
+        vector = load("FIELD_FILE_ELECTRIC", (3, magnetic.nr, magnetic.ntheta, count))
+        electric.loadCartesianField(vector, period_=full_period, att_mult=plasma["PLASMA_POTENTIAL"])
+        if config["COLLISIONS"]["ION_ION"] is not None:
+            scalar = load("FIELD_FILE_DENSITY", (count, magnetic.ntheta, magnetic.nr))
+            density = TorchMesh(magnetic.R0, magnetic.a)
+            density.loadScalarField(scalar, period_=full_period, att_mult=plasma["PLASMA_DENSITY"])
+    return electric, density
+
+
+def tracked_indices(sampling, tracking):
+    """Evenly sample phi, theta and particle copies on the first launch shell."""
+    def indices(key):
+        return np.rint(np.linspace(0, sampling[key] - 1, tracking[key])).astype(int)
+
+    phi, theta, copies = (indices(key) for key in ("NPHI", "NTHETA", "NPARTICLES_PER_EMITTER"))
+    emitters = phi[:, None] * len(sampling["DELTRS"]) * sampling["NTHETA"] + theta
+    return (emitters[:, :, None] * sampling["NPARTICLES_PER_EMITTER"] + copies).ravel()
+
+
+def _write_products(paths, history, ids, dt, mass, field, io, temperature):
+    hit_ids = history.impact_ids.cpu().numpy()
+    last_inside = history.last_inside_step.cpu().numpy()
+    wall, energy, angles, toroidal = impact_diagnostics(
+        history.wall_xyz.cpu().numpy(), history.wall_velocity.cpu().numpy(),
+        last_inside[hit_ids], mass, field.R0)
+    # The original wall table records the last inside step. Residence ends
+    # at the first outside update. Survivors are censored at the final update.
+    end_steps = last_inside.copy()
+    end_steps[hit_ids] = np.minimum(last_inside[hit_ids] + 1, history.updates)
+    impact_steps = end_steps[hit_ids]
+    time = np.arange(history.updates + 1) * dt
+    active = len(last_inside) - np.cumsum(np.bincount(impact_steps, minlength=len(time)))
+    survival = active / len(last_inside)
+    residence, tail, slope = residence_time(survival, dt)
+    histogram = deposition_histogram(wall[:3])
+    positions = history.positions.cpu().numpy()
+    steps = np.asarray(history.saved_steps)
+    status(io.log, "Saving transport arrays and figures")
+    np.save(paths.data / "Ion_traces.npy", positions)
+    np.save(paths.data / "Ion_velocities.npy", history.velocities.cpu().numpy())
+    np.savez(paths.data / "trace_sampling.npz", particle_ids=ids, steps=steps, time_s=steps*dt,
+             velocity_time_s=np.maximum(steps - 0.5, 0)*dt)
+    np.save(paths.data / "Wallpt_OUTPUT.npy", wall)
+    np.savez(paths.data / "impacts.npz", particle_ids=hit_ids, energy_eV=energy, normal_angle_deg=angles,
+             toroidal_angle_deg=toroidal, impact_step=impact_steps)
+    counts, phi_edges, theta_edges = histogram
+    np.savez(paths.data / "deposition.npz", counts=counts, phi_edges_deg=phi_edges, theta_edges_deg=theta_edges)
+    np.savez(paths.data / "residence.npz", end_time_s=end_steps*dt, time_s=time, active_count=active)
+    plotting.boris_plotParticlesOverTime(wall[-1], len(last_inside), time[-1], dt, simIO=io,
+                                        survival_data=(time, survival, residence, tail, slope))
+    plotting.boris_plotWallHist(wall[:3], "WallHistogram", io, ion_temp_eV=temperature, histogram=histogram)
+    if len(energy):
+        phi = (18 - np.degrees(wall[2])) % 360
+        theta = (np.degrees(wall[1]) + 180) % 360 - 180
+        for data, name, label, cmap, limits in (
+            (angles, "AngleCombined", "Ion deposition angle (deg. from normal)", "viridis", [0, 90]),
+            (energy, "EnergyCombined", "Ion deposition energy (eV)", "magma", None),
+            (toroidal, "PHIAngleCombined", "Ion deposition toroidal angle (deg.)", "coolwarm", [0, 180]),
+        ):
+            plotting.boris_plotCombined(phi, theta, data, limits, label, cmap, name, io, ion_temp_eV=temperature)
+    plotting.boris_plotTraces(positions, field, simIO=io)
+    return {"N_WALL_IMPACTS": len(hit_ids), "N_SURVIVORS": len(last_inside) - len(hit_ids),
+            "N_SAVED_LEVELS": len(steps), "INTEGRATION_UPDATES": history.updates,
+            "INTEGRATED_TIME_S": history.updates * dt,
+            "RESTRICTED_RESIDENCE_S": residence, "RESIDENCE_TAIL_CORRECTION_S": tail,
+            "INITIAL_CONDITIONS_FILE": "initVelPos.npy", "WALL_FILE": "Wallpt_OUTPUT.npy",
+            "IMPACTS_FILE": "impacts.npz", "DEPOSITION_FILE": "deposition.npz", "RESIDENCE_FILE": "residence.npz",
+            "TRACE_POSITION_FILE": "Ion_traces.npy", "TRACE_VELOCITY_FILE": "Ion_velocities.npy",
+            "TRACE_SAMPLING_FILE": "trace_sampling.npz"}
+
+
+def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
+    """Run a resolved ion transport configuration and return its published results."""
+    paths = resolved.paths
+    if paths.stage != StageType.ION_TRANSPORT:
+        raise ValueError("run_ion_transport requires an ion-transport configuration")
+    _check_stage_directory(paths, rerun)
+    config = resolved.configuration
+    magnetic, profile = paths.ancestors
+    started = perf_counter()
+    print(f"Loading magnetic and plasma fields for {paths.directory}", flush=True)
+    field = load_field(config, paths.directory, mesh_type=TorchMesh)
+    electric, density = _plasma_fields(paths, config, field)
+    surfaces = _launch_surfaces(magnetic, config)
+    sampling, tracking = config["SAMPLING"], config["TRACKING"]
+    ion, plasma = config["ION"], config["PLASMA"]
+    integration, collisions = config["INTEGRATION"], config["COLLISIONS"]
+    lcfs = config["FLUX"]["LCFS_INDEX"]
+    ids = tracked_indices(sampling, tracking)
+
+    with ExitStack() as logs, start_stage(paths, config, rerun=rerun,
+                                          ancestor_revisions=resolved.ancestor_revisions) as attempt:
+        log = logs.enter_context(stage_log(resolved, "boris"))
+        io = IOHandler(paths, logger=log)
+        log.info("Magnetic parent %s\nProfile parent %s\nSelected LCFS %d", magnetic.directory, profile.directory, lcfs)
+        for name in ("MAGNETIC", "GEOMETRY", "ION", "PLASMA", "COLLISIONS", "INTEGRATION"):
+            log.info("%s %s", name, config[name])
+        log.info("Scaling normalized E = -grad(psi) [1/m] by %g V (%s)",
+                 plasma["PLASMA_POTENTIAL"], plasma["POTENTIAL_SOURCE"])
+        device = field.B.device
+        log.info("Torch %s on %s; preflight %.3f s", torch.__version__,
+                 torch.cuda.get_device_name(device) if device.type == "cuda" else device, perf_counter()-started)
+        status(log, f"Generating {sampling['N_PARTICLES']} ions on {sampling['N_EMITTERS']} emitters at LCFS {lcfs}")
+        ions, initial, normals = ionInitializer(
+            [lcfs, sampling["NPHI"], sampling["NTHETA"], sampling["DELTRS"], sampling["NPARTICLES_PER_EMITTER"]],
+            [ion["ION_MASS"], ion["CHARGE_NUM"], ion["ION_TEMP"]], field, electric, io,
+            phi_deg=sampling["PHI_DEG"], surfaces=surfaces)
+        np.save(paths.data / "initVelPos.npy", initial)
+        plotting.boris_plotInitEnergies(initial, ion["ION_MASS"], simIO=io)
+        plotting.boris_plotInitVelocities(initial, normals, field.R0, simIO=io)
+        del initial, normals, surfaces
+        solver = Boris(io)
+        solver.setConditions(ions, dt=integration["DT"], tmax=integration["TMAX"],
+                             T_gas_eV=plasma.get("NEUTRAL_GAS_TEMP_EV"), Ti_eV=ion["ION_TEMP"],
+                             n_gas=plasma.get("NEUTRAL_GAS_DENSITY"), n_e=plasma.get("PLASMA_DENSITY"),
+                             m_gas_amu=plasma["M_GAS_AMU"], max_time_levels=integration["MAX_TIME_LEVELS"])
+        status(log, f"Running Boris on {device}, tracking {len(ids)} ions")
+        history = solver.integrate(ions, field, electric, density, ids, tracking["STRIDE"],
+                                   ion_neutral_collisions=collisions["ION_NEUTRAL"], ion_ion_collisions=collisions["ION_ION"],
+                                   max_saved_levels=tracking["MAX_SAVED_LEVELS"])
+        status(log, "Processing wall impacts and trajectories")
+        results = _write_products(paths, history, ids, integration["DT"], ions[0].mass, field, io, ion["ION_TEMP"])
+        results.update(SELECTED_LCFS_INDEX=lcfs, N_EMITTERS=sampling["N_EMITTERS"], N_PARTICLES=len(ions),
+                       N_TRACKED=len(ids), COLLISIONS=collisions, PLASMA_POTENTIAL=plasma["PLASMA_POTENTIAL"],
+                       POTENTIAL_SOURCE=plasma["POTENTIAL_SOURCE"], ELECTRIC_FIELD_UNITS="1/m",
+                       ELECTRIC_FIELD_CONVENTION="-grad(psi)",
+                       ELECTRIC_FIELD_MULTIPLIER_V=plasma["PLASMA_POTENTIAL"], DEVICE=str(device))
+        log.info("Results %s\nData %s\nPlots %s", results, paths.data, paths.plots)
+        attempt.mark_complete(results)
+    print(f"Completed {paths.directory} ({results['N_WALL_IMPACTS']} wall impacts, "
+          f"{results['N_SURVIVORS']} survivors).", flush=True)
+    return results
