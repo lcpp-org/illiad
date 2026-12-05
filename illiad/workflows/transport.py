@@ -1,4 +1,4 @@
-"""Launch ions on the profile-selected LCFS and publish a v2 transport run."""
+"""Launch ions on a selected magnetic surface and publish a v2 transport run."""
 
 from contextlib import ExitStack
 from time import perf_counter
@@ -20,7 +20,7 @@ from ._logging import stage_log, status
 from ._magnetic import load_field
 
 
-def _launch_surfaces(parent, config):
+def _launch_surfaces(parent, angles, launch_index):
     document = read_manifest(parent)
     sampling = document["configuration"]["SAMPLING"]
     result = document["results"]
@@ -28,7 +28,6 @@ def _launch_surfaces(parent, config):
     if (result.get("PHI_DEG_FILE") != PHI_FILENAME or result.get("NPLANES") != len(source)
             or not np.array_equal(source, sampling["PHI_DEG"])):
         raise ValueError(f"Indexed Poincaré coordinates disagree with {parent.manifest}")
-    angles = config["SAMPLING"]["PHI_DEG"]
     stride = len(source) // len(angles)
     indices = np.arange(stride - 1, len(source), stride)
     if not np.allclose(source[indices], angles, rtol=0, atol=1e-12):
@@ -40,7 +39,7 @@ def _launch_surfaces(parent, config):
                 or plane.shape[:2] != (sampling["NLINES"], 2) or plane.dtype.kind != "f"):
             raise ValueError(f"Invalid (surface, theta/radius, hit) array on magnetic plane {index}")
         # Retain only the selected crossings and release each plane's memory map.
-        surfaces.append(plane[config["FLUX"]["LCFS_INDEX"]].copy())
+        surfaces.append(plane[launch_index].copy())
     return surfaces
 
 
@@ -162,8 +161,9 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
     print(f"Loading magnetic and plasma fields for {paths.directory}", flush=True)
     field = load_field(config, paths.directory, mesh_type=TorchMesh)
     electric, density = _plasma_fields(paths, config, field)
-    surfaces = _launch_surfaces(magnetic, config)
     sampling, tracking = config["SAMPLING"], config["TRACKING"]
+    launch_index = sampling["LAUNCH_SURFACE_INDEX"]
+    surfaces = _launch_surfaces(magnetic, sampling["PHI_DEG"], launch_index)
     ion, plasma = config["ION"], config["PLASMA"]
     integration, collisions = config["INTEGRATION"], config["COLLISIONS"]
     lcfs = config["FLUX"]["LCFS_INDEX"]
@@ -173,7 +173,8 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
                                           ancestor_revisions=resolved.ancestor_revisions) as attempt:
         log = logs.enter_context(stage_log(resolved, "boris"))
         io = IOHandler(paths, logger=log)
-        log.info("Magnetic parent %s\nProfile parent %s\nSelected LCFS %d", magnetic.directory, profile.directory, lcfs)
+        log.info("Magnetic parent %s\nProfile parent %s\nProfile LCFS index: %d\nIon launch surface index: %d",
+                 magnetic.directory, profile.directory, lcfs, launch_index)
         for name in ("MAGNETIC", "GEOMETRY", "ION", "PLASMA", "COLLISIONS", "INTEGRATION"):
             log.info("%s %s", name, config[name])
         log.info("Scaling normalized E = -grad(psi) [1/m] by %g V (%s)",
@@ -181,9 +182,9 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
         device = field.B.device
         log.info("Torch %s on %s; preflight %.3f s", torch.__version__,
                  torch.cuda.get_device_name(device) if device.type == "cuda" else device, perf_counter()-started)
-        status(log, f"Generating {sampling['N_PARTICLES']} ions on {sampling['N_EMITTERS']} emitters at LCFS {lcfs}")
+        status(log, f"Generating {sampling['N_PARTICLES']} ions on {sampling['N_EMITTERS']} emitters at surface {launch_index}")
         ions, initial, normals = ionInitializer(
-            [lcfs, sampling["NPHI"], sampling["NTHETA"], sampling["DELTRS"], sampling["NPARTICLES_PER_EMITTER"]],
+            [launch_index, sampling["NPHI"], sampling["NTHETA"], sampling["DELTRS"], sampling["NPARTICLES_PER_EMITTER"]],
             [ion["ION_MASS"], ion["CHARGE_NUM"], ion["ION_TEMP"]], field, electric, io,
             phi_deg=sampling["PHI_DEG"], surfaces=surfaces)
         np.save(paths.data / "initVelPos.npy", initial)
@@ -201,7 +202,8 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
                                    max_saved_levels=tracking["MAX_SAVED_LEVELS"])
         status(log, "Processing wall impacts and trajectories")
         results = _write_products(paths, history, ids, integration["DT"], ions[0].mass, field, io, ion["ION_TEMP"])
-        results.update(SELECTED_LCFS_INDEX=lcfs, N_EMITTERS=sampling["N_EMITTERS"], N_PARTICLES=len(ions),
+        results.update(SELECTED_LCFS_INDEX=lcfs, LAUNCH_SURFACE_INDEX=launch_index,
+                       N_EMITTERS=sampling["N_EMITTERS"], N_PARTICLES=len(ions),
                        N_TRACKED=len(ids), COLLISIONS=collisions, PLASMA_POTENTIAL=plasma["PLASMA_POTENTIAL"],
                        POTENTIAL_SOURCE=plasma["POTENTIAL_SOURCE"], ELECTRIC_FIELD_UNITS="1/m",
                        ELECTRIC_FIELD_CONVENTION="-grad(psi)",

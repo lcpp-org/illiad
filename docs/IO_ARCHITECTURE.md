@@ -352,9 +352,12 @@ explicit density field.
 illiad-boris --inputs input_files/v2_ion_transport.example.json
 ```
 
-The only v2 launch method fits the selected surface on each requested indexed
-magnetic Poincaré plane. `results.SELECTED_LCFS_INDEX` in the completed profile
-controls this fit. A cubic spline about the local cross-section center supplies
+With `SAMPLING.LAUNCH_SURFACE_INDEX` omitted or set to `null`, emitters use the
+completed profile's `results.SELECTED_LCFS_INDEX`. An explicit value selects a
+zero-based original Poincaré surface index from the magnetic stage's
+`results.AVAILABLE_SURFACE_INDICES`. Runs can change launch geometry while
+reusing the same flux normalization and electric field. On each requested
+magnetic plane, a cubic spline about the selected surface's local center supplies
 the poloidal shape and offset shells. The emitter index varies first by toroidal
 plane, then shell, then poloidal angle, with contiguous particle copies per
 emitter. Velocities have Maxwellian speeds at `ION_TEMP` and a cosine-weighted
@@ -369,7 +372,7 @@ spline supplies an outward launch normal.
 | `PLASMA` fields | Optional `FIELD_FILE_ELECTRIC` and `FIELD_FILE_DENSITY` explicitly replace the corresponding profile products. Electric input is required for the field and emitter normals. A density file is required for either ion-ion operator. |
 | `COLLISIONS` | Both operators default to JSON `null` (disabled). Set `ION_NEUTRAL` to `"langevin"` or `"viscous_drag"` and `ION_ION` to `"fokker_planck"` or `"linear_fp"` to enable them independently. Booleans and off-string aliases are rejected at input. |
 | `INTEGRATION` | `DT=1e-8` s and `TMAX=0.001` s. |
-| `SAMPLING` | `NPHI=120`, `NTHETA=60`, `NPARTICLES_PER_EMITTER=10`, `DELTRS=[0.0]` (signed shell offsets in metres). |
+| `SAMPLING` | `LAUNCH_SURFACE_INDEX=null`, `NPHI=120`, `NTHETA=60`, `NPARTICLES_PER_EMITTER=10`, `DELTRS=[0.0]` (signed shell offsets in metres). |
 | `TRACKING` | `NPHI=60`, `NTHETA=30`, `NPARTICLES_PER_EMITTER=1`, `STRIDE=15` integration updates. When reducing the emitter grid, select tracking counts that fit it. |
 
 Resolution records the background mass in amu and the input or calculated
@@ -414,7 +417,7 @@ computational phi increasing clockwise from one increment through 360°.
 Its `nr` and `ntheta` must equal the magnetic counts and its toroidal count
 must equal five times the basis `nphi`. For a profile field, set
 `INTERPOLATION.NPHI` accordingly when generating the profile. The independent
-Poincaré plane count controls launch-surface availability.
+Poincaré plane count controls which toroidal angles are available for launch.
 
 A bare external electric NPY supplied via `PLASMA.FIELD_FILE_ELECTRIC` declares
 these same coordinates, units and Cartesian components. A density override
@@ -427,8 +430,10 @@ density clamp. Neutral-only and collisionless runs do not load this array.
 
 #### Products and timing
 
-The run lives under `profiles/<PROFILE>/transport/<RUN>/`. `logs/boris.log`
-records settings, timings, device, counts and diagnostic output. PyTorch uses
+The run lives under `profiles/<PROFILE>/transport/<RUN>/`. Its manifest results
+and `logs/boris.log` record both the profile's `SELECTED_LCFS_INDEX` and the
+effective `LAUNCH_SURFACE_INDEX`. The log also records settings, timings,
+device, counts and diagnostic output. PyTorch uses
 CUDA when available, otherwise CPU. The same float64 pusher runs on both.
 Memory for saved positions and velocities scales with the tracked particle
 count and the saved time levels. Large production runs can exceed device memory.
@@ -460,12 +465,12 @@ port overlay when `input_files/HIDRA_ports.csv` is available at invocation.
 
 Flux copies magnetic settings and geometry. It can select any surface the
 magnetic result lists. Transport copies magnetic settings from the magnetic
-ancestor, checks the profile's copy for conflicts, and takes the selection,
+ancestor, checks the profile's copy for conflicts, and takes the profile LCFS,
 field grid and applicable field references from the profile. The input schemas
 reject attempts to set these inherited quantities in a child. Reconstruction
 resolution, RBF parameters, Poincaré integration controls and emitter/trace
 resolutions never propagate implicitly. A reconstruction-only
-profile supplies the surface selection. Transport then requires explicit external
+profile supplies the default launch surface. Transport then requires explicit external
 paths for every active field, and the field grids must be verified by the workflow.
 
 Malformed JSON, duplicate keys, unknown fields, unsafe identities, non-finite

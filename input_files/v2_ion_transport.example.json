@@ -19,6 +19,7 @@
     "TMAX": 0.001
   },
   "SAMPLING": {
+    "LAUNCH_SURFACE_INDEX": null,
     "NPHI": 120,
     "NTHETA": 60,
     "NPARTICLES_PER_EMITTER": 10,

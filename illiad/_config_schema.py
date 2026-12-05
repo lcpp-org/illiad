@@ -161,7 +161,7 @@ TRANSPORT = {
     "INTEGRATION": {"DT": (positive, 1e-8), "TMAX": (positive, 0.001)},
     "SAMPLING": {
         "NPHI": (planes, 120), "NTHETA": (count, 60), "NPARTICLES_PER_EMITTER": (count, 10),
-        "DELTRS": (array(number), [0.0]),
+        "LAUNCH_SURFACE_INDEX": (nullable(index), None), "DELTRS": (array(number), [0.0]),
     },
     "TRACKING": {
         "NPHI": (planes, 60), "NTHETA": (count, 30), "NPARTICLES_PER_EMITTER": (count, 1),

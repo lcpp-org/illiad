@@ -78,10 +78,10 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
                      INTERPOLATION={"NPHI": 10}, GRADIENT={"INPUT_FIELD_FILE": "potential.npy", "FILTER_OUTSIDE_LCFS": False})
     flux.run_flux_profile(parent)
     cfg = transport_input(tmp_path)
-    def cli(*extra):
-        return subprocess.run(["illiad-boris", "--inputs", cfg.input_file, *extra], cwd=tmp_path,
+    def cli(config, *extra):
+        return subprocess.run(["illiad-boris", "--inputs", config.input_file, *extra], cwd=tmp_path,
                               capture_output=True, text=True, timeout=90)
-    completed = cli()
+    completed = cli(cfg)
     assert completed.returncode == 0, completed.stderr
     paths = cfg.paths
     doc = read_manifest(paths)
@@ -90,6 +90,9 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     assert paths.directory == parent.paths.directory / "transport/trace-001"
     assert result["N_EMITTERS"] == 12 and result["N_PARTICLES"] == 24 and result["N_TRACKED"] == 4
     assert result["SELECTED_LCFS_INDEX"] == 1 and result["INTEGRATION_UPDATES"] == 3
+    assert result["LAUNCH_SURFACE_INDEX"] == 1
+    log = (paths.logs / "boris.log").read_text()
+    assert "Profile LCFS index: 1" in log and "Ion launch surface index: 1" in log
     assert result["N_WALL_IMPACTS"] == 0 and result["N_SURVIVORS"] == 24
     assert result["POTENTIAL_SOURCE"] == "input" and result["ELECTRIC_FIELD_MULTIPLIER_V"] == -3
     assert result["ELECTRIC_FIELD_UNITS"] == "1/m"
@@ -109,12 +112,37 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
         np.testing.assert_allclose(traces[0], initial[saved["particle_ids"], 3:])
     assert np.load(paths.data / result["WALL_FILE"]).shape == (7, 0)
     assert (paths.plots / "V0_Dist.png").is_file() and (paths.plots / "Wall_Histogram.png").is_file()
-    assert cli().returncode != 0
+    assert cli(cfg).returncode != 0
     assert read_manifest(paths) == doc
-    replaced = cli("--rerun")
+    replaced = cli(cfg, "--rerun")
     assert replaced.returncode == 0, replaced.stderr
     old, = paths.output_root.glob(".illiad/torus/archive-*/torus/profiles/core/transport/trace-001/manifest.json")
     assert json.loads(old.read_text()) == doc
+
+    # Surface 2 is a 0.045 m circle on every plane of the same magnetic stage.
+    inputs = json.loads(cfg.input_file.read_text())
+    inputs["ANALYSIS"]["RUN"] = "inner"
+    inputs["SAMPLING"]["LAUNCH_SURFACE_INDEX"] = 2
+    alternative = resolve(tmp_path, "ion_transport", **inputs)
+    completed = cli(alternative)
+    assert completed.returncode == 0, completed.stderr
+    assert alternative.paths.directory == paths.directory.parent / "inner"
+    inner = read_manifest(alternative.paths)
+    for section in ("MAGNETIC", "FLUX", "INTERPOLATION", "PLASMA"):
+        assert inner["configuration"][section] == doc["configuration"][section]
+    for key in ("SELECTED_LCFS_INDEX", "N_EMITTERS", "N_PARTICLES", "N_TRACKED", "ELECTRIC_FIELD_MULTIPLIER_V"):
+        assert inner["results"][key] == result[key]
+    assert inner["results"]["LAUNCH_SURFACE_INDEX"] == 2
+    log = (alternative.paths.logs / "boris.log").read_text()
+    assert "Profile LCFS index: 1" in log and "Ion launch surface index: 2" in log
+
+    expected_positions = []
+    for x_sign in (-1, 1):  # Computational phi = 180°, 360°.
+        for radius in (0.045, 0.049):  # Original circle, then +4 mm shell.
+            for theta in np.deg2rad([0, 120, 240]):
+                expected_positions.extend([[x_sign * (0.72 + radius*np.cos(theta)), 0, radius*np.sin(theta)]] * 2)
+    inner_initial = np.load(alternative.paths.data / inner["results"]["INITIAL_CONDITIONS_FILE"])
+    np.testing.assert_allclose(inner_initial[:, 3:], expected_positions, rtol=0, atol=1e-10)
 
 
 @pytest.mark.parametrize("direct", [True, False])

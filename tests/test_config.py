@@ -296,6 +296,26 @@ def test_transport_baseline(workspace, profile):
     assert cfg["INTEGRATION"]["MAX_UPDATES"] == int(0.001 // 1e-8)
 
 
+@pytest.mark.parametrize("sampling,expected", [
+    ({}, 20), ({"LAUNCH_SURFACE_INDEX": None}, 20),
+    ({"LAUNCH_SURFACE_INDEX": 11}, 11), ({"LAUNCH_SURFACE_INDEX": 0}, 0),
+])
+def test_transport_launch_surface(workspace, profile, sampling, expected):
+    cfg = resolve(workspace, "ion_transport", SAMPLING=sampling).configuration
+    assert cfg["SAMPLING"]["LAUNCH_SURFACE_INDEX"] == expected
+    assert cfg["FLUX"]["LCFS_INDEX"] == 20
+
+
+@pytest.mark.parametrize("value,reason", [
+    (-1, "at least 0"), (False, "integer"), (True, "integer"), (1.5, "integer"),
+    ("11", "integer"), ([], "integer"), ({}, "integer"), (1, "absent from results.AVAILABLE_SURFACE_INDICES"),
+])
+def test_invalid_launch_surface_fails_before_stage_creation(workspace, profile, value, reason):
+    with pytest.raises(ConfigError, match=rf"SAMPLING\.LAUNCH_SURFACE_INDEX .*{reason}"):
+        resolve(workspace, "ion_transport", SAMPLING={"LAUNCH_SURFACE_INDEX": value})
+    assert not (profile.paths.directory / "transport").exists()
+
+
 @pytest.mark.parametrize("sections,key", [
     ({"SAMPLING": {"NPHI": 12}}, "TRACKING.NPHI"),
     ({"SAMPLING": {"DELTRS": []}}, "SAMPLING.DELTRS"),
@@ -337,13 +357,13 @@ def test_missing_parents(workspace, magnetic):
     (0, ["stage"], "ion_transport", "Expected stage"),
     (1, ["schema_version"], 1, "schema_version"),
     (1, ["configuration", "ANALYSIS", "PROFILE"], "other", "ANALYSIS.PROFILE"),
-    (0, ["results", "AVAILABLE_SURFACE_INDICES"], [True], "AVAILABLE_SURFACE_INDICES"),
+    (0, ["results", "AVAILABLE_SURFACE_INDICES"], [True], "SAMPLING.LAUNCH_SURFACE_INDEX.*AVAILABLE_SURFACE_INDICES"),
     (0, ["results", "DETECTED_LCFS_INDEX"], 99, "DETECTED_LCFS_INDEX"),
     (0, ["configuration", "MAGNETIC", "FIELD_FILE_HEL"], "relative.npy", "MAGNETIC.FIELD_FILE_HEL"),
     (0, ["configuration", "GEOMETRY", "RMINOR_M"], -0.1, "GEOMETRY.RMINOR_M"),
     (0, ["configuration", "SAMPLING", "PHI_DEG"], [10.0], "SAMPLING.PHI_DEG"),
     (1, ["configuration", "MAGNETIC", "CURRENT_TOR"], -5, "conflicts"),
-    (1, ["results", "SELECTED_LCFS_INDEX"], 17, "SELECTED_LCFS_INDEX"),
+    (1, ["results", "SELECTED_LCFS_INDEX"], 17, "SAMPLING.LAUNCH_SURFACE_INDEX.*SELECTED_LCFS_INDEX"),
     (1, ["results", "FIELD_FILE_ELECTRIC"], "../escape.npy", "FIELD_FILE_ELECTRIC"),
 ])
 def test_rejects_bad_ancestor(workspace, magnetic, profile, ancestor, keys, value, match):

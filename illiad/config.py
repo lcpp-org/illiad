@@ -168,7 +168,7 @@ def _saved_grid(section, name, count_key, validate_count):
     return count
 
 
-def _read_magnetic_metadata(config, paths):
+def _read_magnetic_metadata(config, paths, selection_key):
     parent, results = _ancestor(paths)
     magnetic = schema.section(parent.get("MAGNETIC"), schema.MAGNETIC, "MAGNETIC", effective=True)
     config["MAGNETIC"] = _magnetic_files(magnetic, None)
@@ -176,13 +176,13 @@ def _read_magnetic_metadata(config, paths):
     sampling = parent.get("SAMPLING")
     nlines = schema.seed_lines(_member(sampling, "NLINES", "SAMPLING"), "SAMPLING.NLINES")
     nplanes = _saved_grid(sampling, "SAMPLING", "NPLANES", schema.count)
-    available = schema.array(schema.index)(results.get("AVAILABLE_SURFACE_INDICES"),
-                                           "results.AVAILABLE_SURFACE_INDICES")
+    available_key = f"{selection_key}: results.AVAILABLE_SURFACE_INDICES"
+    available = schema.array(schema.index)(results.get("AVAILABLE_SURFACE_INDICES"), available_key)
     if len(set(available)) != len(available) or any(i >= nlines for i in available):
-        raise ConfigError("results.AVAILABLE_SURFACE_INDICES requires distinct indices below SAMPLING.NLINES")
+        raise ConfigError(f"{available_key} requires distinct indices below SAMPLING.NLINES")
     detected = schema.index(results.get("DETECTED_LCFS_INDEX"), "results.DETECTED_LCFS_INDEX")
     if detected not in available:
-        raise ConfigError("results.DETECTED_LCFS_INDEX must occur in results.AVAILABLE_SURFACE_INDICES")
+        raise ConfigError(f"{available_key} must contain results.DETECTED_LCFS_INDEX")
     return available, detected, nplanes
 
 
@@ -267,11 +267,17 @@ def _transport_parent(config, paths, base, available):
     if product == "fields":
         count = _saved_grid(parent.get("INTERPOLATION"), "INTERPOLATION", "NPHI", schema.interpolation_planes)
         config["INTERPOLATION"] = {"NPHI": count, "PHI_DEG": _phi_grid(count)}
-    selected = schema.index(results.get("SELECTED_LCFS_INDEX"), "results.SELECTED_LCFS_INDEX")
-    profile_index = _member(parent.get("FLUX"), "LCFS_INDEX", "configuration.FLUX")
-    if selected != schema.index(profile_index, "configuration.FLUX.LCFS_INDEX") or selected not in available:
-        raise ConfigError("results.SELECTED_LCFS_INDEX conflicts with FLUX.LCFS_INDEX or available surfaces")
+    key = "SAMPLING.LAUNCH_SURFACE_INDEX"
+    selected = schema.index(results.get("SELECTED_LCFS_INDEX"), f"{key}: profile results.SELECTED_LCFS_INDEX")
+    profile_index = _member(parent.get("FLUX"), "LCFS_INDEX", f"{key}: configuration.FLUX")
+    if selected != schema.index(profile_index, f"{key}: configuration.FLUX.LCFS_INDEX") or selected not in available:
+        raise ConfigError(f"{key}: profile results.SELECTED_LCFS_INDEX conflicts with FLUX.LCFS_INDEX or available surfaces")
     config["FLUX"] = {"LCFS_INDEX": selected}
+    sampling = config["SAMPLING"]
+    if sampling["LAUNCH_SURFACE_INDEX"] is None:
+        sampling["LAUNCH_SURFACE_INDEX"] = selected
+    elif sampling["LAUNCH_SURFACE_INDEX"] not in available:
+        raise ConfigError(f"{key} {sampling['LAUNCH_SURFACE_INDEX']} is absent from results.AVAILABLE_SURFACE_INDICES")
     plasma = config["PLASMA"]
     for key in ("FIELD_FILE_ELECTRIC", "FIELD_FILE_DENSITY"):
         if key == "FIELD_FILE_DENSITY" and config["COLLISIONS"]["ION_ION"] is None:
@@ -386,7 +392,8 @@ def resolve_config(
     if stage == StageType.MAGNETIC:
         _magnetic(config, base)
     else:
-        available, detected, nplanes = _read_magnetic_metadata(config, paths.ancestors[0])
+        selection_key = "FLUX.LCFS_INDEX" if stage == StageType.FLUX_PROFILE else "SAMPLING.LAUNCH_SURFACE_INDEX"
+        available, detected, nplanes = _read_magnetic_metadata(config, paths.ancestors[0], selection_key)
         if stage == StageType.FLUX_PROFILE:
             _flux(config, raw, base, available, detected, nplanes)
         else:
