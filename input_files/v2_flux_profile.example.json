@@ -8,7 +8,9 @@
     "LCFS_INDEX": null,
     "NPHI": 20,
     "NTHETA": 180,
-    "SPLINE_SMOOTHING": 1e-6
+    "FOURIER_MODES": 8,
+    "FOURIER_REGULARIZATION": 1e-6,
+    "FOURIER_MAX_GAP_DEG": 90.0
   },
   "INTERPOLATION": {
     "NPHI": 360,

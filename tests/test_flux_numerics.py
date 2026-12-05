@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from scipy.interpolate import splrep
 
 from illiad.flux import FluxCalculator, FluxGradientor, FluxInterpolator, shape_profile
+from illiad.flux.fourier import fit_fourier_contour
 
 
 def grid(ntheta=32, nr=6):
@@ -14,18 +14,104 @@ def grid(ntheta=32, nr=6):
                            theta_min=2*np.pi/ntheta, theta_max=2*np.pi)
 
 
-def test_integrated_flux_of_displaced_disk():
-    # For B_phi = 2 + x, the linear offset about the disk centre integrates to zero.
-    def field_at(point, Cart):
-        r, theta, phi = point
-        strength = 2 + r*np.cos(theta)
-        return -strength*np.array([np.sin(phi), np.cos(phi), 0]), 0
-    theta = np.linspace(0, 2*np.pi, 24)
-    radius, offset, angle = 0.07, 0.024, 0.31
-    spline = splrep(theta, np.full_like(theta, radius))
-    flux = FluxCalculator.integrate_flux(None, spline, [angle, offset], 1.73,
-                                         SimpleNamespace(interpField=field_at))
-    assert flux == pytest.approx(np.pi*radius**2*(2 + offset*np.cos(angle)), rel=1e-12)
+def test_fourier_harmonics_and_periodic_seam():
+    def shape(t):
+        return 0.1 + 0.021*np.cos(2*t) - 0.013*np.sin(3*t)
+
+    t = np.sort(np.random.default_rng(4).uniform(-np.pi, np.pi, 65))
+    # Duplicate the seam with opposite measurement errors, and pad an unpaired NaN.
+    theta = np.r_[t, 0, 2*np.pi, np.nan]
+    radius = np.r_[shape(t), shape(0) + 0.004, shape(0) - 0.004, 0.2]
+    fit = fit_fourier_contour(theta, radius, modes=3, regularization=0)
+    np.testing.assert_allclose(fit.coefficients, [0.1, 0, 0, 0.021, 0, 0, -0.013], atol=1e-15)
+    probe = np.linspace(-2*np.pi, 4*np.pi, 313)
+    np.testing.assert_allclose(fit(probe), shape(probe), atol=1e-15)
+    assert fit(0) == pytest.approx(fit(2*np.pi), abs=1e-15)
+
+
+def test_fourier_sampling_and_curvature_penalty():
+    theta = np.arange(12)*2*np.pi/12
+    radius = 0.1 + 0.01*np.sin(4*theta)
+    lam = 0.001
+    fit = fit_fourier_contour(theta, radius, modes=32, regularization=lam)
+    assert fit.modes == 5  # Only 12 distinct angles.
+    # Uniform angular cells give <sin^2> = 1/2 and analytical shrinkage.
+    assert fit.coefficients[8] == pytest.approx(0.01/(1 + 2*lam*4**4))
+    assert fit.coefficients[0] == pytest.approx(0.1)
+    with pytest.raises(ValueError, match="angular gap"):
+        fit_fourier_contour(theta[:6], radius[:6])
+    with pytest.raises(ValueError, match="positive radii"):
+        fit_fourier_contour(theta, np.zeros_like(theta))
+    # Positive observations; the interpolating first harmonic crosses zero at the seam.
+    sparse = np.pi/4 + np.arange(4)*np.pi/2
+    with pytest.raises(ValueError, match="positive radius"):
+        fit_fourier_contour(sparse, 0.08 - 0.1*np.cos(sparse), modes=1, regularization=0)
+
+
+def linear_toroidal_field(point, Cart):
+    assert Cart is False
+    r, theta, phi = point
+    strength = 2 + r*np.cos(theta) + 3*r*np.sin(theta)
+    return -strength*np.array([np.sin(phi), np.cos(phi), 0]), 0
+
+
+@pytest.mark.parametrize("a,b", [(0.07, 0.07), (0.087, 0.058)])
+def test_displaced_circle_and_ellipse_flux(a, b):
+    angle, offset, tilt = 0.63, 0.029, 0.37
+    # Parameterize the source by eccentric anomaly, then fit in geometric theta.
+    u = np.arange(99)*2*np.pi/99
+    xy = (a*np.cos(u) + 1j*b*np.sin(u)) * np.exp(1j*tilt)
+    fit = fit_fourier_contour(np.angle(xy), np.abs(xy), modes=18, regularization=0)
+    probe = np.linspace(0, 2*np.pi, 601)
+    analytic = 1/np.hypot(np.cos(probe-tilt)/a, np.sin(probe-tilt)/b)
+    np.testing.assert_allclose(fit(probe), analytic, atol=4e-9, rtol=0)
+    if a == b:
+        np.testing.assert_allclose(fit.coefficients, np.r_[a, np.zeros(36)], atol=1e-15)
+    flux = FluxCalculator.integrate_flux(fit, [angle, offset], 1.73,
+                                         SimpleNamespace(interpField=linear_toroidal_field), 1e-11, 1e-11)
+    # The linear field variation about the displaced centroid integrates to zero.
+    expected = np.pi*a*b * (2 + offset*(np.cos(angle) + 3*np.sin(angle)))
+    assert flux == pytest.approx(expected, rel=1e-10)
+
+
+def test_island_centers_flux_and_failed_lobe():
+    axis = 0.014 - 0.009j
+    centers = axis + 0.083*np.exp(1j*(0.22 + np.arange(3)*2*np.pi/3))
+    t = np.arange(40)*2*np.pi/40
+    loop = np.exp(1j*t)
+    radii = np.array([0.012, 0.010, 0.015])
+
+    def chain(scale, order):
+        lobes = centers[:, None] + scale*radii[:, None]*loop
+        return lobes[order].T.ravel()  # Successive toroidal transits cycle through lobes.
+
+    outer = chain(1, [2, 0, 1])
+    inner = chain(0.5, [0, 1, 2])
+    bad = outer.copy()
+    # Keep the island winding, but confine the first lobe to an unsampled arc.
+    bad[::3] = centers[2] + radii[2]*np.exp(1j*t/4)
+    lcfs = axis + 0.14*np.exp(1j*np.arange(len(outer))*2*np.pi/len(outer))
+    data = np.stack([lcfs, outer, inner, bad, np.full_like(outer, axis)])
+    plane = np.stack([np.angle(data), np.abs(data)], axis=1)
+    calc = FluxCalculator(None, SimpleNamespace(interpField=linear_toroidal_field, R0=0.72),
+                          {"LCFS_INDEX": 0, "PHI_GENs": [57], "NTHETA": 30, "MAX_SUBSETS": 3,
+                           "INTEGRATE_EPSABS": 1e-10, "INTEGRATE_EPSREL": 1e-10,
+                           "PLOT_ALL": False, "BIG_MESH": True})
+    calc.process_all_phi_angles([plane])
+    calc.normalize_fluxes()
+    assert calc.island_indices == [2]
+    np.testing.assert_array_equal(calc.valid_surfs[:, 0], [True, True, True, False, False])
+    center_theta, center_r = calc.centers_array[1, 0].T
+    np.testing.assert_allclose(center_r*np.exp(1j*center_theta), centers[[2, 0, 1]], atol=1e-15)
+    theta, r = calc.flat_point_meshes[1, 0].reshape(3, 30, 2).T
+    np.testing.assert_allclose(np.abs(r*np.exp(1j*theta) - centers[[2, 0, 1]]),
+                               np.broadcast_to(radii[[2, 0, 1]], r.shape), atol=1e-15)
+    lobe_flux = np.sum(np.pi*radii**2 * (2 + centers.real + 3*centers.imag))
+    edge_flux = np.pi*0.14**2 * (2 + axis.real + 3*axis.imag)
+    expected = np.array([edge_flux, lobe_flux, lobe_flux/4, np.nan, 0])
+    np.testing.assert_allclose(calc.tot_flux_array[:, 0], expected, atol=1e-13)
+    np.testing.assert_allclose(calc.psi_norm[:, 0], expected/edge_flux, atol=1e-13)
+    assert np.isnan(calc.flat_point_meshes[3, 0]).all()
 
 
 def test_shaping_domain_and_preservation():

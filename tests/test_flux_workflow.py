@@ -32,7 +32,7 @@ def parent(tmp_path):
         theta = np.arange(32)*2*np.pi/32
         for i, angle in enumerate(phi):
             # Concentric circles about a slightly displaced magnetic axis.
-            radii = np.array([0.16, 0.12, 0.05 + i*0.002, 0.0])
+            radii = np.array([0.16, 0.12 + i*0.002, 0.05 + i*0.002, 0.0])
             xy = 0.015 + radii[:, None] * np.exp(1j*theta)
             plane = np.stack((np.angle(xy) % (2*np.pi), np.abs(xy)), axis=1)
             np.save(plane_path(magnetic.paths.data, i), plane)
@@ -73,7 +73,11 @@ def test_installed_reconstruction_and_rerun(parent, tmp_path):
     assert paths.directory == parent.directory / "profiles/core"
     raw = np.load(paths.data / result["NORMALIZED_FLUX_FILE"])
     # Uniform toroidal B on each plane gives an area ratio; planes 2 and 5 were read.
-    np.testing.assert_allclose(raw, [[1, 1], [1, 1], [(0.054/0.12)**2, 0.25], [0, 0]], atol=2e-6)
+    edge = np.array([0.124, 0.130])
+    radii = np.array([edge, edge, [0.054, 0.060], [0, 0]])
+    expected_flux = 0.486 * 0.9448 * np.pi * radii**2  # scaled toroidal basis, in webers
+    np.testing.assert_allclose(np.load(paths.data / result["TOROIDAL_FLUX_FILE"]), expected_flux, atol=1e-12)
+    np.testing.assert_allclose(raw, (radii/edge)**2, atol=1e-12)
     np.testing.assert_array_equal(np.load(paths.data / result["RECONSTRUCTION_PHI_FILE"]), [180, 360])
     np.testing.assert_array_equal(np.load(paths.data / result["VALID_SURFACES_FILE"]),
                                   [[False]*2, [True]*2, [True]*2, [False]*2])
@@ -83,6 +87,37 @@ def test_installed_reconstruction_and_rerun(parent, tmp_path):
     assert cli("--rerun").returncode == 0
     archive, = paths.output_root.glob(".illiad/torus/archive-*/torus/profiles/core/manifest.json")
     assert json.loads(archive.read_text()) == doc
+
+
+def test_incomplete_selected_lcfs_fails_stage(parent, tmp_path):
+    path = plane_path(parent.data, 2)
+    plane = np.load(path)
+    plane[1, :, 9:] = np.nan  # The selected boundary covers only a quarter-turn.
+    np.save(path, plane)
+    cfg = profile(tmp_path, product="reconstruction", plot_all=True)
+    with pytest.raises(ValueError, match=r"Selected LCFS 1.*180 deg"):
+        flux.run_flux_profile(cfg)
+    assert not read_manifest(cfg.paths, require_complete=False)["complete"]
+    assert not (cfg.paths.data / "psi_norm.npy").exists()
+
+
+def test_containment_uses_the_shaped_lcfs(parent, tmp_path):
+    theta = np.arange(32)*2*np.pi/32
+    center = 0.015 + 0.008j
+    # The inner circle crosses the short side of the LCFS while its maximum
+    # radius remains below the maximum radius of the LCFS.
+    for i in (2, 5):
+        path = plane_path(parent.data, i)
+        plane = np.load(path)
+        radii = np.array([0.1 + 0.02*np.cos(2*theta), np.full_like(theta, 0.085), 0*theta])
+        xy = center + radii*np.exp(1j*theta)
+        plane[1:] = np.stack((np.angle(xy), np.abs(xy)), axis=1)
+        np.save(path, plane)
+    cfg = profile(tmp_path, product="reconstruction")
+    result = flux.run_flux_profile(cfg)
+    valid = np.load(cfg.paths.data / result["VALID_SURFACES_FILE"])
+    assert valid[1].all() and not valid[2].any()
+    assert np.isnan(np.load(cfg.paths.data / result["POINT_MESH_FILE"])[2]).all()
 
 
 def test_fields_and_alpha(parent, tmp_path):
