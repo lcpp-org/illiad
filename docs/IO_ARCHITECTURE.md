@@ -198,7 +198,7 @@ in any direction fails the entire stage.
 the coordinate filename relative to `data/`. Flux can inherit the detected
 index or select another available launch index. For a reconstruction count
 `M` dividing the magnetic count `N`, reconstruction plane `j` reads magnetic
-file index `(j + 1) * (N // M) - 1`. The spline fitter consumes the ordered
+file index `(j + 1) * (N // M) - 1`. The Fourier fitter consumes the ordered
 crossings on the selected planes.
 
 Malformed configuration and missing or incompatible basis files fail preflight
@@ -211,17 +211,17 @@ Readers should require the completed manifest before opening numerical files.
 
 | Section | Writable fields and defaults |
 | --- | --- |
-| `FLUX` | `PRODUCT="fields"` resolves reconstruction, the scalar grid and the electric gradient. Set `PRODUCT="reconstruction"` for integrated surfaces alone. `LCFS_INDEX=null` (the default) uses `results.DETECTED_LCFS_INDEX` from the completed magnetic manifest. An explicit integer selects an available surface. `NPHI=20`, `NTHETA=180`, `MAX_SUBSETS=4`, `SPLINE_SMOOTHING=1e-6`, `INTEGRATE_EPSABS=0.01`, `INTEGRATE_EPSREL=0.01`, `PLOT_ALL=true`, `BIG_MESH=true`. |
+| `FLUX` | `PRODUCT="fields"` resolves reconstruction, the scalar grid and the electric gradient. Set `PRODUCT="reconstruction"` for integrated surfaces alone. `LCFS_INDEX=null` (the default) uses `results.DETECTED_LCFS_INDEX` from the completed magnetic manifest. An explicit integer selects an available surface. `NPHI=20`, `NTHETA=180`, `MAX_SUBSETS=4`, `FOURIER_MODES=8`, `FOURIER_REGULARIZATION=1e-6`, `FOURIER_MAX_GAP_DEG=90`, `INTEGRATE_EPSABS=0.01`, `INTEGRATE_EPSREL=0.01`, `PLOT_ALL=true`, `BIG_MESH=true`. |
 | `INTERPOLATION` grid | `NPHI=360` supplies the full-torus scalar and gradient grid. Radial and poloidal dimensions come from the loaded magnetic mesh. Periodic gradient differences need at least three angles. |
 | `INTERPOLATION` profile | `MODE="3d"` (also `"2d"`), `ALPHA=1.0`, `GUESS_PHI_INDEX=-3` (rank in the sorted reconstruction profiles), `INV_SURF_INDICES=[]`, `DEBUG=true` (show the chosen profile plot). |
 | `INTERPOLATION` RBF | `RBF_KERNEL="multiquadric"`, `RBF_NEIGHBORS=128` (null uses all points), `RBF_SMOOTHING=1.0`, `RBF_EPSILON=1000.0`, `RBF_QUERY_BATCH_SIZE=512`. Other supported kernels are linear, thin_plate_spline, cubic, quintic, inverse_multiquadric, inverse_quadratic and gaussian. |
 | `INTERPOLATION` 3-D fit only | `RBF_PHI_HALF_WINDOW=2`, `RBF_PHI_SCALE=0.72` m per radian, `RBF_POINTS_PER_SURFACE_PER_PHI=72`. The full window must fit the available magnetic source planes. |
 | `GRADIENT` | `FILTER_OUTSIDE_LCFS=true`. When enabled, `FILTER_BUFFER_M` defaults to 0.005 m. Optional `INPUT_FIELD_FILE` supplies an existing scalar array for the gradient and skips the fit. Only the interpolation grid count applies in that case. `INPUT_FIELD_UNITS` accepts `"normalized"` (default) or `"volts"` for a supplied potential. |
 
-Both profile products record `FLUX.SURFACE_FIT="spline"` as read-only provenance.
-`FLUX.SPLINE_SMOOTHING` sets the nonnegative FITPACK residual budget for the
-surface contour. The installed flat flux CLI calls this parameter `SMOOTH_FCTR`.
-`INTERPOLATION.RBF_SMOOTHING` controls the subsequent scalar-grid fit.
+Both products record `FLUX.SURFACE_FIT="fourier"` in the effective configuration.
+For an older v2 input, remove `FLUX.SPLINE_SMOOTHING`. Its FITPACK residual
+budget has no numerical conversion to Fourier regularization.
+`INTERPOLATION.RBF_SMOOTHING` controls the later scalar-grid fit.
 
 `FLUX.NTHETA` samples each fitted surface. `FLUX.PHI_DEG` lists the
 reconstruction planes, and `INTERPOLATION.PHI_DEG` lists the scalar and
@@ -233,6 +233,59 @@ and a 360-plane target grid. Source and target angles use computational degrees
 clockwise, from one plane spacing through 360° inclusive.
 Reconstruction-only inputs omit both interpolation and gradient sections.
 
+#### Closed-surface reconstruction
+
+On each plane, the Cartesian mean of the innermost launch's finite crossings
+in the $(R-R_0,Z)$ plane estimates the magnetic axis. This launch must supply
+a single axis reference. A detected island chain there fails the stage. Each ordinary contour
+uses this origin. The local angle $\theta$ increases counterclockwise from
+positive $R-R_0$. The radius in metres is
+
+$$
+r(\theta) = a_0 + \sum_{m=1}^M [a_m \cos(m\theta) + b_m \sin(m\theta)].
+$$
+
+The coefficient vector contains the mean term followed by alternating cosine
+and sine amplitudes, all in metres. The fit averages exact duplicate angles
+modulo $2\pi$. Each distinct angle receives half of each adjacent angular gap
+as its weight, normalized over a full turn. Weighted least squares includes
+the penalty $\lambda \sum_m m^4(a_m^2+b_m^2)$, where
+$\lambda$ is `FOURIER_REGULARIZATION`. Zero disables the penalty.
+`FOURIER_MODES` caps $M$ for each loop. The fit uses at most
+$(n-1)/2$ harmonics for $n$ distinct angles and halves the order if the
+weighted design is ill-conditioned. The log records reductions. At least three
+distinct angles, adequate coverage including across the seam
+(`FOURIER_MAX_GAP_DEG`), and a positive local radius are required.
+
+Both flux products require a magnetic parent traced with `INTEGRATION.DOUBLE_LINE=false`.
+Bidirectional plane files concatenate forward and reverse hits and omit the split
+index. Unwrapping that sequence can cancel the winding from the two directions.
+
+For an island chain, the calculator estimates the winding from chronologically
+ordered crossings about the magnetic axis. A match to a low-order rational
+$p/q$ supplies a candidate lobe count. Striding by $q$ must give localized
+groups, each spanning less than a half-turn about the magnetic axis.
+For each $q$, the surface with the smallest mean lobe radius supplies
+the reference lobe centroids. The calculator matches the other groups to
+these centers by minimum total Cartesian distance, then fits each lobe about
+its matched center. Saved centers and points retain chronological lobe order.
+
+The quadrature evaluates the same fitted contour as the output mesh. For
+local radius $s$, it integrates $B_\phi\,s\,ds\,d\theta$ from $s=0$ to
+$r(\theta)$ over a full turn. It translates each quadrature point to
+geometric-axis mesh coordinates before interpolating the Cartesian field.
+For clockwise computational $\phi$, $B_\phi=-B_x\sin\phi-B_y\cos\phi$.
+A split surface encloses the sum of its lobe fluxes. The fitted profile applies
+alpha after interpolation of the normalized flux grid.
+
+The model requires one radius per local angle. Uneven or sparse crossings can
+bias the centroid or leave too little angular coverage. Near-rational winding
+and missed crossings can make the lobe assignment ambiguous. The fit and
+sampled LCFS containment checks cannot establish global nestedness or locate
+an island O-point. Lobes must represent distinct, disjoint loops for their
+flux sum to be meaningful. Folds, stochastic bands, separatrix fitting, domain
+stitching, and straight-field-line angles are outside this representation.
+
 #### Profile products
 
 Run `illiad-flux-profile --inputs input_files/v2_flux_profile.example.json`.
@@ -241,14 +294,15 @@ figures in `plots/`, run details in `logs/flux_profile.log`, and publishes one
 completed manifest after all requested calculations and writes succeed.
 `FLUX.PLOT_ALL` enables per-plane diagnostics. The flux-by-surface figure
 and the fitted mode's selected-profile figure are saved independently.
+The per-plane Fourier diagnostics retain the established `splines_*.png` filenames.
 
 | File | Quantity and axis order |
 | --- | --- |
 | `toroidal_flux.npy` | Enclosed toroidal flux Φ in Wb, summed over fitted subsets, indexed by (launch surface, reconstruction plane). The established normalization fills exterior rows with the selected LCFS value and clips each column to [0, ΦLCFS]. |
 | `psi_norm.npy` | Dimensionless Ψnorm = Φ / ΦLCFS on the same grid. The denominator is local to the selected plane and must be positive. Launch rows run from outside inward. The LCFS and exterior have value 1. |
-| `valid_surfaces.npy`, `reconstruction_phi_deg.npy` | Boolean fit validity in the same surface order, and the actual saved magnetic angles for the selected planes. Exterior rows are invalid. |
+| `valid_surfaces.npy`, `reconstruction_phi_deg.npy` | Boolean fit validity in the same surface order, and the actual saved magnetic angles for the selected planes. Exterior rows are invalid. A failed lobe invalidates the full row on that plane and gives NaN flux. A collapsed magnetic-axis launch has zero flux and a false mask. A failed selected LCFS prevents completion. |
 | `centers.npy`, `smallest_island_index.npy` | Centers in (surface, plane, subset, [theta radians, minor radius m]) order. The first center of the final launch row is the axis used by interpolation. The per-plane island reference index falls back to the final row on planes without islands. |
-| `surface_points.npy` or `lcfs_points.npy` | Fitted coordinates (surface, plane, point, [theta, r]) with `BIG_MESH=true`. Otherwise only the LCFS (plane, point, [theta, r]) is saved. Subset samples are consecutive and unused point slots are NaN. |
+| `surface_points.npy` or `lcfs_points.npy` | Fitted coordinates (surface, plane, point, [theta, r]) with `BIG_MESH=true`. Otherwise only the LCFS (plane, point, [theta, r]) is saved. Subset samples are consecutive. Unused slots and invalid surface meshes are NaN. |
 | `psi_norm_grid.npy`, `profile.npy` | Fitted fields mode adds the unshaped grid and ψ = 1 − Ψnorm^ALPHA. Both are float64 (target phi, theta, radius). |
 | `supplied_potential.npy` | With `GRADIENT.INPUT_FIELD_FILE`, the supplied real scalar replaces the RBF and shaping steps. The stage saves its float64 values and records the units. |
 | `electric_xyz.npy` | Both field methods write the Cartesian negative gradient in float64 (X/Y/Z component, radius, theta, target phi) order. |
@@ -443,8 +497,8 @@ copies on a 120 × 60 grid and tracks one copy on a 60 × 30 grid every 15 updat
 - The flux commands default to a helical current of 0.790 kA and LCFS 30.
   The flux examples use 0.900 kA and LCFS 19. In v2 both currents and the
   detection come from the magnetic stage. The reconstruction example uses
-  180 theta points, three subsets and relative tolerance 0.005. The spline
-  and quadrature method defaults are overridden by the CLI.
+  180 theta points, three subsets and relative tolerance 0.005. The flat CLI supplies the
+  quadrature tolerances.
 - The legacy flux commands log magnetic filenames but call both loaders with
   their built-in paths. The island algorithm and histogram bin inputs never
   select an algorithm in the calculator. The gradient CLI's `NTHETA`,

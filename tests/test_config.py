@@ -128,10 +128,12 @@ def test_bad_json(tmp_path, contents, key):
     ("flux_profile", "FLUX", "SMOOTH_FCTR", 1e-6),
     ("flux_profile", "FLUX", "LCFS_INDEX", False),
     ("flux_profile", "FLUX", "LCFS_INDEX", "null"),
-    ("flux_profile", "FLUX", "SPLINE_SMOOTHING", -1),
+    ("flux_profile", "FLUX", "SPLINE_SMOOTHING", 0),
     ("flux_profile", "FLUX", "SURFACE_FIT", "spline"),
     ("flux_profile", "FLUX", "SURFACE_FIT", "fourier"),
-    ("flux_profile", "FLUX", "FOURIER_MODES", 24),
+    ("flux_profile", "FLUX", "FOURIER_MODES", 0),
+    ("flux_profile", "FLUX", "FOURIER_REGULARIZATION", -1),
+    ("flux_profile", "FLUX", "FOURIER_MAX_GAP_DEG", 361),
     ("flux_profile", "INTERPOLATION", "NTHETA", 50),
     ("ion_transport", "FLUX", "LCFS_INDEX", 17),
     ("ion_transport", "MAGNETIC", "CONFIG_HEL", 0.9),
@@ -197,8 +199,10 @@ def test_flux_defaults_and_selective_inheritance(workspace, magnetic):
     assert cfg["FLUX"]["LCFS_INDEX"] == 17
     assert cfg["FLUX"]["PHI_DEG"] == list(range(18, 361, 18))
     assert cfg["FLUX"]["NTHETA"] == 180
-    assert cfg["FLUX"]["SURFACE_FIT"] == "spline"
-    assert cfg["FLUX"]["SPLINE_SMOOTHING"] == 1e-6
+    assert cfg["FLUX"]["SURFACE_FIT"] == "fourier"
+    assert cfg["FLUX"]["FOURIER_MODES"] == 8
+    assert cfg["FLUX"]["FOURIER_REGULARIZATION"] == 1e-6
+    assert cfg["FLUX"]["FOURIER_MAX_GAP_DEG"] == 90
     assert cfg["INTERPOLATION"]["NPHI"] == 360
     assert cfg["INTERPOLATION"]["RBF_NEIGHBORS"] == 128
     assert cfg["GRADIENT"] == {"FILTER_OUTSIDE_LCFS": True, "FILTER_BUFFER_M": 0.005}
@@ -407,14 +411,14 @@ def test_common_parser(workspace, monkeypatch, capsys):
 
 
 def test_reconstruction_only(workspace, magnetic):
-    result = resolve(workspace, "flux_profile", FLUX={"PRODUCT": "reconstruction", "NPHI": 1, "SPLINE_SMOOTHING": 0})
+    result = resolve(workspace, "flux_profile", FLUX={"PRODUCT": "reconstruction", "NPHI": 1, "FOURIER_REGULARIZATION": 0})
     cfg = result.configuration
     assert cfg["FLUX"]["PHI_DEG"] == [360.0]
     assert "INTERPOLATION" not in cfg and "GRADIENT" not in cfg
     publish(result, {"SELECTED_LCFS_INDEX": 17})
     saved_flux = json.loads(result.paths.manifest.read_text())["configuration"]["FLUX"]
-    assert saved_flux["SURFACE_FIT"] == "spline"
-    assert saved_flux["SPLINE_SMOOTHING"] == 0
+    assert saved_flux["SURFACE_FIT"] == "fourier"
+    assert saved_flux["FOURIER_REGULARIZATION"] == 0
     with pytest.raises(ConfigError, match="PLASMA.FIELD_FILE_ELECTRIC"):
         resolve(workspace, "ion_transport")
     (workspace / "electric.npy").touch()

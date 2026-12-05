@@ -29,6 +29,11 @@ def _save_figure(figure, path):
 def _plane_inputs(config, parent):
     document = read_manifest(parent)
     magnetic = document["configuration"]
+    if magnetic["INTEGRATION"]["DOUBLE_LINE"]:
+        raise ValueError(
+            "Flux profiles require magnetic INTEGRATION.DOUBLE_LINE=false. "
+            "Bidirectional Poincaré planes omit the forward/reverse split needed to estimate rotational transform."
+        )
     result = document["results"]
     if (config["MAGNETIC"] != magnetic["MAGNETIC"] or config["GEOMETRY"] != magnetic["GEOMETRY"]
             or config["FLUX"]["LCFS_INDEX"] not in result["AVAILABLE_SURFACE_INDICES"]):
@@ -87,7 +92,7 @@ def _external_scalar(gradient, paths, shape):
 
 def _reconstruct(paths, settings, field, source, indices, read_plane, log):
     phi = source[indices]
-    params = {**settings, "PHI_GENs": phi, "SMOOTH_FCTR": settings["SPLINE_SMOOTHING"]}
+    params = {**settings, "PHI_GENs": phi}
     calc = FluxCalculator(None, field, params, logger=log)
     _status(log, f"Reconstructing flux on {len(indices)} planes at LCFS {calc.lcfs_index}")
     with tqdm(indices, desc="Reconstructing flux", unit="plane", disable=None) as bar:

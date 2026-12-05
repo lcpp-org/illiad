@@ -16,6 +16,7 @@ from illiad.config import resolve_config
 from illiad.manifest import ManifestError, read_manifest, start_stage
 from illiad.poincare_io import PHI_FILENAME, load_plane, load_plane_coordinates, plane_path
 from illiad.workflows import poincare as workflow
+from illiad.workflows.flux import run_flux_profile
 
 
 @pytest.fixture
@@ -179,6 +180,27 @@ def test_null_field_fails_the_installed_run(magnetic_input, tmp_path):
     run = cli(tmp_path, magnetic_input.name)
     assert run.returncode != 0 and "Field-line integration failed" in run.stderr
     assert_incomplete(resolved.paths)
+
+
+def test_bidirectional_parent_rejected_at_flux_preflight(magnetic_input, tmp_path):
+    cfg = json.loads(magnetic_input.read_text())
+    cfg["INTEGRATION"]["DOUBLE_LINE"] = True
+    cfg["SAMPLING"]["NPLANES"] = 1
+    magnetic_input.write_text(json.dumps(cfg))
+    parent = resolve_config(magnetic_input, "magnetic", tmp_path)
+    workflow.run_poincare(parent)
+
+    path = tmp_path / "profile.json"
+    for product in ("reconstruction", "fields"):
+        inputs = {"ANALYSIS": {**cfg["ANALYSIS"], "PROFILE": product},
+                  "FLUX": {"PRODUCT": product, "NPHI": 1}}
+        if product == "fields":
+            inputs["INTERPOLATION"] = {"MODE": "2d", "GUESS_PHI_INDEX": -1}
+        path.write_text(json.dumps(inputs))
+        resolved = resolve_config(path, "flux_profile", tmp_path)
+        with pytest.raises(ValueError, match=r"INTEGRATION\.DOUBLE_LINE=false"):
+            run_flux_profile(resolved)
+        assert not resolved.paths.directory.parent.exists()
 
 
 def test_bidirectional_terminal_progress(magnetic_input, tmp_path, monkeypatch, capsys):

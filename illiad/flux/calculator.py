@@ -4,13 +4,14 @@ import logging
 import gc
 import os
 import numpy as np
-from scipy.interpolate import splev, splrep
+from scipy.optimize import linear_sum_assignment
 from scipy.integrate import dblquad
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 from illiad.mesh import Mesh
-from illiad.utilities.coordtrans import axisShift, RTP_to_XYZ, XYZ_to_RTP
+from illiad.utilities.coordtrans import axisShift
+from .fourier import fit_fourier_contour
 
 np.set_printoptions(threshold=np.inf)
 mpl.rcParams.update({
@@ -47,7 +48,11 @@ class FluxCalculator:
         self.ntheta = input_params['NTHETA']
         self.phi_gens = input_params['PHI_GENs']
         self.max_subsets = input_params['MAX_SUBSETS']
-        self.smooth_fctr = input_params['SMOOTH_FCTR']
+        self.fourier_modes = input_params.get('FOURIER_MODES', 8)
+        self.fourier_regularization = input_params.get('FOURIER_REGULARIZATION', 1e-6)
+        self.fourier_max_gap = np.deg2rad(input_params.get('FOURIER_MAX_GAP_DEG', 90.0))
+        if 'SMOOTH_FCTR' in input_params:
+            self.log.warning("Legacy SMOOTH_FCTR has no Fourier equivalent and is ignored")
         self.integrate_epsabs = input_params['INTEGRATE_EPSABS']
         self.integrate_epsrel = input_params['INTEGRATE_EPSREL']
         # Retained attributes for callers of the legacy constructor.
@@ -73,21 +78,7 @@ class FluxCalculator:
 
 
     def process_all_phi_angles(self, planes=None, *, plot_dir=None):
-        """Process every toroidal angle requested in 'self.phi_gens'.
-
-        For each toroidal angle, this method:
-        - Loads the corresponding Poincare data.
-        - Initializes output arrays on the first angle.
-        - Initializes optional spline plots.
-        - Finds the magnetic axis.
-        - Runs a first pass over surfaces to identify magnetic islands (subsets).
-        - Runs a second pass to spline surfaces, calculate fluxes, validate surfaces, and store point/center data.
-
-        Notes:
-            This method fills the main output attributes, 'tot_flux_array',
-            'centers_array', 'valid_surfs', and the point mesh arrays.
-        """
-
+        """Reconstruct each plane independently, in source launch order."""
         if planes is None:
             planes = (self.load_poincare_data(phi) for phi in self.phi_gens)
         self.island_indices = []
@@ -96,33 +87,19 @@ class FluxCalculator:
             self.nsurfaces = len(flux_surfaces)
             if phi_index == 0:
                 self.init_output_arrays()
-            if self.plot_all:
-                fig, ax_rect, ax_hist, ax_polar = self.init_plotting()
-            else:
-                ax_rect = None
-                ax_hist = None
-                ax_polar = None
             mag_axis = self.find_axis(*flux_surfaces[-1], self.field)
-            mag_axis_rev = np.copy(mag_axis)
-            mag_axis_rev[0] += np.pi
-
-            # process each flux surface to identify magnetic islands
-            first_loop_output = self.identify_surface_subsets(flux_surfaces, mag_axis)
-            smallest_island_index, num_subsets, subset_data, subset_centers, iota_output = first_loop_output
-            self.smallest_island_index = smallest_island_index
-            self.island_indices.append(smallest_island_index)
-            # spline surfaces, calculate surface fluxes, validate fits, and store output data.
-            surface_fluxes = self.process_surfaces_for_phi(phi_index, phi_deg, flux_surfaces, mag_axis,
-                                        mag_axis_rev, smallest_island_index, num_subsets,
-                                        subset_data, subset_centers, iota_output,
-                                        ax_rect=ax_rect, ax_hist=ax_hist, ax_polar=ax_polar)
-
-            for flux_index, flux in enumerate(surface_fluxes, start=self.lcfs_index):
-                self.tot_flux_array[flux_index][phi_index] = np.sum(flux, axis=-1)
-
-            if self.plot_all:
-                self.finalize_plotting(fig, ax_rect, ax_hist, ax_polar, phi_deg,
-                                       plot_dir / f"splines_{phi_index:04d}.png" if plot_dir else None)
+            subsets, centers, iota_values, rational_iotas = self.identify_surface_subsets(flux_surfaces, mag_axis)
+            self.island_indices.append(self.smallest_island_index)
+            fig, *axes = self.init_plotting() if self.plot_all else (None, None, None, None)
+            try:
+                self.process_surfaces_for_phi(phi_index, phi_deg, flux_surfaces, mag_axis, subsets, centers,
+                                              iota_values, rational_iotas, *axes)
+                if self.plot_all:
+                    self.finalize_plotting(fig, *axes, phi_deg,
+                                           plot_dir / f"splines_{phi_index:04d}.png" if plot_dir else None)
+            finally:
+                if fig is not None:
+                    plt.close(fig)
 
             del flux_surfaces
             if phi_index % 5 == 0:
@@ -140,7 +117,7 @@ class FluxCalculator:
 
         edge = self.tot_flux_array[self.lcfs_index]
         if not np.all(self.valid_surfs[self.lcfs_index]):
-            raise ValueError(f"Selected LCFS {self.lcfs_index} has an incomplete spline fit")
+            raise ValueError(f"Selected LCFS {self.lcfs_index} has an incomplete Fourier fit")
         if not np.all(np.isfinite(edge) & (edge > 0)):
             raise ValueError(f"Selected LCFS {self.lcfs_index} requires positive finite toroidal flux on each plane")
         self.tot_flux_array[:self.lcfs_index] = edge
@@ -187,7 +164,7 @@ class FluxCalculator:
             ax_psi.plot(self.tot_flux_array[:, i], label=f"{phi:g}", linewidth=1)
             ax_norm.plot(normalized[:, i], linewidth=1)
         ax_psi.set_title("Toroidal angles [deg]", loc="right", fontsize=8)
-        ax_psi.set_ylim(0, 1.1*np.max(self.tot_flux_array))
+        ax_psi.set_ylim(0, 1.1*np.nanmax(self.tot_flux_array))
         ax_psi.grid(which='both', linestyle=':', linewidth=0.5)
         ax_psi.legend(loc='upper right', fontsize=5,ncols=3)
         ax_norm.set_ylim(0, 1.1)
@@ -213,92 +190,109 @@ class FluxCalculator:
             self.lcfs_flat_point = np.full([len(self.phi_gens), self.ntheta*self.max_subsets, 2], np.nan)
 
         self.valid_surfs = np.zeros([self.nsurfaces, len(self.phi_gens)], dtype=bool)
-        self.valid_surfs[self.lcfs_index:][:] = True
 
 
-    def process_surfaces_for_phi(self, phi_index, phi_deg, flux_surfaces, mag_axis,
-                                        mag_axis_rev, smallest_island_index, num_subsets,
-                                        subset_data, subset_centers, iota_output,
-                                        ax_rect=None, ax_hist=None, ax_polar=None):
-        """Process all flux surfaces for one toroidal angle.
-
-        For each surface from the LCFS inward, this method fits splines, integrates the
-        toroidal flux, stores flux/center/validity data, filters wild point meshes
-        against the LCFS, and optionally updates the plots.
-
-        Args:
-            phi_index (int): Index of the current toroidal angle in 'self.phi_gens'.
-            phi_deg (float): Toroidal angle in degrees.
-            flux_surfaces (list of tuple): List where each element is a tuple (theta_array, r_array) representing a flux surface.
-            mag_axis (np.ndarray): Magnetic axis in (r, theta) coordinates.
-            mag_axis_rev (np.ndarray): Reversed magnetic axis, used to transform data to the geometric axis frame.
-            smallest_island_index (int): Surface index used as the island alignment reference.
-            num_subsets (np.ndarray): Number of detected subsets for each surface.
-            subset_data (list): Surface/subset point data relative to the magnetic axis.
-            subset_centers (list): Center of each subset.
-            iota_output (tuple): Measured/rational iota diagnostic data and wrap flags.
-            ax_rect (optional): Rectangular plot axis.
-            ax_hist (optional): Iota-profile plot axis.
-            ax_polar (optional): Polar plot axis.
-
-        Returns:
-            surface_fluxes (list): Flux values for each processed surface, starting at 'self.lcfs_index'.
-        """
-        surface_fluxes = []
-        iota_values, rational_iotas, wrap_flag = iota_output
-        for surf_index in range(self.lcfs_index, self.nsurfaces):
-            n_subsets = num_subsets[surf_index]
-            # loop to spline, calculate flux, and create regularly-spaced points
-            output = self.fit_and_integrate_surface_subsets(subset_data, subset_centers, surf_index,
-                                                            smallest_island_index, n_subsets, wrap_flag,
-                                                            mag_axis_rev, phi_deg)
-            points_tr_geoAxis, spline_tr_magAxis, subCenters_geo, subset_flux_list, valid_surface = output
-            # storing flux, center data, and validity
-            surface_fluxes += [subset_flux_list]
-            self.centers_array[surf_index][phi_index][:n_subsets] = subCenters_geo
-            self.valid_surfs[surf_index][phi_index] = valid_surface
-            # use lcfs as reference for surface validation
-            if surf_index == self.lcfs_index:
-                spline_lcfs_magaxis = spline_tr_magAxis
+    def process_surfaces_for_phi(self, phi_index, phi_deg, flux_surfaces, mag_axis, subsets, centers,
+                                 iota_values, rational_iotas, ax_rect, ax_hist, ax_polar):
+        """Fit each lobe once and reuse its contour for flux, geometry and LCFS checks."""
+        theta_grid = np.arange(1, self.ntheta + 1) * (2*np.pi/self.ntheta)
+        phi = np.deg2rad(phi_deg)
+        num_subsets = [len(groups) for groups in subsets]
+        for surface in range(self.lcfs_index, self.nsurfaces):
+            groups = subsets[surface]
+            count = len(groups)
+            local_centers = centers[surface]
+            if count > 1:
+                reference = centers[self.smallest_island_indices[count]]
+                local_centers = self.match_island_centers(local_centers, reference)
+                geo_centers = axisShift(*local_centers.T, mag_axis[0] + np.pi, mag_axis[1]).T
             else:
-                self.surface_validation(surf_index, phi_index,
-                                        spline_tr_magAxis,
-                                        n_subsets,
-                                        spline_lcfs_magaxis)
+                geo_centers = mag_axis[None, :]
+            self.centers_array[surface, phi_index, :count] = geo_centers
 
-            # flatten spline points for output storage and polar plotting
-            total_npts = n_subsets * self.ntheta
-            surface_tr_points = points_tr_geoAxis.reshape(total_npts, 2)
-            surface_thetas = surface_tr_points.T[0]
-            surface_radii = surface_tr_points.T[1]
-            # store lcfs data
-            if surf_index == self.lcfs_index:
-                lcfs_points = surface_tr_points
-                if not self.big_mesh:
-                    self.lcfs_flat_point[phi_index][:total_npts] = lcfs_points
-            # filter out wild fits
-            lcfs_radii = axisShift(*lcfs_points.T, *mag_axis_rev)[1]
-            surface_inside_lcfs = np.max(lcfs_radii) > np.max(surface_radii)
-            if self.big_mesh and (surf_index == self.lcfs_index or surface_inside_lcfs):
-                self.flat_point_meshes[surf_index][phi_index][:total_npts] = surface_tr_points
+            contours = self._fit_contours(surface, groups, local_centers)
+            geometry = np.full((count, self.ntheta, 2), np.nan)
+            enclosed = 0.0
+            for lobe, contour in enumerate(contours):
+                center = local_centers[lobe]
+                enclosed += self.integrate_flux(contour, geo_centers[lobe], phi, self.field,
+                                                self.integrate_epsabs, self.integrate_epsrel)
+                phase = center[0] if count > 1 else mag_axis[0]
+                theta = (theta_grid + phase) % (2*np.pi)
+                radius = contour(theta)
+                if count > 1:
+                    geometry[lobe] = axisShift(theta, radius, center[0] + np.pi, center[1]).T
+                else:
+                    geometry[lobe] = np.column_stack((theta, radius))
 
+            complete = bool(contours) and np.isfinite(enclosed)
+            if surface == self.lcfs_index:
+                if not complete:
+                    raise ValueError(f"Selected LCFS {surface} has an incomplete Fourier fit at {phi_deg:g} deg")
+                lcfs = list(zip(local_centers, contours, strict=True))
+            valid = complete and (surface == self.lcfs_index or self.inside_lcfs(geometry, lcfs))
+            self.valid_surfs[surface, phi_index] = valid
+            if not complete:
+                # Only a collapsed axis launch has known zero area after a failed fit.
+                collapsed_axis = (surface == self.nsurfaces - 1 and count == 1 and len(groups[0]) > 0
+                                  and np.all(groups[0][:, 1] <= np.finfo(float).eps*self.field.R0))
+                enclosed = 0.0 if collapsed_axis else np.nan
+            self.tot_flux_array[surface, phi_index] = enclosed
+
+            if not (self.big_mesh or self.plot_all or surface == self.lcfs_index):
+                continue
+            flat = geometry.reshape(-1, 2)
+            geo = axisShift(*flat.T, mag_axis[0] + np.pi, mag_axis[1]).T
+            if self.big_mesh and valid:
+                self.flat_point_meshes[surface, phi_index, :len(geo)] = geo
+            elif not self.big_mesh and surface == self.lcfs_index:
+                self.lcfs_flat_point[phi_index, :len(geo)] = geo
             if self.plot_all:
-                self.plot_flux_surfaces_for_phi(surf_index, phi_index, flux_surfaces,
-                                                mag_axis, spline_tr_magAxis, num_subsets,
-                                                ax_rect, ax_hist, ax_polar, iota_values,
-                                                rational_iotas, surface_thetas, surface_radii, surface_inside_lcfs)
+                self.plot_flux_surfaces_for_phi(surface, phi_index, flux_surfaces, mag_axis, geometry,
+                                                num_subsets, ax_rect, ax_hist, ax_polar, iota_values,
+                                                rational_iotas, *geo.T, valid)
 
-        return surface_fluxes
+
+    def _fit_contours(self, surface, groups, centers):
+        """Return one Fourier contour per lobe, or an empty list for an incomplete surface."""
+        contours = []
+        for lobe, (points, center) in enumerate(zip(groups, centers, strict=True)):
+            if len(groups) > 1:
+                points = axisShift(*points.T, *center).T
+            try:
+                contour = fit_fourier_contour(*points.T, modes=self.fourier_modes,
+                                              regularization=self.fourier_regularization,
+                                              max_gap=self.fourier_max_gap)
+            except ValueError as exc:
+                self.log.info("Surface %d, lobe %d: %s", surface, lobe, exc)
+                return []
+            if contour.modes < self.fourier_modes:
+                self.log.info("Surface %d, lobe %d: using %d of %d Fourier modes",
+                              surface, lobe, contour.modes, self.fourier_modes)
+            contours.append(contour)
+        return contours
+
+
+    @staticmethod
+    def inside_lcfs(geometry, lcfs):
+        """Check sampled loops against the selected boundary in its own local frame."""
+        def inside(loop, center, contour):
+            theta, radius = loop.T
+            if center[1] != 0:
+                theta, radius = axisShift(theta, radius, *center)
+            return np.all(radius < contour(theta))
+
+        return all(any(inside(loop, center, contour) for center, contour in lcfs) for loop in geometry)
 
 
     def plot_flux_surfaces_for_phi(self, surf_index, phi_index, flux_surfaces,
-                                  mag_axis, spline_tr_magAxis, num_subsets,
+                                  mag_axis, points_mag, num_subsets,
                                   ax_rect, ax_hist, ax_polar, iota_values,
                                   rational_iotas, surface_thetas, surface_radii, surface_inside_lcfs):
         """Plot rectangular, iota-profile, and polar diagnostics for one flux surface."""
         th_in, r_in = flux_surfaces[surf_index]
-        r_in = r_in[~np.isnan(r_in)]
-        th_in = th_in[~np.isnan(th_in)]
+        finite = np.isfinite(th_in) & np.isfinite(r_in)
+        th_in, r_in = th_in[finite], r_in[finite]
 
         points_tr_magAxis = axisShift(th_in, r_in, *mag_axis).T
 
@@ -308,10 +302,10 @@ class FluxCalculator:
         # Plot thera-r Poincare points
         ax_rect.scatter(points_tr_magAxis.T[0]*180.0/np.pi, points_tr_magAxis.T[1], color='k', s=0.25, linewidths=0.0)
 
-        # Overlay the spline fit used for integration.
+        # Overlay the Fourier fit used for integration.
         if self.valid_surfs[surf_index][phi_index]:
             for i in range(0, num_subsets[surf_index]):
-                ax_rect.scatter(spline_tr_magAxis[i].T[0]*180.0/np.pi, spline_tr_magAxis[i].T[1], s=0.5, linewidths=0.05)
+                ax_rect.scatter(points_mag[i].T[0]*180.0/np.pi, points_mag[i].T[1], s=0.5, linewidths=0.05)
 
 
         if np.isfinite(iota_values[surf_index]):
@@ -347,7 +341,7 @@ class FluxCalculator:
 
 
     def finalize_plotting(self, fig, ax_rect, ax_hist, ax_polar, phi_deg, path=None):
-        """Format, save, and close the plot for one toroidal angle."""
+        """Format and save the plot for one toroidal angle."""
         fig.suptitle(r'Toroidal Angle $\phi={}\degree$'.format(int(phi_deg)), fontsize=12, x=0.18, y=0.98)
         # rectangular plot
         ax_rect.set_ylim(0, 0.19)
@@ -376,208 +370,88 @@ class FluxCalculator:
                         labels=['', '5cm', '', '10cm', '', '15cm', ''], angle=0, fontsize=4)
 
         self.log.info('Plotting Flux Surfaces @ phi={}'.format(phi_deg))
-        try:
-            if path is None:
-                self.simIO.saveFig(self.plot_subdir + '/Splines_{:03d}deg.png'.format(int(phi_deg)), dpi=300)
-            else:
-                fig.savefig(path, dpi=300)
-        finally:
-            plt.close(fig)
+        if path is None:
+            self.simIO.saveFig(self.plot_subdir + '/Splines_{:03d}deg.png'.format(int(phi_deg)), dpi=300)
+        else:
+            fig.savefig(path, dpi=300)
 
 
     def find_axis(self, theta_vals: np.ndarray, r_vals: np.ndarray, field: Mesh) -> np.ndarray:
-        """Computes the geometric center (axis) of a set of points in (r, theta) coordinates.
-
-        The function filters NaNs from the input arrays, converts the remaining(r, theta)
-        points to Cartesian coordinates, and calculates the averages to determine the axis.
-        The axis is then converted back to (theta, r) coordinates.
-
-        Args:
-            theta_vals (np.ndarray): Array of theta values (angles in radians).
-            r_vals (np.ndarray): Array of r values (radial distances).
-            field (Mesh): Mesh object with attribute R0, used for coordinate transformations.
-
-        Returns:
-            axis_thetar (np.ndarray): Array containing the axis position in (theta, r) coordinates.
-        """
-
-        r_vals = r_vals[~np.isnan(r_vals)]
-        theta_vals = theta_vals[~np.isnan(theta_vals)]
-        theta_vals[theta_vals < 0.0] += 2*np.pi # ensure all theta values are positive for averaging
-
-        # Vectorized coordinate transformation instead of loop
-        coords_3d = np.array([RTP_to_XYZ(np.array([r, theta, 0.0]), field.R0) for r, theta in zip(r_vals, theta_vals)])
-
-        axis_xyz = np.mean(coords_3d, axis=0)
-        axis_thetar = XYZ_to_RTP(axis_xyz, field.R0)[1::-1]
-
-        # find the indices of all theta_vals within 20 degrees of axis_thetar[0]
-        theta_bins = np.deg2rad(20.0)  # 20 degree in radians
-        dtheta_to_axis = np.minimum(np.abs(theta_vals - axis_thetar[0]), 2 * np.pi - np.abs(theta_vals - axis_thetar[0]))
-        theta_indices = np.where(dtheta_to_axis < theta_bins)[0]
-
-        # Compute the average radius for the selected indices
-        axis_thetar[1] = np.mean(r_vals[theta_indices])
-
-        return axis_thetar
+        """Return the poloidal Cartesian centroid as (theta, minor radius)."""
+        finite = np.isfinite(r_vals) & np.isfinite(theta_vals)
+        if not np.any(finite):
+            raise ValueError("Cannot estimate an axis without finite Poincaré intersections")
+        radius, theta = r_vals[finite], theta_vals[finite]
+        x = np.mean(radius * np.cos(theta))
+        z = np.mean(radius * np.sin(theta))
+        return np.array([np.arctan2(z, x) % (2*np.pi), np.hypot(x, z)])
 
 
-    def find_subsets(self, theta_r_pts, mag_axis):
-        """Split a low-order rational surface into its island subsets.
-
-        Iota is the average poloidal winding per toroidal transit. Consecutive
-        points in a saved Poincare plane are consecutive toroidal transits, so
-        a surface near p/q visits its q islands cyclically. Striding the ordered
-        data by q therefore separates the island subsets.
-
-        Args:
-            theta_r_pts (np.ndarray): Ordered points in (theta, r) coordinates,
-                relative to the magnetic axis.
-            mag_axis (np.ndarray): Magnetic axis position in (theta, r)
-                coordinates, relative to the geometric axis.
-
-        Returns:
-            split_data (list): List of arrays containing the split data points wrt to magnetic axis.
-            found_centers (np.ndarray): Array of found centers wrt to magnetic axis for each subset.
-            iota (float): Measured rotational transform.
-            rational_value (float): Matched low-order rational iota, or NaN.
-            wrapped_flag (bool): False; retained for plotting compatibility.
-        """
+    def find_subsets(self, points):
+        """Use time-ordered winding and stride q to identify localized p/q island lobes."""
         from fractions import Fraction
 
-        if self.max_subsets < 1:
-            raise ValueError("MAX_SUBSETS must be a positive integer.")
+        transits = len(points) - 1
+        origin = np.zeros((1, 2))  # Unsplit contours use the magnetic axis.
+        if transits < 1:
+            return [points], origin, np.nan, np.nan
+        theta = np.unwrap(points[:, 0])
+        iota = abs(theta[-1] - theta[0]) / (2*np.pi*transits)
+        rational = Fraction(float(iota)).limit_denominator(self.max_subsets)
+        q = rational.denominator
+        if q == 1 or abs(iota - float(rational)) > 0.5/transits:
+            return [points], origin, iota, np.nan
 
-        wrapped_flag = False
-
-        def unsplit_surface():
-            unique_indices = np.unique(theta_r_pts[:, 0], return_index=True)[1]
-            surface_points = theta_r_pts[unique_indices]
-            surface_points = surface_points[np.argsort(surface_points[:, 0])]
-            return [surface_points], np.atleast_2d(mag_axis[:2])
-
-        toroidal_transits = len(theta_r_pts) - 1
-        if toroidal_transits < 1:
-            split_data_magAxis, found_centers = unsplit_surface()
-            return split_data_magAxis, found_centers, np.nan, np.nan, wrapped_flag
-
-        theta = theta_r_pts[:, 0]
-        radius = theta_r_pts[:, 1]
-        x = radius*np.cos(theta)
-        z = radius*np.sin(theta)
-        surface_center_x = 0.5*(x.min() + x.max())
-        surface_center_z = 0.5*(z.min() + z.max())
-        surface_center_theta = np.arctan2(surface_center_z, surface_center_x)
-        surface_center_radius = np.hypot(surface_center_x, surface_center_z)
-
-
-        surface_theta = axisShift(theta, radius, surface_center_theta, surface_center_radius)[0]
-        unwrapped_theta = np.unwrap(surface_theta)
-        
-        iota = abs((unwrapped_theta[-1] - unwrapped_theta[0]) / (2*np.pi*toroidal_transits))
-        rational_iota = Fraction(float(iota)).limit_denominator(self.max_subsets)
-        num_sets = rational_iota.denominator
-        rational_value = rational_iota.numerator / num_sets
-        iota_tolerance = 0.5 / toroidal_transits
-
-        if num_sets == 1 or abs(iota - rational_value) > iota_tolerance:
-            split_data_magAxis, found_centers = unsplit_surface()
-            return split_data_magAxis, found_centers, iota, np.nan, wrapped_flag
-
-        split_data_magAxis = [
-            np.array(theta_r_pts[offset::num_sets], copy=True) for offset in range(num_sets)
-        ]
-
-        if any(len(subset_points) <= 3 for subset_points in split_data_magAxis):
-            split_data_magAxis, found_centers = unsplit_surface()
-            return split_data_magAxis, found_centers, iota, np.nan, wrapped_flag
-
-        found_centers = np.zeros([num_sets, 2])
-        for subset_index, subset_points in enumerate(split_data_magAxis):
-            found_centers[subset_index] = self.find_axis(subset_points[:, 0], subset_points[:, 1], self.field)
-            split_data_magAxis[subset_index] = subset_points[np.argsort(subset_points[:, 0])]
-
-        return split_data_magAxis, found_centers, iota, rational_value, wrapped_flag
+        groups = [points[offset::q] for offset in range(q)]
+        for group in groups:
+            # A near-rational regular loop can also give q subsequences. Each
+            # island must occupy less than a half-turn about the magnetic axis.
+            if len(group) <= 3:
+                return [points], origin, iota, np.nan
+            angles = np.sort(group[:, 0] % (2*np.pi))
+            if np.diff(np.r_[angles, angles[0] + 2*np.pi]).max() <= np.pi:
+                return [points], origin, iota, np.nan
+        centers = np.array([self.find_axis(*group.T, self.field) for group in groups])
+        return groups, centers, iota, float(rational)
 
 
     def identify_surface_subsets(self, flux_surfaces, mag_axis):
-        """
-        Processes a range of flux surfaces to identify and analyze magnetic islands.
-
-        For each flux surface in the specified range, this method:
-        - Shifts the origin of (r, theta) coordinates to the magnetic axis.
-        - Calculates iota from the ordered Poincare crossings.
-        - Splits low-order rational surfaces by striding the ordered crossings.
-        - Computes mean radii for each subset.
-        - Identifies the island (subset) with the smallest mean radius among surfaces with multiple subsets.
-
-        Args:
-            flux_surfaces (list of tuple): List where each element is a tuple (theta_array, r_array) representing a flux surface.
-            mag_axis (array-like): Coordinates of the magnetic axis (e.g., [x, y]).
-
-        Returns:
-            smallest_island_index (int): Index of the flux surface containing the smallest-radius island among those with multiple islands.
-            num_subsets (np.ndarray): Array of the number of subsets found for each surface.
-            split_data_magAxis (list): List of lists containing subset data wrt to magnetic axis for each surface.
-            surface_axes_magAxis (list): List of local centers wrt to magnetic axis for each subset in each surface.
-            iota_data (tuple): Measured iota, matched rational iota, and wrap
-                flags for each surface, used for diagnostics and plotting.
-        """
-        num_subsets = np.zeros(self.nsurfaces, dtype=int)
-        set_mean_rads = np.zeros(self.nsurfaces)
-        split_data_magAxis = [0]*self.nsurfaces
-        surface_axes_magAxis = [0]*self.nsurfaces
-        iota_values = np.full(self.nsurfaces, np.nan)
-        rational_iotas = np.full(self.nsurfaces, np.nan)
-        wrap_flag = [0]*self.nsurfaces
-        for surf_index in range(self.lcfs_index, self.nsurfaces):
-            th_in, r_in = flux_surfaces[surf_index]
-            finite = np.isfinite(th_in) & np.isfinite(r_in)
-            th_in = th_in[finite]
-            r_in = r_in[finite]
-            # shift origin of r, theta coords from geo center to mag axis
-            pts_tr_magAxis = axisShift(th_in, r_in, *mag_axis).T
-
-            # Find subsets and local centers. Returned points are in the magnetic-axis frame.
-            output = self.find_subsets(pts_tr_magAxis, mag_axis)
-            iota_values[surf_index], rational_iotas[surf_index] = output[2:4]
-            wrap_flag[surf_index] = output[-1]
-
-            # initialize split_data with data w.r.t. magnetic axis
-            split_data_magAxis[surf_index], surface_axes_magAxis[surf_index] = output[:2]
-            num_subsets[surf_index] = len(split_data_magAxis[surf_index])
-
-            # loop through subsets
-            subset_mean_rads = np.zeros(num_subsets[surf_index])
-            for subset_index in range(num_subsets[surf_index]):
-                subset_points = split_data_magAxis[surf_index][subset_index]
-                if num_subsets[surf_index] > 1:
-                    rad_toSpline = axisShift(
-                        subset_points[:, 0],
-                        subset_points[:, 1],
-                        *surface_axes_magAxis[surf_index][subset_index],
-                    )[1]
-                else:
-                    rad_toSpline = subset_points[:, 1]
-                subset_mean_rads[subset_index] = np.mean(rad_toSpline)
-            set_mean_rads[surf_index] = np.mean(subset_mean_rads)
-
-        # find the index of the islands of smallest radius
-        island_indices = np.where(num_subsets > 1)[0]
+        """Choose the smallest mean lobe radius as each island chain's center reference."""
+        subsets = [[] for _ in flux_surfaces]
+        centers = [[] for _ in flux_surfaces]
+        iota = np.full(self.nsurfaces, np.nan)
+        rational = np.full(self.nsurfaces, np.nan)
+        mean_radii = {}
         self.smallest_island_indices = {}
-        for subset_count in np.unique(num_subsets[island_indices]):
-            matching_indices = island_indices[num_subsets[island_indices] == subset_count]
-            self.smallest_island_indices[subset_count] = matching_indices[
-                np.argmin(set_mean_rads[matching_indices])
-            ]
-        if island_indices.size > 0: smallest_island_index = island_indices[np.argmin(set_mean_rads[island_indices])]
-        else: smallest_island_index = self.nsurfaces - 1  #If no islands found, return the last surface index
+        for surface in range(self.lcfs_index, self.nsurfaces):
+            theta, radius = flux_surfaces[surface]
+            finite = np.isfinite(theta) & np.isfinite(radius)
+            points = axisShift(theta[finite], radius[finite], *mag_axis).T
+            groups, axes, iota[surface], rational[surface] = self.find_subsets(points)
+            subsets[surface], centers[surface] = groups, axes
+            q = len(groups)
+            if q > 1:
+                if surface == self.nsurfaces - 1:
+                    raise ValueError("The innermost launch must supply one magnetic-axis reference, found an island chain")
+                mean_radii[surface] = np.mean([axisShift(*group.T, *axis)[1].mean()
+                                              for group, axis in zip(groups, axes, strict=True)])
+                previous = self.smallest_island_indices.get(q)
+                if previous is None or mean_radii[surface] < mean_radii[previous]:
+                    self.smallest_island_indices[q] = surface
+        self.smallest_island_index = min(mean_radii, key=mean_radii.get, default=self.nsurfaces - 1)
+        return subsets, centers, iota, rational
 
-        if np.any(np.isnan(surface_axes_magAxis[smallest_island_index])):
-            print('NaN detected in smallest island centers!!!!')
-            print(f'{surface_axes_magAxis[smallest_island_index]=}' )
-        iota_data = (iota_values, rational_iotas, wrap_flag)
-        return smallest_island_index, num_subsets, split_data_magAxis, surface_axes_magAxis, iota_data
+
+    @staticmethod
+    def match_island_centers(current, reference):
+        """Match chronological lobe offsets one-to-one by distance in the poloidal plane."""
+        def xy(centers):
+            theta, radius = centers.T
+            return np.column_stack((radius*np.cos(theta), radius*np.sin(theta)))
+
+        delta = xy(current)[:, None] - xy(reference)[None, :]
+        _, order = linear_sum_assignment(np.linalg.norm(delta, axis=2))
+        return reference[order]
 
 
     def init_plotting(self):
@@ -597,214 +471,22 @@ class FluxCalculator:
         return fig, ax_rect, ax_hist, ax_polar
 
 
-    def integrate_flux(self, spline_parms, spline_axis, phi, field, err_abs=1e-5, err_rel=1e-3):
+    @staticmethod
+    def integrate_flux(contour, center, phi, field, err_abs=1e-5, err_rel=1e-3):
+        """Integrate signed B_phi over a local polar contour, in webers.
+
+        center is (theta radians, radius metres) relative to the geometric axis.
+        phi increases clockwise. The area element uses the local radial variable.
         """
-        Integrates the total toroidal flux contained within the given spline, defined relative to the specified center.
+        sin_phi, cos_phi = np.sin(phi), np.cos(phi)
 
-        Args:
-            spline_parms (tuple): Spline parameters as returned by `scipy.interpolate.splrep`. w.r.t. spline_axis
-            spline_axis (array-like): The (theta, r) coordinates of the spline's center. (relative to the geometric axis)
-            phi (float): Toroidal angle (in radians) at which to evaluate the flux.
-            field (Mesh): Mesh object providing the `interpField` method for magnetic field interpolation.
-            err_abs (float, optional): Absolute error tolerance for integration. Defaults to 1e-5.
-            err_rel (float, optional): Relative error tolerance for integration. Defaults to 1e-3.
+        def integrand(r, theta):
+            geo_theta, geo_r = axisShift(theta, r, center[0] + np.pi, center[1])
+            b = field.interpField(np.array([geo_r, geo_theta, phi]), Cart=False)[0]
+            return -r * (b[0]*sin_phi + b[1]*cos_phi)
 
-        Returns:
-            float: Scalar value of the toroidal flux for the (sub)set.
-        """
-        # integration helper functions
-        def flux_integrand(r, theta, phi, field, axis):
-            """Function to calculate the toroidal field times radius at a given point in space"""
-            geo_theta, geo_r = axisShift(theta, r, *axis)
-            geo_point = np.array([geo_r, geo_theta, phi])
-            bxy = field.interpField(geo_point, Cart=False)[0][:2]
-
-            # calculate the toroidal flux integrand: r*B_toroidal = r*( -Bx*sin(phi) - By*cos(phi) )
-            return -r*( bxy[0]*np.sin(phi) + bxy[1]*np.cos(phi) )
-
-        # define the upper radial bound of the integration
-        def hfun(theta): return splev(theta, spline_parms)
-
-        # integrate toroidal flux
-        spline_axis_rev = np.array(spline_axis, copy=True)
-        spline_axis_rev[0] += np.pi
-        PSI, abserr = dblquad(flux_integrand, 0., 2*np.pi,
-                            0.0, hfun, args=(phi, field, spline_axis_rev),
-                            epsabs=err_abs, epsrel=err_rel)
-
-        return float(PSI)
-
-
-    def shift_the_subcenters(self, surf_index, smallest_island_index, subset_centers, num_subsets, wrap_flag):
-        """Function performs tests to see if there is a misalignment of subset centers
-        between the smallest island set and the current island set. If so, it returns the
-        appropriate r and theta values to shift the data set to be relative to the smallest island subcenters """
-
-        smallest_centers = subset_centers[smallest_island_index]
-        these_centers = subset_centers[surf_index]
-
-        shifted_data = np.zeros([num_subsets, 2])
-        shifted_data = axisShift(*smallest_centers.T, *these_centers.T).T
-        dtheta_this_to_smallest = smallest_centers[0][0] - these_centers[0][0]
-        misalign_cond = abs(dtheta_this_to_smallest) > np.pi / 2.  # subset centers don't line up between current and smallest island subset
-
-        first_set_theta = smallest_centers[0][0]  # first set's dist. to 0
-        last_set_theta = 2*np.pi - smallest_centers[-1][0]  # last set's dist. to 0
-        proximity_cond = first_set_theta > last_set_theta
-
-        shift_flag = wrap_flag and proximity_cond and misalign_cond
-        if shift_flag:
-            for subset_index in range(num_subsets):
-                    shifted_data[subset_index] = axisShift(*smallest_centers[subset_index-1], *these_centers[subset_index])
-
-        return shifted_data, shift_flag
-
-
-    def spline_data(self, theta_pts: np.ndarray, rad_pts: np.ndarray, smoothing=1e-5):
-        """Create a smoothing spline fit of the data points.
-
-        This function constructs a cubic smoothing spline for the given (theta, radius) points.
-        To improve endpoint behavior and approximate periodicity, the data is extended at both
-        ends before fitting. The function returns the spline parameters as produced by `scipy.interpolate.splrep`.
-
-        Args:
-            theta_pts (np.ndarray): Array of theta values (angles in radians).
-            rad_pts (np.ndarray): Array of corresponding radius values.
-            smoothing (float, optional): Smoothing factor for the spline. Defaults to 1e-5.
-
-        Returns:
-            tuple: Spline parameters as returned by `scipy.interpolate.splrep`, including the
-            tuple (t, c, k), the sum of squared residuals, a flag indicating failure, and a message.
-        """
-
-        valid_mask = ~(np.isnan(theta_pts) | np.isnan(rad_pts))
-        theta_valid = theta_pts[valid_mask]
-        rad_valid = rad_pts[valid_mask]
-
-        if len(theta_valid) <= 3:
-            return None, None, True, "Not enough points for cubic spline (need > 3)"
-        # copy data to both ends for pseudo-periodicity (smooth spline endpoints)
-        append_length = int(len(theta_valid)/2)
-
-        th_A = theta_valid[append_length:-1] - 2*np.pi
-        th_B = theta_valid[1:append_length] + 2*np.pi
-        theta_spl = np.concatenate((th_A, theta_valid, th_B))
-
-        rad_A = rad_valid[append_length:-1]
-        rad_B = rad_valid[1:append_length]
-        rad_spl = np.concatenate((rad_A, rad_valid, rad_B))
-
-        spline_rep = splrep(theta_spl, rad_spl, k=3, s=smoothing, per=False, full_output=1, quiet=1)
-
-        return spline_rep
-
-
-    def fit_and_integrate_surface_subsets(self, subset_data, subset_centers, surf_index,
-                      smallest_island_index, num_subsets, wrap_flag,
-                      mag_axis_rev, phi_deg):
-        """
-    Loop through subsets of a flux surface, fit spline, calculate flux, and generate
-        regularly-spaced points evaluated on the spline fit.
-
-        Args:
-            subset_data (list): List of data arrays for each subset of each surface.
-            subset_centers (list): List of center coordinates for each subset of each surface.
-            surf_index (int): Index of the current flux surface.
-            smallest_island_index (int): Index of the smallest island subset.
-            num_subsets (int): Number of subsets for the current flux surface.
-            wrap_flag (list): List of flags indicating if wrapping is needed for each surface.
-            mag_axis_rev (tuple): Magnetic axis coordinates for reverse axis shift.
-            phi_deg (float): Phi angle in degrees.
-
-        Returns:
-            splined_tr_GeoAxis (np.ndarray): Regularly-spaced points in geometric coordinates.
-            splined_tr_MagAxis (np.ndarray): Regularly-spaced points in magnetic axis coordinates.
-            subset_flux_list (list): List of flux values for each subset.
-            subCenters_geo (np.ndarray): Centers of subsets in geometric coordinates.
-            valid_surface (bool): Flag indicating if the surface is valid for interpolationn.
-        """
-
-        radius_evals_locAxis = np.zeros([num_subsets, self.ntheta])
-        splined_tr_MagAxis   = np.zeros([num_subsets, self.ntheta, 2])
-        splined_tr_GeoAxis   = np.zeros([num_subsets, self.ntheta, 2])
-        subCenters_geo       = np.zeros([num_subsets, 2])
-        theta_gens = np.linspace(2*np.pi/self.ntheta, 2*np.pi, self.ntheta)
-
-        # align current island subsets with the smallest island reference set
-        if num_subsets > 1:
-            reference_island_index = self.smallest_island_indices[num_subsets]
-            shifted_subcenters, shiftint = self.shift_the_subcenters(surf_index, reference_island_index,
-                                                                     subset_centers, num_subsets, wrap_flag[surf_index] )
-        else: shiftint = 0
-        # loop through subsets to spline, calculate flux, create regularly-spaced points
-        subset_flux_list = []
-        for subset_idx in range(num_subsets):
-            current_center = subset_centers[surf_index][subset_idx]
-            current_data = np.array(subset_data[surf_index][subset_idx], copy=True)
-
-            # shift data points from [rel. to magaxis] to [rel. to the centers of the smallest islands]
-            if num_subsets > 1:
-                current_data = axisShift(current_data[:, 0], current_data[:, 1], *current_center).T
-                current_data = axisShift(current_data[:, 0], current_data[:, 1], *shifted_subcenters[subset_idx]).T
-
-                current_data = current_data[np.argsort(current_data[:, 0])]
-                current_center = subset_centers[reference_island_index][subset_idx-shiftint]
-                subCenters_geo[subset_idx][:] = axisShift(*current_center, *mag_axis_rev)
-            else:
-                subCenters_geo[subset_idx] = current_center
-
-            # fit spline to the current subset.
-            surface_spline_params, res, fail, msg = self.spline_data(*current_data.T, smoothing=self.smooth_fctr)
-
-            if fail > 0:
-                self.log.info('\t(B)Surface #{} NOT A VALID SURFACE!!! Residual: {}'.format(surf_index, res) )
-                self.log.info('\tSurface #{}, fail: {}\tmsg: {}'.format(surf_index, bool(fail), msg) )
-                continue
-            self.log.info( '\t(B)Surface #{} valid. Residual: {:.3e}'.format(surf_index, res) )
-            # integrate an amount of toroidal field bounded by the flux surface [Tesla*m^2]
-            this_flux = self.integrate_flux(surface_spline_params, subCenters_geo[subset_idx],
-                                            phi_deg*np.pi/180, self.field, err_abs=self.integrate_epsabs,
-                                            err_rel=self.integrate_epsrel)
-            subset_flux_list += [this_flux]
-
-            # create a set of regularly-spaced points evaluated on the spline fit
-            current_theta_gens = (theta_gens + current_center[0]) % (2*np.pi)
-            radius_evals_locAxis[subset_idx] = splev(current_theta_gens, surface_spline_params)
-            # shift island subsets back into the magnetic axis frame
-            if num_subsets > 1:
-                shift_r = current_center[1]
-                shift_theta = current_center[0] + np.pi
-                splined_tr_MagAxis[subset_idx] = axisShift(current_theta_gens,
-                                                           radius_evals_locAxis[subset_idx],
-                                                           shift_theta, shift_r,).T
-            else:
-                splined_tr_MagAxis[subset_idx, :, 0] = current_theta_gens
-                splined_tr_MagAxis[subset_idx, :, 1] = radius_evals_locAxis[subset_idx]
-
-            # shift r, theta back relative to geometric axis
-            splined_tr_GeoAxis[subset_idx] = axisShift(
-                splined_tr_MagAxis[subset_idx, :, 0],
-                splined_tr_MagAxis[subset_idx, :, 1],
-                *mag_axis_rev,
-            ).T
-
-        return splined_tr_GeoAxis, splined_tr_MagAxis, subCenters_geo, subset_flux_list, len(subset_flux_list) == num_subsets
-
-
-    def surface_validation(self, surf_index, phi_index, spline_tr_magAxis, n_subsets, spline_lcfs_magaxis):
-        """Mark a surface invalid if its spline geometry is unphysical (negative radii or extension beyond LCFS)."""
-
-        if n_subsets == 1:
-            has_negative_radius = np.any(spline_tr_magAxis[:,:,1] < 0.0)
-            delta_radius_to_lcfs = spline_lcfs_magaxis[0,:,1] - spline_tr_magAxis[0,:,1]
-            extends_beyond_lcfs = np.any(delta_radius_to_lcfs <= 0.0)
-            if has_negative_radius or extends_beyond_lcfs:
-                self.valid_surfs[surf_index][phi_index] = False # not a valid surface for interpolation
-                self.log.info( '\t(A)Surface #{} NOT A VALID SURFACE!!!'.format(surf_index) )
-
-        elif np.any(spline_tr_magAxis[:,:,1] < 0.0):
-            self.valid_surfs[surf_index][phi_index] = False # not a valid surface for interpolation
-            self.log.info( '\t(A)Surface #{} NOT A VALID SURFACE!!!'.format(surf_index) )
+        flux, _ = dblquad(integrand, 0.0, 2*np.pi, 0.0, contour, epsabs=err_abs, epsrel=err_rel)
+        return float(flux)
 
 
     def run(self):

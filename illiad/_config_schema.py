@@ -131,7 +131,9 @@ PROFILE = {
     "FLUX": {
         "PRODUCT": (flux_product, "fields"),
         "LCFS_INDEX": (nullable(index), None), "NPHI": (planes, 20), "NTHETA": (count, 180),
-        "MAX_SUBSETS": (count, 4), "SPLINE_SMOOTHING": (nonnegative, 1e-6),
+        "MAX_SUBSETS": (count, 4), "FOURIER_MODES": (count, 8),
+        "FOURIER_REGULARIZATION": (nonnegative, 1e-6),
+        "FOURIER_MAX_GAP_DEG": (bounded(number, positive=True, maximum=360), 90.0),
         "INTEGRATE_EPSABS": (positive, 1e-2), "INTEGRATE_EPSREL": (positive, 1e-2),
         "PLOT_ALL": (boolean, True), "BIG_MESH": (boolean, True),
     },

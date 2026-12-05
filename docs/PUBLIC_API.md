@@ -106,6 +106,13 @@ For a new exponent on an existing gridded profile, call
 dimensionless array. `FluxGradientor.electric_field(scalar, lcfs_reader=...)`
 takes the prepared array directly. Its optional LCFS reader returns
 `(theta_rad, radius_m)` for a target angle in degrees when masking is enabled.
+For a geometric fit in Python,
+`illiad.flux.fourier.fit_fourier_contour(theta, radius, *, modes, regularization, max_gap)`
+accepts local radians and metres, with the gap limit in radians. It returns a
+callable contour with coefficients in `[a0, a1, b1, ..., aM, bM]` order.
+`FluxCalculator.integrate_flux(contour, center, phi, field, err_abs, err_rel)`
+integrates the signed toroidal flux in webers. The center is vessel-relative
+`(theta_rad, radius_m)` and the toroidal angle is in computational radians.
 The [profile contract](IO_ARCHITECTURE.md#flux-profile) gives the file names,
 units, coordinate conventions, and an example.
 
@@ -116,8 +123,8 @@ units, coordinate conventions, and an example.
 | Input/output location | `ANLYS_DIR`, `ANLYS_SUBDIR`, `FIELD_FILE_TOR`, `FIELD_FILE_HEL` |
 | Magnetic configuration | `CURRENT_TOR`, `CURRENT_HEL`, `CONFIG_TOR`, `CONFIG_HEL`, `ENABLE_ERRFIELD` |
 | Surface sampling | `LCFS_INDEX`, `NPHI`, `NTHETA`, optional `PHI_GENs` |
-| Flux integration | `MAX_SUBSETS`, `SMOOTH_FCTR`, `INTEGRATE_EPSABS`, `INTEGRATE_EPSREL` |
-| Retained legacy inputs | `ISLAND_ALGORITHM`, `HIST_BINS` |
+| Flux integration | `MAX_SUBSETS`, `FOURIER_MODES`, `FOURIER_REGULARIZATION`, `FOURIER_MAX_GAP_DEG`, `INTEGRATE_EPSABS`, `INTEGRATE_EPSREL` |
+| Retained legacy inputs | `ISLAND_ALGORITHM`, `HIST_BINS`, `SMOOTH_FCTR` |
 | Diagnostics | `PLOT_ALL`, `BIG_MESH` |
 
 When `PHI_GENs` is absent or `null`, positive `NPHI` produces
@@ -129,7 +136,8 @@ Poincare surface, matches low-order rationals with denominators no greater
 than `MAX_SUBSETS`, and splits matched chains by striding the crossing array.
 This permits distinct island-chain subset counts in one run.
 `ISLAND_ALGORITHM` and `HIST_BINS` remain accepted and logged for existing
-inputs but do not control the active detector.
+inputs but do not control the active detector. The flat CLI accepts the retired
+`SMOOTH_FCTR` and logs that the Fourier fit ignores it.
 
 ### `flux_grad_inputs.example.json`
 

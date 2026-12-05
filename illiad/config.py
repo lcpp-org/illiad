@@ -202,7 +202,7 @@ def _inactive(section, supplied, keys, name, reason):
 
 def _flux(config, raw, base, available, detected, nplanes):
     flux = config["FLUX"]
-    flux["SURFACE_FIT"] = "spline"
+    flux["SURFACE_FIT"] = "fourier"
     if flux["LCFS_INDEX"] is None:
         flux["LCFS_INDEX"] = detected
     selected = flux["LCFS_INDEX"]
