@@ -4,6 +4,7 @@
     "PROFILE": "EXAMPLE_PROFILE"
   },
   "FLUX": {
+    "PRODUCT": "fields",
     "LCFS_INDEX": null,
     "NPHI": 20,
     "NTHETA": 180,
@@ -11,7 +12,8 @@
   },
   "INTERPOLATION": {
     "NPHI": 360,
-    "MODE": "3d"
+    "MODE": "3d",
+    "ALPHA": 1.0
   },
   "GRADIENT": {
     "FILTER_OUTSIDE_LCFS": true,

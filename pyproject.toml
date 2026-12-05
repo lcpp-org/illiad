@@ -77,6 +77,7 @@ Repository = "https://github.com/lcpp-org/illiad"
 [project.scripts]
 illiad-fieldsolver = "illiad.cli.fieldsolver:main"
 illiad-poincare = "illiad.cli.poincare:main"
+illiad-flux-profile = "illiad.cli.flux_profile:main"
 illiad-flux-calc = "illiad.cli.flux_calc:main"
 illiad-flux-grad = "illiad.cli.flux_grad:main"
 illiad-sol-trace = "illiad.cli.sol_trace:main"

@@ -1,5 +1,6 @@
 """Electric-field generation from the interpolated flux gradient."""
 
+import logging
 import os
 import numpy as np
 import matplotlib.pyplot as plt
@@ -56,7 +57,7 @@ class FluxGradientor:
     """
 
 
-    def __init__(self, IO_handler, b_hidra, input_params):
+    def __init__(self, IO_handler, b_hidra, input_params, *, logger=None):
         """Initialize the FluxGradientor.
 
         Args:
@@ -65,13 +66,14 @@ class FluxGradientor:
             input_params (dict): Dictionary of flux calculation input parameters.
         """
         self.simIO = IO_handler
+        self.log = IO_handler.log if IO_handler is not None else logger or logging.getLogger(__name__)
         self.field = b_hidra
         self.input_params = input_params
 
         # Input parameters
-        self.anlys_subdir = input_params['ANLYS_SUBDIR']
+        self.anlys_subdir = input_params.get('ANLYS_SUBDIR', '')
         self.plot_subdir = os.path.join(self.anlys_subdir, 'Efield')
-        self.output_file_name = input_params['OUTPUT_FILE_NAME']
+        self.output_file_name = input_params.get('OUTPUT_FILE_NAME', 'default')
         self.input_field_name = input_params.get('INPUT_FIELD_NAME')
         self.phi_gens = input_params['PHI_GENs']
         self.lcfs_index = input_params['LCFS_INDEX']
@@ -110,7 +112,7 @@ class FluxGradientor:
 
 
 
-    def calculate_gradients(self):
+    def calculate_gradients(self, scalar=None):
         """Calculate the RTP components of -grad(flux).
 
         Stores:
@@ -122,22 +124,25 @@ class FluxGradientor:
         # GRADIENT CALCULATION: remember to divide by the coordinate scale factors:
         # gradF = [dF/dr] * R_HAT + [(1/r) * dF/dtheta] * THETA_HAT
         #       + [(1/(R0+r*cos(theta))) * dF/dphi] * PHI_HAT
-        density_grid = self.load_density_data()
+        if scalar is None:
+            scalar = self.load_density_data()
+        if scalar.shape != (len(self.phi_gens), len(self.thetas), len(self.rads)):
+            raise ValueError("Gradient input must have shape (phi, theta, radius)")
         phi_radians = np.radians(np.asarray(self.phi_gens, dtype=np.float64))
-        self.simIO.log.info(
+        self.log.info(
             "## Starting flux gradient calculation with radian angular coordinates "
             "and periodic centered differences. ##"
         )
         flux_gradient_toroidal = _periodic_centered_difference(
-            density_grid, phi_radians, axis=0
+            scalar, phi_radians, axis=0
         )
         flux_gradient_poloidal = _periodic_centered_difference(
-            density_grid, self.thetas, axis=1
+            scalar, self.thetas, axis=1
         )
         flux_gradient_radial = np.gradient(
-            density_grid, self.rads, axis=2, edge_order=2
+            scalar, self.rads, axis=2, edge_order=2
         )
-        self.simIO.log.info("## Flux gradient calculation complete. ##")
+        self.log.info("## Flux gradient calculation complete. ##")
 
         # Calculate RTP basis vectors and apply the Jacobian factors to get the physical gradient in each direction
         flux_grad_radial = -flux_gradient_radial  # E = -grad[V]
@@ -148,7 +153,7 @@ class FluxGradientor:
         flux_grad_toroidal = -flux_gradient_toroidal / (
             self.field.R0 + self.grid_rad * np.cos(self.grid_theta)
         )
-        self.simIO.log.info(f'{flux_grad_radial.shape=}')
+        self.log.info(f'{flux_grad_radial.shape=}')
         self.flux_grad_radial = flux_grad_radial
         self.flux_grad_poloidal = flux_grad_poloidal
         self.flux_grad_toroidal = flux_grad_toroidal
@@ -164,7 +169,7 @@ class FluxGradientor:
         return self.simIO.loadNumpyData(input_field_name, mmap_mode='r')
 
 
-    def filter_gradients(self):
+    def filter_gradients(self, lcfs_reader=None):
         """
         Apply the optional legacy exterior-gradient mask.
 
@@ -179,7 +184,12 @@ class FluxGradientor:
         """
         # set all points outside the LCFS to zero
         for phi_index, phi_gen_deg in enumerate(self.phi_gens):
-            th_in, r_in = self.load_poincare_data(phi_gen_deg)
+            if lcfs_reader is None:
+                th_in, r_in = self.load_poincare_data(phi_gen_deg)
+            else:
+                th_in, r_in = lcfs_reader(phi_gen_deg)
+                finite = np.isfinite(th_in) & np.isfinite(r_in)
+                th_in, r_in = th_in[finite], r_in[finite]
 
             for theta_index, this_theta in enumerate(self.thetas):
                 # find the index of the value in lcfs_points[0] closest to this_theta
@@ -247,6 +257,16 @@ class FluxGradientor:
         self.efield_xyz_array_linear[2] = Ez_linear.reshape(self.efield_xyz_array_linear[2].shape)
 
 
+    def electric_field(self, scalar, *, lcfs_reader=None):
+        """Return Cartesian -grad(scalar) on (component, r, theta, phi)."""
+        self.build_coordinate_grid()
+        self.calculate_gradients(scalar)
+        if self.legacy_filter_exterior:
+            self.filter_gradients(lcfs_reader)
+        self.convert_gradient_to_xyz()
+        return self.efield_xyz_array_linear
+
+
     def save_and_plot_data(self):
         """Save the XYZ field array gradient plots."""
         self.simIO.saveNumpyData(self.efield_xyz_array_linear, self.anlys_subdir + '/Efield_' + self.output_file_name + '.npy')
@@ -259,7 +279,7 @@ class FluxGradientor:
             self.output_phi_plots(phi_gen_deg, self.flux_grad_poloidal[phi_index], 'poloidal', self.plot_subdir, self.simIO, colortest, -100.0, 100.0)
             self.output_phi_plots(phi_gen_deg, self.flux_grad_toroidal[phi_index], 'toroidal', self.plot_subdir, self.simIO, colortest, -30.0, 30.0)
 
-        self.simIO.log.info("## Flux gradienting complete. ##")
+        self.log.info("## Flux gradienting complete. ##")
 
 
     def output_phi_plots(self, phi_deg, data, name, subdir, output_handler, colormap='inferno', plotmin=None, plotmax=None):
@@ -290,13 +310,13 @@ class FluxGradientor:
         self.build_coordinate_grid()
         self.calculate_gradients()
         if self.legacy_filter_exterior:
-            self.simIO.log.warning(
+            self.log.warning(
                 "Applying legacy exterior-gradient mask beyond the LCFS plus "
                 f"{self.gradient_filter_buffer:g} m"
             )
             self.filter_gradients()
         else:
-            self.simIO.log.info(
+            self.log.info(
                 "Exterior-gradient masking disabled; retaining the interpolated "
                 "field through the SOL and wall"
             )

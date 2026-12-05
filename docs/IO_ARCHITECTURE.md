@@ -4,8 +4,8 @@
 implement stage paths, exclusive stage creation, parent manifest checks and
 manifest publication. The Python API in `illiad.config` resolves nested JSON,
 stage defaults and selective inheritance. The installed Poincaré command produces a v2 magnetic stage.
-The installed flux and Boris commands still require their legacy inputs and
-products. Their v2 workflow integrations are pending.
+The installed flux-profile command produces a v2 profile beneath it. Boris
+workflow integration is pending.
 
 ## Stage Directories
 
@@ -198,8 +198,8 @@ in any direction fails the entire stage.
 the coordinate filename relative to `data/`. Flux can inherit the detected
 index or select another available launch index. For a reconstruction count
 `M` dividing the magnetic count `N`, reconstruction plane `j` reads magnetic
-file index `(j + 1) * (N // M) - 1`. A flux fit must check the number and
-distribution of usable crossings on its selected rows and planes.
+file index `(j + 1) * (N // M) - 1`. The spline fitter consumes the ordered
+crossings on the selected planes.
 
 Malformed configuration and missing or incompatible basis files fail preflight
 before stage creation. An existing target requires an explicit `--rerun` and
@@ -216,7 +216,7 @@ Readers should require the completed manifest before opening numerical files.
 | `INTERPOLATION` profile | `MODE="3d"` (also `"2d"`), `ALPHA=1.0`, `GUESS_PHI_INDEX=-3` (rank in the sorted reconstruction profiles), `INV_SURF_INDICES=[]`, `DEBUG=true` (show the chosen profile plot). |
 | `INTERPOLATION` RBF | `RBF_KERNEL="multiquadric"`, `RBF_NEIGHBORS=128` (null uses all points), `RBF_SMOOTHING=1.0`, `RBF_EPSILON=1000.0`, `RBF_QUERY_BATCH_SIZE=512`. Other supported kernels are linear, thin_plate_spline, cubic, quintic, inverse_multiquadric, inverse_quadratic and gaussian. |
 | `INTERPOLATION` 3-D fit only | `RBF_PHI_HALF_WINDOW=2`, `RBF_PHI_SCALE=0.72` m per radian, `RBF_POINTS_PER_SURFACE_PER_PHI=72`. The full window must fit the available magnetic source planes. |
-| `GRADIENT` | `FILTER_OUTSIDE_LCFS=true`. When enabled, `FILTER_BUFFER_M` defaults to 0.005 m. Optional `INPUT_FIELD_FILE` supplies an existing scalar array for the gradient and skips the fit. Only the interpolation grid count applies in that case. |
+| `GRADIENT` | `FILTER_OUTSIDE_LCFS=true`. When enabled, `FILTER_BUFFER_M` defaults to 0.005 m. Optional `INPUT_FIELD_FILE` supplies an existing scalar array for the gradient and skips the fit. Only the interpolation grid count applies in that case. `INPUT_FIELD_UNITS` accepts `"normalized"` (default) or `"volts"` for a supplied potential. |
 
 Both profile products record `FLUX.SURFACE_FIT="spline"` as read-only provenance.
 `FLUX.SPLINE_SMOOTHING` sets the nonnegative FITPACK residual budget for the
@@ -229,12 +229,67 @@ electric-field target planes. Reconstruction and transport emitters select
 discrete Poincaré planes, so their counts must divide the magnetic plane count.
 Interpolation targets sample one spacing through 360° inclusive and can exceed
 360 planes. For example, 180 magnetic planes support 20 reconstruction planes
-and a 360-plane target grid. PR #7 must decouple the legacy interpolator's
-crossing-file lookup and the exterior mask's LCFS lookup from target angles
-before running such profiles. Reconstruction-only inputs omit the
-interpolation and gradient sections. Arbitrary plane lists are outside this
-schema because the current interpolator infers uniform reconstruction angles
-when it maps between grids of different lengths.
+and a 360-plane target grid. Source and target angles use computational degrees
+clockwise, from one plane spacing through 360° inclusive.
+Reconstruction-only inputs omit both interpolation and gradient sections.
+
+#### Profile products
+
+Run `illiad-flux-profile --inputs input_files/v2_flux_profile.example.json`.
+Products live in `output/<NAME>/profiles/<PROFILE>/data/`. The stage writes
+figures in `plots/`, run details in `logs/flux_profile.log`, and publishes one
+completed manifest after all requested calculations and writes succeed.
+`FLUX.PLOT_ALL` enables per-plane diagnostics. The flux-by-surface figure
+and the fitted mode's selected-profile figure are saved independently.
+
+| File | Quantity and axis order |
+| --- | --- |
+| `toroidal_flux.npy` | Enclosed toroidal flux Φ in Wb, summed over fitted subsets, indexed by (launch surface, reconstruction plane). The established normalization fills exterior rows with the selected LCFS value and clips each column to [0, ΦLCFS]. |
+| `psi_norm.npy` | Dimensionless Ψnorm = Φ / ΦLCFS on the same grid. The denominator is local to the selected plane and must be positive. Launch rows run from outside inward. The LCFS and exterior have value 1. |
+| `valid_surfaces.npy`, `reconstruction_phi_deg.npy` | Boolean fit validity in the same surface order, and the actual saved magnetic angles for the selected planes. Exterior rows are invalid. |
+| `centers.npy`, `smallest_island_index.npy` | Centers in (surface, plane, subset, [theta radians, minor radius m]) order. The first center of the final launch row is the axis used by interpolation. The per-plane island reference index falls back to the final row on planes without islands. |
+| `surface_points.npy` or `lcfs_points.npy` | Fitted coordinates (surface, plane, point, [theta, r]) with `BIG_MESH=true`. Otherwise only the LCFS (plane, point, [theta, r]) is saved. Subset samples are consecutive and unused point slots are NaN. |
+| `psi_norm_grid.npy`, `profile.npy` | Fitted fields mode adds the unshaped grid and ψ = 1 − Ψnorm^ALPHA. Both are float64 (target phi, theta, radius). |
+| `supplied_potential.npy` | With `GRADIENT.INPUT_FIELD_FILE`, the supplied real scalar replaces the RBF and shaping steps. The stage saves its float64 values and records the units. |
+| `electric_xyz.npy` | Both field methods write the Cartesian negative gradient in float64 (X/Y/Z component, radius, theta, target phi) order. |
+
+The interpolator preserves the historical profile ranking by summed inward
+flux (1 − Ψnorm), the selected plane's validity mask, and an explicit magnetic
+axis sample (Ψnorm = 0). In 2-D mode, off-plane targets linearly blend the
+bracketing poloidal RBF fits, including across the seam. In 3-D mode a
+wrapped magnetic-plane window is centered on the nearest source and the RBF
+is evaluated at the actual target angle. At the geometric axis, the
+interpolator retains the poloidal mean of the repaired first radial shell.
+Radial nodes include zero and the vessel radius. Poloidal nodes start at
+one spacing and end at 2π.
+
+The RBF can extrapolate outside [0, 1]. The saved grid retains these values.
+Fractional alpha on negative values raises an error identifying the domain
+problem. The optional exterior mask zeros the electric field beyond the
+nearest magnetic plane's selected LCFS plus the configured radial buffer.
+It leaves the scalar intact.
+
+For an alpha scan, reuse a completed fitted grid directly in Python:
+
+```python
+import numpy as np
+from illiad.flux import shape_profile
+from illiad.manifest import read_manifest
+
+result = read_manifest(profile_paths)["results"]
+raw = np.load(profile_paths.data / result["NORMALIZED_GRID_FILE"])
+psi = shape_profile(raw, alpha=2.0)
+```
+
+For the normal profile, physical potential is V = V₀ψ. The saved vector
+is −∇ψ in m⁻¹. Transport scales it by the signed plasma potential V₀ in
+volts, and scales the normalized density shape ψ by its own density
+amplitude. The two references are `FIELD_FILE_ELECTRIC` and
+`FIELD_FILE_DENSITY` in the results. A supplied normalized potential follows
+the same voltage convention. A supplied potential in volts produces V/m
+directly. Its transport multiplier must be one. A supplied potential produces
+no density reference. Transport with ion-ion collisions then needs an
+explicit density field.
 
 ### Ion transport
 
@@ -299,9 +354,8 @@ Counts require JSON integers. Inheritance checks stage and schema version,
 completion, identity, metadata consistency, surface membership, plane
 coordinates and file readability. The magnetic stage publishes completion after all
 output workers finish and the workflow saves the coordinate array and
-connection-length plot. The future flux and transport workflows must verify usable crossings for the requested fits,
-field array axis order, shapes, extents and periodicity, including
-compatibility of external overrides with the chosen profile. The scalar field layout is (phi, theta, r)
+connection-length plot. The future transport workflow must check field grid compatibility,
+including axis order, extents and periodicity of any overrides. The scalar field layout is (phi, theta, r)
 and the electric field layout is (XYZ component, r, theta, phi). Boris reuses
 magnetic interpolation weights and sector indices for full-torus plasma fields.
 A list of valid metadata values alone cannot establish these array properties.
@@ -379,21 +433,15 @@ supplies effective settings, including inherited values, defaults, derived
 settings and resolved input paths. Results can include a detected or selected
 LCFS index. Numerical arrays belong in `data/`.
 
-The following workflow example assumes the magnetic parent already has a
-completed manifest. The workflow supplies the calculation and verification
-functions. Its verification returns the selected index and applicable field
-references after checking the products.
+A profile runs against its completed magnetic parent:
 
 ```python
-from illiad.manifest import read_manifest, start_stage
 from illiad.config import resolve_config
+from illiad.manifest import read_manifest
+from illiad.workflows.flux import run_flux_profile
 
 profile = resolve_config("inputs/flux_LCFS32.json", "flux_profile")
-with start_stage(profile.paths, profile.configuration) as attempt:
-    calculate_profile(profile)
-    results = verify_profile_products(profile)
-    attempt.mark_complete(results)
-
+results = run_flux_profile(profile)
 metadata = read_manifest(profile.paths)
 ```
 
@@ -449,11 +497,6 @@ leave the archive in place and start the stage with `rerun=True`. To restore the
 previous run, first confirm it completed, keep writers stopped, move any partial
 target aside, and restore the archived stage directory as a unit to its original
 path. This keeps the manifest paired with the products it describes.
-
-**Open decision for PR #7.** Define the files and numerical checks needed to
-publish each `FLUX.PRODUCT` as complete. In particular, establish whether an
-external gradient input also qualifies as the normalized density field for
-Boris. A completed producer must identify each field's role explicitly.
 
 Experimental SOL tracing and stitching, new background-plasma models and the
 NVIDIA Warp implementation are outside the initial JOSS release. A later stage

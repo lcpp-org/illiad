@@ -1,5 +1,7 @@
 """Normalized-flux interpolation onto the field mesh."""
 
+from functools import lru_cache, partial
+import logging
 import gc
 import os
 import torch
@@ -23,6 +25,22 @@ def _surface_indices(indices):
 def _wrap_to_pi(angle):
     """Wrap an angle in radians to [-pi, pi)."""
     return (angle + np.pi) % (2*np.pi) - np.pi
+
+
+def nearest_plane(source_phi, target_deg):
+    """Index of the nearest magnetic plane in periodic computational degrees."""
+    return int(np.argmin(np.abs((source_phi - target_deg + 180) % 360 - 180)))
+
+
+def source_plane_indices(source_phi, target_deg, mode, half_window=1):
+    """Magnetic plane indices contributing to one target on a periodic grid."""
+    if mode == "2d":
+        right = int(np.searchsorted(source_phi, target_deg)) % len(source_phi)
+        if source_phi[right] == target_deg or len(source_phi) == 1:
+            return (right,)
+        return ((right - 1) % len(source_phi), right)
+    center = nearest_plane(source_phi, target_deg)
+    return (center + np.arange(-half_window, half_window + 1)) % len(source_phi)
 
 
 def _surface_points(thetas, rads, max_points=None):
@@ -69,9 +87,22 @@ def _axis_point_at_phi(axis_array, phi_deg, axis_phi_gens=None):
     return np.array([np.mod(np.arctan2(v, u), 2*np.pi), np.hypot(u, v)])
 
 
+def shape_profile(psi_norm, alpha=1.0):
+    """Evaluate 1 - Psi_norm**alpha on a saved or in-memory flux grid."""
+    if not np.isfinite(alpha) or alpha <= 0:
+        raise ValueError("ALPHA must be positive and finite")
+    psi_norm = np.asarray(psi_norm)
+    if not float(alpha).is_integer() and np.any(psi_norm < 0):
+        raise ValueError("Fractional ALPHA is undefined for negative interpolated normalized flux")
+    if not np.isfinite(psi_norm).all():
+        raise ValueError("Interpolated normalized flux contains nonfinite values")
+    with np.errstate(over="raise", invalid="raise"):
+        return 1.0 - psi_norm**alpha
+
+
 class FluxInterpolator:
-    """Classs to handle interpolation of the normalized flux profiles onto the field mesh."""
-    def __init__(self, IO_handler, b_hidra, input_params):
+    """Class to handle interpolation of the normalized flux profiles onto the field mesh."""
+    def __init__(self, IO_handler, b_hidra, input_params, *, source_phi=None, plane_reader=None, logger=None):
         """
         Initialize the flux calculator.
 
@@ -81,14 +112,18 @@ class FluxInterpolator:
             input_params (dict): Dictionary of flux calculation input parameters.
         """
         self.simIO = IO_handler
+        self.log = IO_handler.log if IO_handler is not None else logger or logging.getLogger(__name__)
         self.field = b_hidra
         self.input_params = input_params
 
         # Input parameters
-        self.anlys_subdir = input_params["ANLYS_SUBDIR"]
+        self.anlys_subdir = input_params.get("ANLYS_SUBDIR", "")
         self.plot_subdir = os.path.join(self.anlys_subdir, "nfield")
         self.lcfs_index = input_params["LCFS_INDEX"]
         self.phi_gens = input_params["PHI_GENs"]
+        self.source_phi = np.asarray(self.phi_gens if source_phi is None else source_phi)
+        self.plane_reader = plane_reader
+        self.axis_label = 1.0  # Legacy input is the inward profile.
         self.alpha = input_params.get("ALPHA", 1.0)
         self.guess_phi_index = input_params.get("GUESS_PHI_INDEX", None)
         self.inv_surf_indices = _surface_indices(input_params.get("INV_SURF_INDICES", []))
@@ -185,7 +220,7 @@ class FluxInterpolator:
             self.profile_phi_gens = np.linspace(
                 360.0 / profile_nphi, 360.0, profile_nphi
             )
-            self.simIO.log.info(
+            self.log.info(
                 "Mapping upstream flux/axis data from "
                 f"{profile_nphi} planes onto {len(self.phi_gens)} output planes"
             )
@@ -219,6 +254,11 @@ class FluxInterpolator:
         # shift the profile to prescribe nonzero value at LCFS (Not currently used)
         self.shifted_flux_norm = self.set_lcfs_value + self.total_flux_norm * (1.0 - self.set_lcfs_value)
 
+        self.linear_flux_array = linear_flux_array
+        self._select_mask()
+
+
+    def _select_mask(self):
         # if valid_surface has shape (surface, phi), select the chosen phi profile
         # if it already has shape (surface,), leave it alone
         if self.valid_surface.ndim == 2:
@@ -228,27 +268,43 @@ class FluxInterpolator:
         self.valid_surface[:self.lcfs_index] = False
         self.valid_surface[self.inv_surf_indices] = False
 
-        self.linear_flux_array = linear_flux_array
         self.profile_select_str = '"Best" flux profile, at phi={:03d} deg'.format(
             int(self.profile_phi_gens[self.best_phi_index])
         )
-        self.simIO.log.info(self.profile_select_str)
+        self.log.info(self.profile_select_str)
 
-        self.simIO.log.info(f'Valid Surfaces: {self.valid_surface}')
+        self.log.info(f'Valid Surfaces: {self.valid_surface}')
+
+
+    def interpolate_normalized(self, psi_norm, valid, centers, reconstruction_phi):
+        """Fit outward normalized flux labels on indexed magnetic crossing planes."""
+        self.n_surfaces = len(psi_norm)
+        self.profile_phi_gens = self.axis_phi_gens = reconstruction_phi
+        self.axis_array = centers[-1]
+        self.valid_surface = valid
+        # Preserve the historical rank by summed inward profile.
+        rank = self.guess_phi_index if self.guess_phi_index is not None else -min(5, psi_norm.shape[1])
+        self.best_phi_index = np.argsort(np.nansum(1.0 - psi_norm, axis=0))[rank]
+        self.linear_flux_array = psi_norm[:, self.best_phi_index]
+        self._select_mask()
+        self.axis_label = 0.0
+        self.plane_sample_cache.clear()
+        self.perform_interpolation()
+        return self.interpolated_surface_parm.detach().cpu().numpy()
+
+
+    def selected_profile_figure(self):
+        """Plot the selected plane's surface labels in launch order."""
+        fig, ax = plt.subplots()
+        ax.bar(range(len(self.linear_flux_array)), self.linear_flux_array)
+        ax.set(xlabel="Launch surface index", ylabel="Normalized flux" if self.axis_label == 0 else "Profile",
+               title=self.profile_select_str)
+        ax.grid(True)
+        return fig
 
 
     def save_best_flux_profile(self):
-        """Saves plot of the "best" flux profile.
-
-        If DEBUG is enabled , the plot is also displayedad.
-        """
-
-        fig, ax = plt.subplots()
-        ax.bar(range(len(self.linear_flux_array)), self.linear_flux_array)
-        ax.set_xlabel('Surface Index')
-        ax.set_ylabel('Flux')
-        ax.grid(True)
-        ax.set_title(self.profile_select_str)
+        fig = self.selected_profile_figure()
         self.simIO.saveFig(self.plot_subdir + '/Best_Flux_Profile.png', dpi=300)
         if self.debug:
             plt.show()
@@ -287,16 +343,42 @@ class FluxInterpolator:
                 dtype=query_points_2d.dtype,
             ),
         ))
-        for phi_index, phi_deg in enumerate(self.phi_gens):
+        fit_2d = lru_cache(maxsize=2)(partial(self._fit_plane_2d, query_points=query_points_2d,
+                                          grid_shape=grid_shape))
+        for phi_index in range(len(self.phi_gens)):
             interpolated_angle = self.interpolate_one_phi(
-                phi_index, grid_shape, query_points_2d, query_points_3d
+                phi_index, grid_shape, query_points_2d, query_points_3d, fit_2d=fit_2d
             )
-
             # Skip theta=0 row because it was only added for interpolation periodicity.
             self.interpolated_surface_parm[phi_index] = interpolated_angle[1:]
 
             if phi_index % 10 == 0:
                 gc.collect()
+
+
+    def _fit_plane_2d(self, index, query_points, grid_shape):
+        points, values = self._interpolation_sources_2d(index)
+        return self._fit_rbf(points, values, query_points, grid_shape)
+
+
+    def interpolate_one_phi(self, phi_index, grid_shape, query_points_2d, query_points_3d, *, fit_2d=None):
+        """Evaluate one target angle, reusing bracketing 2-D fits in a sweep."""
+        phi_deg = self.phi_gens[phi_index]
+        if self.interpolation_mode == "2d":
+            if fit_2d is None:
+                fit_2d = partial(self._fit_plane_2d, query_points=query_points_2d, grid_shape=grid_shape)
+            indices = source_plane_indices(self.source_phi, phi_deg, "2d")
+            if len(indices) == 1:
+                angle = fit_2d(indices[0]).clone()
+            else:
+                left, right = indices
+                span = (self.source_phi[right] - self.source_phi[left]) % 360
+                weight = ((phi_deg - self.source_phi[left]) % 360) / span
+                angle = torch.lerp(fit_2d(left), fit_2d(right), float(weight))
+        else:
+            points, values = self._interpolation_sources_3d(phi_index)
+            angle = self._fit_rbf(points, values, query_points_3d, grid_shape)
+        return self._regularize_axis(angle, phi_deg)
 
 
     def _fit_rbf(self, source_points, source_values, query_points, grid_shape):
@@ -315,10 +397,8 @@ class FluxInterpolator:
             neighbors=neighbors,
             smoothing=self.rbf_smoothing,
             epsilon=self.rbf_epsilon,
+            device=device,
         )
-        # Work around torchrbf device placement: ensure internal tensors/buffers are on the same device.
-        interpolation = interpolation.to(device)
-        interpolation.smoothing = interpolation.smoothing.to(device)
 
         output_shape = (query_torch.shape[0], *values_torch.shape[1:])
         interpolated = torch.empty(
@@ -336,13 +416,13 @@ class FluxInterpolator:
 
     def _regularize_axis(self, interpolated_angle, phi_deg):
         """Apply the existing near-axis repair and poloidal axis average."""
-        # Repair zero values on the innermost finite-radius shell from the next
+        # Repair exterior-label values on the innermost finite-radius shell from the next
         # radial shell, then enforce a single poloidally averaged value at
         # rho=0. This removes unphysical angular variation at the coordinate
         # singularity while retaining the nearby interpolated radial profile.
         inner_shell = interpolated_angle[:, 1].clone()
         next_shell = interpolated_angle[:, 2]
-        invalid_inner = (~torch.isfinite(inner_shell)) | (inner_shell == 0)
+        invalid_inner = (~torch.isfinite(inner_shell)) | (inner_shell == 1.0 - self.axis_label)
         inner_shell[invalid_inner] = next_shell[invalid_inner]
         if not torch.all(torch.isfinite(inner_shell)):
             raise ValueError(
@@ -362,7 +442,7 @@ class FluxInterpolator:
 
     def _interpolation_sources_3d(self, phi_index):
         """Build periodic local source coordinates and labels for 3-D mode."""
-        nphi = len(self.phi_gens)
+        nphi = len(self.source_phi)
         window_size = 2*self.rbf_phi_half_window + 1
         if window_size > nphi:
             raise ValueError(
@@ -371,10 +451,9 @@ class FluxInterpolator:
             )
 
         target_phi = np.radians(self.phi_gens[phi_index])
-        offsets = np.arange(
-            -self.rbf_phi_half_window, self.rbf_phi_half_window + 1
+        source_indices = source_plane_indices(
+            self.source_phi, self.phi_gens[phi_index], "3d", self.rbf_phi_half_window
         )
-        source_indices = (phi_index + offsets) % nphi
         source_points = []
         source_values = []
 
@@ -395,28 +474,6 @@ class FluxInterpolator:
             source_values.append(values)
 
         return np.vstack(source_points), np.concatenate(source_values)
-
-    def interpolate_one_phi(
-        self, phi_index, grid_shape, query_points_2d, query_points_3d
-    ):
-        """Interpolate one target plane using the configured dimensionality."""
-        if self.interpolation_mode == "2d":
-            source_points, source_values = self._interpolation_sources_2d(
-                phi_index
-            )
-            query_points = query_points_2d
-        else:
-            source_points, source_values = self._interpolation_sources_3d(
-                phi_index
-            )
-            query_points = query_points_3d
-
-        interpolated_angle = self._fit_rbf(
-            source_points, source_values, query_points, grid_shape
-        )
-        return self._regularize_axis(
-            interpolated_angle, self.phi_gens[phi_index]
-        )
 
     def create_meshgrid(self):
         """Create the target mesh used by the RBF interpolator.
@@ -445,22 +502,25 @@ class FluxInterpolator:
 
     def load_plane_samples(self, phi_index, max_points=None):
         """Load and cache labeled Poincare samples for one toroidal plane."""
-        phi_index = int(phi_index) % len(self.phi_gens)
+        phi_index = int(phi_index) % len(self.source_phi)
         cache_key = (phi_index, max_points)
         if cache_key in self.plane_sample_cache:
             return self.plane_sample_cache[cache_key]
 
-        phi_deg = self.phi_gens[phi_index]
+        phi_deg = self.source_phi[phi_index]
         filename = 'Poincare_{:03.0f}.npy'.format(phi_deg)
-        flux_surfaces = self.simIO.loadNumpyData(filename, subdir="Poincare")
+        if self.plane_reader is None:
+            flux_surfaces = self.simIO.loadNumpyData(filename, subdir="Poincare")
+        else:
+            flux_surfaces = self.plane_reader(phi_index)
         axis_point = _axis_point_at_phi(
             self.axis_array, phi_deg, self.axis_phi_gens
         )
         point_blocks = [axis_point[None, :]]
-        value_blocks = [np.array([1.0])]
+        value_blocks = [np.array([self.axis_label])]
         for surface_index in range(self.lcfs_index, self.n_surfaces):
             if not self.valid_surface[surface_index]:
-                self.simIO.log.info(f'Skipping surface {surface_index} (not valid)')
+                self.log.info(f'Skipping surface {surface_index} (not valid)')
                 continue
 
             points = _surface_points(
@@ -531,4 +591,4 @@ class FluxInterpolator:
         self.save_best_flux_profile()
         self.perform_interpolation()
         self.save_interpolated_data()
-        self.simIO.log.info("## Flux interpolation complete. ##")
+        self.log.info("## Flux interpolation complete. ##")

@@ -1,5 +1,6 @@
 """Toroidal-flux calculation over reconstructed magnetic surfaces."""
 
+import logging
 import gc
 import os
 import numpy as np
@@ -25,7 +26,7 @@ mpl.rcParams.update({
 
 class FluxCalculator:
     """Class to handle toroidal flux calculation."""
-    def __init__(self, IO_handler, b_hidra, input_params):
+    def __init__(self, IO_handler, b_hidra, input_params, *, logger=None):
         """
         Initialize the flux calculator.
 
@@ -36,10 +37,11 @@ class FluxCalculator:
         """
 
         self.simIO = IO_handler
+        self.log = IO_handler.log if IO_handler is not None else logger or logging.getLogger(__name__)
         self.field = b_hidra
 
         # Input parameters
-        self.anlys_subdir = input_params['ANLYS_SUBDIR']
+        self.anlys_subdir = input_params.get('ANLYS_SUBDIR', '')
         self.plot_subdir = os.path.join(self.anlys_subdir, 'flux_calculator')
         self.lcfs_index = input_params['LCFS_INDEX']
         self.ntheta = input_params['NTHETA']
@@ -48,8 +50,9 @@ class FluxCalculator:
         self.smooth_fctr = input_params['SMOOTH_FCTR']
         self.integrate_epsabs = input_params['INTEGRATE_EPSABS']
         self.integrate_epsrel = input_params['INTEGRATE_EPSREL']
-        self.island_algorithm = input_params['ISLAND_ALGORITHM']
-        self.hist_bins = input_params['HIST_BINS']
+        # Retained attributes for callers of the legacy constructor.
+        self.island_algorithm = input_params.get('ISLAND_ALGORITHM')
+        self.hist_bins = input_params.get('HIST_BINS')
         self.plot_all = input_params['PLOT_ALL']
         self.big_mesh = input_params['BIG_MESH']
 
@@ -59,6 +62,7 @@ class FluxCalculator:
 
         # Main output arrays
         self.tot_flux_array = None
+        self.psi_norm = None
         self.total_flux_norm = None
         self.centers_array = None
         self.valid_surfs = None
@@ -68,7 +72,7 @@ class FluxCalculator:
         self.flat_point_meshes = None
 
 
-    def process_all_phi_angles(self):
+    def process_all_phi_angles(self, planes=None, *, plot_dir=None):
         """Process every toroidal angle requested in 'self.phi_gens'.
 
         For each toroidal angle, this method:
@@ -84,8 +88,11 @@ class FluxCalculator:
             'centers_array', 'valid_surfs', and the point mesh arrays.
         """
 
-        for phi_index, phi_deg in enumerate(self.phi_gens):
-            flux_surfaces = self.load_poincare_data(phi_deg)
+        if planes is None:
+            planes = (self.load_poincare_data(phi) for phi in self.phi_gens)
+        self.island_indices = []
+        for phi_index, (phi_deg, flux_surfaces) in enumerate(zip(self.phi_gens, planes, strict=True)):
+            self.log.info("Reconstructing plane %d at %g deg", phi_index, phi_deg)
             self.nsurfaces = len(flux_surfaces)
             if phi_index == 0:
                 self.init_output_arrays()
@@ -103,6 +110,7 @@ class FluxCalculator:
             first_loop_output = self.identify_surface_subsets(flux_surfaces, mag_axis)
             smallest_island_index, num_subsets, subset_data, subset_centers, iota_output = first_loop_output
             self.smallest_island_index = smallest_island_index
+            self.island_indices.append(smallest_island_index)
             # spline surfaces, calculate surface fluxes, validate fits, and store output data.
             surface_fluxes = self.process_surfaces_for_phi(phi_index, phi_deg, flux_surfaces, mag_axis,
                                         mag_axis_rev, smallest_island_index, num_subsets,
@@ -113,7 +121,8 @@ class FluxCalculator:
                 self.tot_flux_array[flux_index][phi_index] = np.sum(flux, axis=-1)
 
             if self.plot_all:
-                self.finalize_plotting(fig, ax_rect, ax_hist, ax_polar, phi_deg)
+                self.finalize_plotting(fig, ax_rect, ax_hist, ax_polar, phi_deg,
+                                       plot_dir / f"splines_{phi_index:04d}.png" if plot_dir else None)
 
             del flux_surfaces
             if phi_index % 5 == 0:
@@ -125,16 +134,19 @@ class FluxCalculator:
 
         Notes:
             Fluxes outside the LCFS are set equal to the LCFS flux before normalization.
-            The normalized profile is clipped to the range [0, 1], and surfaces outside
-            the LCFS are set to zero.
+            psi_norm is the outward flux ratio (one at and outside the LCFS).
+            total_flux_norm retains the legacy inward complement.
         """
 
-        self.tot_flux_array[:self.lcfs_index][:] = self.tot_flux_array[self.lcfs_index][:]
-        self.tot_flux_array = np.clip(self.tot_flux_array, 0.0, self.tot_flux_array[self.lcfs_index])
-        # Set range of data to be between 0 and 1, and set data outside of LCFS to be equal to the 0
-        self.total_flux_norm = 1 - self.tot_flux_array / self.tot_flux_array[self.lcfs_index]
-        self.total_flux_norm = np.clip(self.total_flux_norm, 0.0, 1.0)
-        self.total_flux_norm[:self.lcfs_index][:] = 0.0
+        edge = self.tot_flux_array[self.lcfs_index]
+        if not np.all(self.valid_surfs[self.lcfs_index]):
+            raise ValueError(f"Selected LCFS {self.lcfs_index} has an incomplete spline fit")
+        if not np.all(np.isfinite(edge) & (edge > 0)):
+            raise ValueError(f"Selected LCFS {self.lcfs_index} requires positive finite toroidal flux on each plane")
+        self.tot_flux_array[:self.lcfs_index] = edge
+        self.tot_flux_array = np.clip(self.tot_flux_array, 0.0, edge)
+        self.psi_norm = self.tot_flux_array / edge
+        self.total_flux_norm = 1.0 - self.psi_norm  # Legacy inward profile.
 
 
     def save_output(self):
@@ -146,24 +158,10 @@ class FluxCalculator:
         self.simIO.saveNumpyData(self.total_flux_norm, filename_fluxNorms)
         self.simIO.saveNumpyData(self.valid_surfs, filename_validSurfaces)
 
-        # plot a big array of fluxes
-        self.simIO.log.info('Plotting Flux v Surface Index...')
-        fig_post = plt.figure()
-        ax_psi = fig_post.add_subplot(211, ylabel='Toroidal Flux $\psi_{\phi}$\n$[g*m^2]$')
-        ax_norm = fig_post.add_subplot(212, xlabel='Surface index', ylabel='Surface Parameter $\hat{\psi}_n$')
-
-        for i in range(len(self.phi_gens)):
-            ax_psi.plot(self.tot_flux_array[:,i]*10_000, label='{:d}'.format(int(self.phi_gens[i])), linewidth=1)
-            ax_norm.plot(self.total_flux_norm.T[i], label='{:d}'.format(int(self.phi_gens[i])), linewidth=1)
-        ax_psi.set_title('Toroidal Angles $\phi[\degree]$', loc='right', fontsize=8)
-        ax_psi.set_ylim(0, 1.1*10_000*np.max(self.tot_flux_array))
-        ax_psi.grid(which='both', linestyle=':', linewidth=0.5)
-        ax_psi.legend(loc='upper right', fontsize=5,ncols=3)
-        ax_norm.set_ylim(0, 1.1)
-        ax_norm.grid(which='both', linestyle=':', linewidth=0.5)
-
+        fig_post = self.flux_figure()
         self.simIO.saveFig(self.plot_subdir + '/Flux_v_Surface.png', dpi=250)
-        self.simIO.log.info('Finished, LCFS=#{}, ISLAND AXIS=#{}'.format(self.lcfs_index, self.smallest_island_index))
+        plt.close(fig_post)
+        self.log.info('Finished, LCFS=#{}, ISLAND AXIS=#{}'.format(self.lcfs_index, self.smallest_island_index))
 
         # save the numpy arrays to individual files using simIO method
         for surf_index in range(self.lcfs_index, self.nsurfaces):
@@ -178,6 +176,26 @@ class FluxCalculator:
                 self.simIO.saveNumpyData(self.lcfs_flat_point, filename_pt_mesh)
 
 
+    def flux_figure(self, *, outward=False):
+        """Plot plane-by-plane flux and the requested normalization against launch index."""
+        fig_post = plt.figure()
+        ax_psi = fig_post.add_subplot(211, ylabel="Toroidal flux [Wb]")
+        ax_norm = fig_post.add_subplot(212, xlabel="Surface index",
+                                       ylabel="Normalized toroidal flux" if outward else "Inward profile")
+        normalized = self.psi_norm if outward else self.total_flux_norm
+        for i, phi in enumerate(self.phi_gens):
+            ax_psi.plot(self.tot_flux_array[:, i], label=f"{phi:g}", linewidth=1)
+            ax_norm.plot(normalized[:, i], linewidth=1)
+        ax_psi.set_title("Toroidal angles [deg]", loc="right", fontsize=8)
+        ax_psi.set_ylim(0, 1.1*np.max(self.tot_flux_array))
+        ax_psi.grid(which='both', linestyle=':', linewidth=0.5)
+        ax_psi.legend(loc='upper right', fontsize=5,ncols=3)
+        ax_norm.set_ylim(0, 1.1)
+        ax_norm.grid(which='both', linestyle=':', linewidth=0.5)
+
+        return fig_post
+
+
     def load_poincare_data(self, phi_deg):
         """Loads Poincare data for a specific toroidal angle."""
         filename = 'Poincare_{:03.0f}.npy'.format(phi_deg)
@@ -188,7 +206,6 @@ class FluxCalculator:
     def init_output_arrays(self):
         """Initializes the output arrays."""
         self.tot_flux_array = np.zeros([self.nsurfaces, len(self.phi_gens)])
-        self.total_flux_norm = np.zeros([self.nsurfaces, len(self.phi_gens)])
         self.centers_array = np.zeros([self.nsurfaces, len(self.phi_gens), self.max_subsets, 2])
         if self.big_mesh:
             self.flat_point_meshes = np.full([self.nsurfaces, len(self.phi_gens), self.ntheta*self.max_subsets, 2], np.nan)
@@ -251,7 +268,7 @@ class FluxCalculator:
 
             # flatten spline points for output storage and polar plotting
             total_npts = n_subsets * self.ntheta
-            surface_tr_points = points_tr_geoAxis.reshape((total_npts, 2), order='C', copy=True)
+            surface_tr_points = points_tr_geoAxis.reshape(total_npts, 2)
             surface_thetas = surface_tr_points.T[0]
             surface_radii = surface_tr_points.T[1]
             # store lcfs data
@@ -262,7 +279,7 @@ class FluxCalculator:
             # filter out wild fits
             lcfs_radii = axisShift(*lcfs_points.T, *mag_axis_rev)[1]
             surface_inside_lcfs = np.max(lcfs_radii) > np.max(surface_radii)
-            if surface_inside_lcfs and self.big_mesh:
+            if self.big_mesh and (surf_index == self.lcfs_index or surface_inside_lcfs):
                 self.flat_point_meshes[surf_index][phi_index][:total_npts] = surface_tr_points
 
             if self.plot_all:
@@ -329,9 +346,9 @@ class FluxCalculator:
             ax_polar.scatter(surface_centers_geoAxis[0], surface_centers_geoAxis[1], s=15, color='k', marker='x',  linewidths=0.5)
 
 
-    def finalize_plotting(self, fig, ax_rect, ax_hist, ax_polar, phi_deg):
+    def finalize_plotting(self, fig, ax_rect, ax_hist, ax_polar, phi_deg, path=None):
         """Format, save, and close the plot for one toroidal angle."""
-        fig.suptitle('Toroidal Angle $\phi={}\degree$'.format(int(phi_deg)), fontsize=12, x=0.18, y=0.98)
+        fig.suptitle(r'Toroidal Angle $\phi={}\degree$'.format(int(phi_deg)), fontsize=12, x=0.18, y=0.98)
         # rectangular plot
         ax_rect.set_ylim(0, 0.19)
         ax_rect.set_xlim(0, 360)
@@ -358,9 +375,14 @@ class FluxCalculator:
         ax_polar.set_rgrids([0.025, 0.05, 0.075, 0.1, 0.125, 0.15, 0.175],
                         labels=['', '5cm', '', '10cm', '', '15cm', ''], angle=0, fontsize=4)
 
-        self.simIO.log.info('Plotting Flux Surfaces @ phi={}'.format(phi_deg))
-        self.simIO.saveFig(self.plot_subdir + '/Splines_{:03d}deg.png'.format(int(phi_deg)), dpi=300)
-        plt.close()
+        self.log.info('Plotting Flux Surfaces @ phi={}'.format(phi_deg))
+        try:
+            if path is None:
+                self.simIO.saveFig(self.plot_subdir + '/Splines_{:03d}deg.png'.format(int(phi_deg)), dpi=300)
+            else:
+                fig.savefig(path, dpi=300)
+        finally:
+            plt.close(fig)
 
 
     def find_axis(self, theta_vals: np.ndarray, r_vals: np.ndarray, field: Mesh) -> np.ndarray:
@@ -581,7 +603,7 @@ class FluxCalculator:
 
         Args:
             spline_parms (tuple): Spline parameters as returned by `scipy.interpolate.splrep`. w.r.t. spline_axis
-            spline_axis (array-like): The (theta, r) coordinates of the spline's center. (w.r.t. magnetic axis)
+            spline_axis (array-like): The (theta, r) coordinates of the spline's center. (relative to the geometric axis)
             phi (float): Toroidal angle (in radians) at which to evaluate the flux.
             field (Mesh): Mesh object providing the `interpField` method for magnetic field interpolation.
             err_abs (float, optional): Absolute error tolerance for integration. Defaults to 1e-5.
@@ -593,7 +615,8 @@ class FluxCalculator:
         # integration helper functions
         def flux_integrand(r, theta, phi, field, axis):
             """Function to calculate the toroidal field times radius at a given point in space"""
-            geo_point = np.array([*axisShift(r, theta, *axis), phi])
+            geo_theta, geo_r = axisShift(theta, r, *axis)
+            geo_point = np.array([geo_r, geo_theta, phi])
             bxy = field.interpField(geo_point, Cart=False)[0][:2]
 
             # calculate the toroidal flux integrand: r*B_toroidal = r*( -Bx*sin(phi) - By*cos(phi) )
@@ -733,16 +756,13 @@ class FluxCalculator:
             # fit spline to the current subset.
             surface_spline_params, res, fail, msg = self.spline_data(*current_data.T, smoothing=self.smooth_fctr)
 
-            if fail:
-                valid_surface = False # not a valid surface for interpolation
-                self.simIO.log.info('\t(B)Surface #{} NOT A VALID SURFACE!!! Residual: {}'.format(surf_index, res) )
-                self.simIO.log.info('\tSurface #{}, fail: {}\tmsg: {}'.format(surf_index, bool(fail), msg) )
+            if fail > 0:
+                self.log.info('\t(B)Surface #{} NOT A VALID SURFACE!!! Residual: {}'.format(surf_index, res) )
+                self.log.info('\tSurface #{}, fail: {}\tmsg: {}'.format(surf_index, bool(fail), msg) )
                 continue
-            else:
-                self.simIO.log.info( '\t(B)Surface #{} valid. Residual: {:.3e}'.format(surf_index, res) )
-                valid_surface = True # valid surface for interpolation
+            self.log.info( '\t(B)Surface #{} valid. Residual: {:.3e}'.format(surf_index, res) )
             # integrate an amount of toroidal field bounded by the flux surface [Tesla*m^2]
-            this_flux = self.integrate_flux(surface_spline_params, np.array(current_center, copy=True),
+            this_flux = self.integrate_flux(surface_spline_params, subCenters_geo[subset_idx],
                                             phi_deg*np.pi/180, self.field, err_abs=self.integrate_epsabs,
                                             err_rel=self.integrate_epsrel)
             subset_flux_list += [this_flux]
@@ -768,7 +788,7 @@ class FluxCalculator:
                 *mag_axis_rev,
             ).T
 
-        return splined_tr_GeoAxis, splined_tr_MagAxis, subCenters_geo, subset_flux_list, valid_surface
+        return splined_tr_GeoAxis, splined_tr_MagAxis, subCenters_geo, subset_flux_list, len(subset_flux_list) == num_subsets
 
 
     def surface_validation(self, surf_index, phi_index, spline_tr_magAxis, n_subsets, spline_lcfs_magaxis):
@@ -780,11 +800,11 @@ class FluxCalculator:
             extends_beyond_lcfs = np.any(delta_radius_to_lcfs <= 0.0)
             if has_negative_radius or extends_beyond_lcfs:
                 self.valid_surfs[surf_index][phi_index] = False # not a valid surface for interpolation
-                self.simIO.log.info( '\t(A)Surface #{} NOT A VALID SURFACE!!!'.format(surf_index) )
+                self.log.info( '\t(A)Surface #{} NOT A VALID SURFACE!!!'.format(surf_index) )
 
         elif np.any(spline_tr_magAxis[:,:,1] < 0.0):
             self.valid_surfs[surf_index][phi_index] = False # not a valid surface for interpolation
-            self.simIO.log.info( '\t(A)Surface #{} NOT A VALID SURFACE!!!'.format(surf_index) )
+            self.log.info( '\t(A)Surface #{} NOT A VALID SURFACE!!!'.format(surf_index) )
 
 
     def run(self):

@@ -1,0 +1,223 @@
+"""Reconstruct and publish a v2 flux profile under a completed magnetic stage."""
+
+from contextlib import ExitStack, contextmanager
+from datetime import UTC, datetime
+from functools import partial
+import logging
+from pathlib import Path
+from time import perf_counter
+
+import matplotlib.pyplot as plt
+import numpy as np
+from tqdm import tqdm
+
+from ..config import ResolvedConfig
+from ..flux import FluxCalculator, FluxGradientor, FluxInterpolator, shape_profile
+from ..flux.interpolator import nearest_plane, source_plane_indices
+from ..manifest import read_manifest, start_stage
+from ..plotting import profile_field_figure
+from ..poincare_io import PHI_FILENAME, load_plane, load_plane_coordinates
+from ..stages import StageType
+from ._magnetic import load_field
+
+
+@contextmanager
+def _run_log(resolved):
+    started = perf_counter()
+    logger = logging.Logger("flux_profile")
+    handler = logging.FileHandler(resolved.paths.logs / "flux_profile.log", encoding="utf-8")
+    logger.addHandler(handler)
+    logger.info("Started %s\nStage %s\nInput %s", datetime.now(UTC).isoformat(),
+                resolved.paths.directory, resolved.input_file)
+    try:
+        yield logger
+    except BaseException:
+        logger.exception("Profile failed")
+        raise
+    else:
+        logger.info("Completed %s", datetime.now(UTC).isoformat())
+    finally:
+        logger.info("Elapsed %.3f s", perf_counter() - started)
+        handler.close()
+
+
+def _status(log, message):
+    print(message, flush=True)
+    log.info(message)
+
+
+def _save_figure(figure, path):
+    try:
+        figure.savefig(path, dpi=250)
+    finally:
+        plt.close(figure)
+
+
+def _plane_inputs(config, parent):
+    document = read_manifest(parent)
+    magnetic = document["configuration"]
+    result = document["results"]
+    if (config["MAGNETIC"] != magnetic["MAGNETIC"] or config["GEOMETRY"] != magnetic["GEOMETRY"]
+            or config["FLUX"]["LCFS_INDEX"] not in result["AVAILABLE_SURFACE_INDICES"]):
+        raise ValueError(f"Profile configuration conflicts with parent {parent.manifest}")
+    sampling = magnetic["SAMPLING"]
+    source = load_plane_coordinates(parent.data)
+    if (result.get("PHI_DEG_FILE") != PHI_FILENAME or result.get("NPLANES") != sampling["NPLANES"]
+            or not np.array_equal(source, sampling["PHI_DEG"])):
+        raise ValueError(f"Indexed Poincaré coordinates disagree with {parent.manifest}")
+    count = config["FLUX"]["NPHI"]
+    if len(source) % count:
+        raise ValueError("FLUX.NPHI must divide the magnetic plane count")
+    stride = len(source) // count
+    indices = np.arange(stride - 1, len(source), stride)
+    needed = set(indices)
+    if config["FLUX"]["PRODUCT"] == "fields":
+        gradient = config["GRADIENT"]
+        target = config["INTERPOLATION"]["PHI_DEG"]
+        if "INPUT_FIELD_FILE" not in gradient:
+            # RBF windows and bracketing 2-D fits use magnetic crossing planes.
+            fit = config["INTERPOLATION"]
+            for phi in target:
+                needed.update(source_plane_indices(source, phi, fit["MODE"], fit.get("RBF_PHI_HALF_WINDOW", 0)))
+        if gradient["FILTER_OUTSIDE_LCFS"]:
+            needed.update(nearest_plane(source, phi) for phi in target)
+
+    # Read only headers at preflight. Keep file descriptors bounded even for a
+    # fine magnetic grid; the interpolator caches the labeled samples it uses.
+    reader = partial(load_plane, parent.data, mmap_mode="r")
+    for index in sorted(needed):
+        plane = reader(index)
+        if not isinstance(plane, np.ndarray):
+            plane.close()
+            raise ValueError(f"Magnetic plane {index} requires a single NPY array")
+        if plane.ndim != 3 or plane.shape[:2] != (sampling["NLINES"], 2) or plane.dtype.kind != "f":
+            raise ValueError(f"Magnetic plane {index} must contain (launch surface, theta/r, hit)")
+    return source, indices, reader
+
+
+def _external_scalar(gradient, paths, shape):
+    if "INPUT_FIELD_FILE" not in gradient:
+        return None
+    path = Path(gradient["INPUT_FIELD_FILE"])
+    if path.is_relative_to(paths.directory):
+        raise ValueError(f"GRADIENT.INPUT_FIELD_FILE must survive profile replacement: {path}")
+    scalar = np.load(path, mmap_mode="r", allow_pickle=False)
+    if not isinstance(scalar, np.ndarray):
+        scalar.close()
+        raise ValueError(f"GRADIENT.INPUT_FIELD_FILE requires a single NPY array: {path}")
+    if scalar.shape != shape or scalar.dtype.kind not in "fiu":
+        raise ValueError(f"GRADIENT.INPUT_FIELD_FILE requires a real (phi, theta, radius) array of shape {shape}")
+    if not np.isfinite(scalar).all():
+        raise ValueError(f"Nonfinite potential in GRADIENT.INPUT_FIELD_FILE: {path}")
+    return np.asarray(scalar, dtype=np.float64)
+
+
+def _reconstruct(paths, settings, field, source, indices, read_plane, log):
+    phi = source[indices]
+    params = {**settings, "PHI_GENs": phi, "SMOOTH_FCTR": settings["SPLINE_SMOOTHING"]}
+    calc = FluxCalculator(None, field, params, logger=log)
+    _status(log, f"Reconstructing flux on {len(indices)} planes at LCFS {calc.lcfs_index}")
+    with tqdm(indices, desc="Reconstructing flux", unit="plane", disable=None) as bar:
+        calc.process_all_phi_angles((read_plane(i) for i in bar), plot_dir=paths.plots)
+    calc.normalize_fluxes()
+    _status(log, "Saving reconstructed flux and surface geometry")
+    np.save(paths.data / "toroidal_flux.npy", calc.tot_flux_array)
+    np.save(paths.data / "psi_norm.npy", calc.psi_norm)
+    np.save(paths.data / "valid_surfaces.npy", calc.valid_surfs)
+    np.save(paths.data / "centers.npy", calc.centers_array)
+    np.save(paths.data / "smallest_island_index.npy", calc.island_indices)
+    np.save(paths.data / "reconstruction_phi_deg.npy", phi)
+    mesh_file = "surface_points.npy" if calc.big_mesh else "lcfs_points.npy"
+    np.save(paths.data / mesh_file, calc.flat_point_meshes if calc.big_mesh else calc.lcfs_flat_point)
+    _save_figure(calc.flux_figure(outward=True), paths.plots / "flux_by_surface.png")
+    return calc, {
+        "SELECTED_LCFS_INDEX": calc.lcfs_index, "PRODUCT": settings["PRODUCT"], "ALPHA": None,
+        "TOROIDAL_FLUX_FILE": "toroidal_flux.npy", "NORMALIZED_FLUX_FILE": "psi_norm.npy",
+        "VALID_SURFACES_FILE": "valid_surfaces.npy", "CENTERS_FILE": "centers.npy",
+        "ISLAND_INDEX_FILE": "smallest_island_index.npy", "POINT_MESH_FILE": mesh_file,
+        "RECONSTRUCTION_PHI_FILE": "reconstruction_phi_deg.npy",
+    }
+
+
+def _fields(paths, config, field, source, read_plane, calc, scalar, results, log):
+    settings = config["INTERPOLATION"]
+    gradient = config["GRADIENT"]
+    target = settings["PHI_DEG"]
+    params = {"PHI_GENs": target, "LCFS_INDEX": calc.lcfs_index}
+    if scalar is None:
+        _status(log, f"Interpolating normalized flux on {len(target)} target planes")
+        fit = FluxInterpolator(None, field, {**settings, **params, "FLUX_INTERPOLATION_MODE": settings["MODE"]},
+                               plane_reader=read_plane, source_phi=source, logger=log)
+        raw = fit.interpolate_normalized(calc.psi_norm, calc.valid_surfs, calc.centers_array, calc.phi_gens)
+        np.save(paths.data / "psi_norm_grid.npy", raw)
+        fig = fit.selected_profile_figure()
+        if fit.debug:
+            plt.show()
+        _save_figure(fig, paths.plots / "selected_flux_profile.png")
+        scalar = shape_profile(raw, settings["ALPHA"])
+        results.update(ALPHA=settings["ALPHA"], NORMALIZED_GRID_FILE="psi_norm_grid.npy",
+                       PROFILE_PLANE_INDEX=int(fit.best_phi_index), FIELD_FILE_DENSITY="profile.npy")
+        scalar_file = "profile.npy"
+        del fit, raw  # Release cached source samples and the fit device grid before differentiation.
+    else:
+        scalar_file = "supplied_potential.npy"
+    units = gradient.get("INPUT_FIELD_UNITS", "normalized")
+    _status(log, f"Computing gradients of the prepared {units} potential")
+    grad = FluxGradientor(None, field, {
+        **params, "LEGACY_FILTER_GRADIENTS_OUTSIDE_LCFS": gradient["FILTER_OUTSIDE_LCFS"],
+        "GRADIENT_FILTER_BUFFER": gradient.get("FILTER_BUFFER_M", 0),
+    }, logger=log)
+
+    def lcfs_points(phi):
+        return read_plane(nearest_plane(source, phi))[calc.lcfs_index]
+
+    with np.errstate(over="raise", invalid="raise", divide="raise"):
+        electric = grad.electric_field(scalar, lcfs_reader=lcfs_points)
+    _status(log, "Saving scalar and Cartesian electric field")
+    np.save(paths.data / scalar_file, scalar)
+    np.save(paths.data / "electric_xyz.npy", electric)
+    if calc.plot_all:
+        grad.calculate_gradient_magnitude()
+        for i, phi in enumerate(target):
+            fig = profile_field_figure(grad, scalar[i], i, phi, units)
+            _save_figure(fig, paths.plots / f"fields_{i:04d}.png")
+    results.update(POTENTIAL_FILE=scalar_file, POTENTIAL_UNITS=units,
+                   FIELD_FILE_ELECTRIC="electric_xyz.npy",
+                   ELECTRIC_FIELD_UNITS="V/m" if units == "volts" else "1/m")
+
+
+def run_flux_profile(resolved: ResolvedConfig, *, rerun=False):
+    """Execute a resolved profile and return its published results."""
+    paths = resolved.paths
+    if paths.stage != StageType.FLUX_PROFILE:
+        raise ValueError("run_flux_profile requires a flux-profile configuration")
+    config = resolved.configuration
+    parent, = paths.ancestors
+    print(f"Loading Poincaré planes from {parent.data}", flush=True)
+    parent_manifest = parent.manifest.stat()
+    source, indices, read_plane = _plane_inputs(config, parent)
+    field = load_field(config, paths.directory)
+    fields = config["FLUX"]["PRODUCT"] == "fields"
+    scalar = None
+    if fields:
+        if min(field.nr, field.ntheta) < 3:
+            raise ValueError("Gradient differences require at least three radial and poloidal grid points")
+        scalar = _external_scalar(config["GRADIENT"], paths,
+                                  (config["INTERPOLATION"]["NPHI"], field.ntheta, field.nr))
+    with ExitStack() as logs, start_stage(paths, config, rerun=rerun) as attempt:
+        log = logs.enter_context(_run_log(resolved))
+        # A parent rerun could have completed during preflight. Once the new
+        # child exists, the stage lifecycle prevents replacement of its parent.
+        if parent.manifest.stat().st_ino != parent_manifest.st_ino:
+            raise ValueError(f"Magnetic parent changed during profile preflight: {parent.manifest}")
+        log.info("Parent %s (%d magnetic planes)", parent.directory, len(source))
+        for section in ("FLUX", "INTERPOLATION", "GRADIENT"):
+            if section in config:
+                log.info("%s %s", section, {k: v for k, v in config[section].items() if k != "PHI_DEG"})
+        log.info("Mesh: %d radial and %d poloidal nodes", field.nr, field.ntheta)
+        calc, results = _reconstruct(paths, config["FLUX"], field, source, indices, read_plane, log)
+        if fields:
+            _fields(paths, config, field, source, read_plane, calc, scalar, results, log)
+        log.info("Products in %s: %s\nFigures in %s", paths.data, results, paths.plots)
+        attempt.mark_complete(results)
+    return results

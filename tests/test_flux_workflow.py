@@ -1,0 +1,168 @@
+"""CPU profile publication on synthetic indexed circular magnetic surfaces."""
+
+import json
+import subprocess
+
+import numpy as np
+import pytest
+
+from illiad.config import resolve_config
+from illiad.manifest import read_manifest, start_stage
+from illiad.poincare_io import PHI_FILENAME, plane_path
+from illiad.workflows import flux
+
+
+@pytest.fixture
+def parent(tmp_path):
+    angles = np.arange(1, 13) * 2*np.pi / 60
+    basis = np.zeros((3, 5, 8, len(angles)))
+    basis[0], basis[1] = -np.sin(angles), -np.cos(angles)
+    np.save(tmp_path / "tor.npy", basis)
+    np.save(tmp_path / "hel.npy", 0*basis)
+    path = tmp_path / "magnetic.json"
+    path.write_text(json.dumps({
+        "ANALYSIS": {"NAME": "torus"},
+        "MAGNETIC": {"FIELD_FILE_TOR": "tor.npy", "FIELD_FILE_HEL": "hel.npy", "ENABLE_ERRFIELD": False},
+        "SAMPLING": {"NLINES": 4, "NPLANES": 6},
+    }))
+    magnetic = resolve_config(path, "magnetic", tmp_path)
+    phi = np.array(magnetic.configuration["SAMPLING"]["PHI_DEG"])
+    with start_stage(magnetic.paths, magnetic.configuration) as run:
+        np.save(magnetic.paths.data / PHI_FILENAME, phi)
+        theta = np.arange(32)*2*np.pi/32
+        for i, angle in enumerate(phi):
+            # Concentric circles about a slightly displaced magnetic axis.
+            radii = np.array([0.16, 0.12, 0.05 + i*0.002, 0.0])
+            xy = 0.015 + radii[:, None] * np.exp(1j*theta)
+            plane = np.stack((np.angle(xy) % (2*np.pi), np.abs(xy)), axis=1)
+            np.save(plane_path(magnetic.paths.data, i), plane)
+        run.mark_complete({"DETECTED_LCFS_INDEX": 0, "AVAILABLE_SURFACE_INDICES": [0, 1, 2, 3],
+                           "NPLANES": len(phi), "PHI_DEG_FILE": PHI_FILENAME})
+    return magnetic.paths
+
+
+def profile(tmp_path, name="core", *, product="fields", alpha=1, gradient=None, plot_all=False, big_mesh=True):
+    config = {"ANALYSIS": {"NAME": "torus", "PROFILE": name},
+              "FLUX": {"PRODUCT": product, "NPHI": 2, "NTHETA": 24, "MAX_SUBSETS": 1,
+                       "LCFS_INDEX": 1, "PLOT_ALL": plot_all, "BIG_MESH": big_mesh}}
+    if product == "fields":
+        config["GRADIENT"] = gradient or {"FILTER_OUTSIDE_LCFS": False}
+        config["INTERPOLATION"] = {"NPHI": 7}
+        if "INPUT_FIELD_FILE" not in config["GRADIENT"]:
+            config["INTERPOLATION"].update(ALPHA=alpha, GUESS_PHI_INDEX=-1, MODE="3d",
+                                           RBF_PHI_HALF_WINDOW=1, RBF_POINTS_PER_SURFACE_PER_PHI=8,
+                                           RBF_NEIGHBORS=12, DEBUG=False)
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(config))
+    return resolve_config(path, "flux_profile", tmp_path)
+
+
+def test_installed_reconstruction_and_rerun(parent, tmp_path):
+    cfg = profile(tmp_path, product="reconstruction")
+    def cli(*args):
+        return subprocess.run(["illiad-flux-profile", "--inputs", cfg.input_file, *args],
+                              cwd=tmp_path, capture_output=True, text=True, timeout=90)
+    run = cli()
+    assert run.returncode == 0, run.stderr
+    paths = cfg.paths
+    doc = read_manifest(paths)
+    assert doc["configuration"] == cfg.configuration
+    result = doc["results"]
+    assert result["PRODUCT"] == "reconstruction" and result["SELECTED_LCFS_INDEX"] == 1
+    assert "FIELD_FILE_ELECTRIC" not in result and result["ALPHA"] is None
+    assert paths.directory == parent.directory / "profiles/core"
+    raw = np.load(paths.data / result["NORMALIZED_FLUX_FILE"])
+    # Uniform toroidal B on each plane gives an area ratio; planes 2 and 5 were read.
+    np.testing.assert_allclose(raw, [[1, 1], [1, 1], [(0.054/0.12)**2, 0.25], [0, 0]], atol=2e-6)
+    np.testing.assert_array_equal(np.load(paths.data / result["RECONSTRUCTION_PHI_FILE"]), [180, 360])
+    np.testing.assert_array_equal(np.load(paths.data / result["VALID_SURFACES_FILE"]),
+                                  [[False]*2, [True]*2, [True]*2, [False]*2])
+    assert np.isfinite(np.load(paths.data / result["POINT_MESH_FILE"])[1]).all()
+    assert (paths.plots / "flux_by_surface.png").is_file()
+    assert cli().returncode != 0
+    assert cli("--rerun").returncode == 0
+    archive, = paths.output_root.glob(".illiad/torus/archive-*/torus/profiles/core/manifest.json")
+    assert json.loads(archive.read_text()) == doc
+
+
+def test_fields_and_alpha(parent, tmp_path):
+    fields = []
+    for alpha in (1, 2):
+        cfg = profile(tmp_path, f"alpha{alpha}", alpha=alpha)
+        result = flux.run_flux_profile(cfg)
+        assert result == read_manifest(cfg.paths)["results"]
+        assert result["ALPHA"] == alpha and result["ELECTRIC_FIELD_UNITS"] == "1/m"
+        data = cfg.paths.data
+        raw = np.load(data / result["NORMALIZED_GRID_FILE"])
+        scalar = np.load(data / result["POTENTIAL_FILE"])
+        np.testing.assert_allclose(scalar, 1 - raw**alpha)
+        assert scalar.shape == (7, 8, 5)
+        electric = np.load(data / result["FIELD_FILE_ELECTRIC"])
+        assert electric.shape == (3, 5, 8, 7)
+        assert result["FIELD_FILE_DENSITY"] == result["POTENTIAL_FILE"]
+        fields.append((raw, electric))
+    np.testing.assert_array_equal(fields[0][0], fields[1][0])
+    assert not np.allclose(fields[0][1], fields[1][1])
+
+
+def test_supplied_voltage_and_mask(parent, tmp_path):
+    r = np.linspace(0, 0.19, 5)
+    potential = np.broadcast_to(9*r*r, (7, 8, 5))
+    np.save(tmp_path / "V.npy", potential)
+    cfg = profile(tmp_path, plot_all=True, big_mesh=False, gradient={"INPUT_FIELD_FILE": "V.npy", "INPUT_FIELD_UNITS": "volts",
+                                      "FILTER_OUTSIDE_LCFS": True, "FILTER_BUFFER_M": 0.0})
+    result = flux.run_flux_profile(cfg)
+    assert result["POINT_MESH_FILE"] == "lcfs_points.npy"
+    assert len(list(cfg.paths.plots.glob("fields_*.png"))) == 7
+    assert len(list(cfg.paths.plots.glob("splines_*.png"))) == 2
+    assert result["ALPHA"] is None and "FIELD_FILE_DENSITY" not in result
+    assert result["ELECTRIC_FIELD_UNITS"] == "V/m" and "NORMALIZED_GRID_FILE" not in result
+    np.testing.assert_array_equal(np.load(cfg.paths.data / result["POTENTIAL_FILE"]), potential)
+    electric = np.load(cfg.paths.data / result["FIELD_FILE_ELECTRIC"])
+    np.testing.assert_allclose(electric[0, :3, -1, -1], -18*r[:3], atol=1e-14)
+    np.testing.assert_array_equal(electric[:, -1], 0)
+
+
+def test_preflight(parent, tmp_path):
+    with pytest.raises(ValueError, match="ALPHA"):
+        profile(tmp_path, alpha=-1)
+    cfg = profile(tmp_path)
+    plane_path(parent.data, 2).unlink()
+    with pytest.raises(FileNotFoundError):
+        flux.run_flux_profile(cfg)
+    assert not cfg.paths.directory.parent.exists()
+    parent.manifest.unlink()
+    with pytest.raises(ValueError, match="Ancestor"):
+        profile(tmp_path)
+    assert not cfg.paths.directory.parent.exists()
+
+
+def test_bad_override_leaves_previous_profile_intact(parent, tmp_path):
+    cfg = profile(tmp_path, product="reconstruction")
+    result = flux.run_flux_profile(cfg)
+    np.save(tmp_path / "wrong.npy", np.zeros((5, 8, 7)))  # Transposed scalar grid.
+    override = profile(tmp_path, gradient={"INPUT_FIELD_FILE": "wrong.npy"})
+    with pytest.raises(ValueError, match="shape"):
+        flux.run_flux_profile(override, rerun=True)
+    assert read_manifest(cfg.paths)["results"] == result
+    assert not list(cfg.paths.output_root.glob(".illiad/torus/archive-*"))
+
+
+@pytest.mark.parametrize("failure", ["numerics", "write"])
+def test_failure_remains_incomplete(parent, tmp_path, monkeypatch, failure):
+    cfg = profile(tmp_path)
+    def fail(*args, **kwargs):
+        raise OSError("synthetic failure")
+    if failure == "numerics":
+        monkeypatch.setattr(flux.FluxCalculator, "normalize_fluxes", fail)
+    else:
+        original = np.save
+        def save(path, *args):
+            if path.name == "electric_xyz.npy":
+                fail()
+            original(path, *args)
+        monkeypatch.setattr(np, "save", save)
+    with pytest.raises(OSError, match="synthetic failure"):
+        flux.run_flux_profile(cfg)
+    assert not read_manifest(cfg.paths, require_complete=False)["complete"]
+    assert "Traceback" in (cfg.paths.logs / "flux_profile.log").read_text()

@@ -42,22 +42,23 @@ The stage schemas and validation boundaries are documented in
 | --- | --- | --- | --- |
 | `illiad-fieldsolver` | Active | Generate Cartesian magnetic-field arrays from coil geometry. | `input_files/fieldsolver_inputs.example.json` |
 | `illiad-poincare` | Active | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_magnetic.example.json` |
-| `illiad-flux-calc` | Active | Integrate toroidal flux and diagnose island chains. | `input_files/flux_calc_inputs.example.json` |
-| `illiad-flux-grad` | Active | Interpolate a scalar profile and/or generate its Cartesian electric field. | `input_files/flux_grad_inputs.example.json` |
+| `illiad-flux-profile` | Active | Reconstruct a v2 profile and optionally generate scalar and electric fields. | `input_files/v2_flux_profile.example.json` |
+| `illiad-flux-calc` | Legacy | Integrate toroidal flux and diagnose island chains. | `input_files/flux_calc_inputs.example.json` |
+| `illiad-flux-grad` | Legacy | Interpolate a scalar profile and/or generate its Cartesian electric field. | `input_files/flux_grad_inputs.example.json` |
 | `illiad-sol-trace` | Active | Trace open SOL field lines with the PyTorch solver. | `input_files/sol_trace_inputs.example.json` |
 | `illiad-sol-regularize` | Active | Regularize saved SOL crossings onto a scalar-field mesh. | `input_files/sol_regularize_inputs.example.json` |
 | `illiad-sol-density` | Active | Construct a piecewise core/SOL plasma-density field. | `input_files/sol_density_inputs.example.json` |
 | `illiad-sol-potential` | Active | Construct a piecewise core/SOL electrostatic-potential field. | `input_files/sol_potential_inputs.example.json` |
 | `illiad-boris` | Active | Run full-orbit lithium-ion transport. | `input_files/boris_inputs.example.json` |
 
-The nine active commands accept:
+The installed commands accept
 
 ```text
 --inputs PATH
 ```
 
 `PATH` is a UTF-8 JSON file whose top-level value is an object. Supplied values
-override built-in defaults. Poincaré requires a nested magnetic-stage input.
+override built-in defaults. Poincaré and flux-profile require nested stage inputs.
 The other commands use their built-in defaults when invoked without a path. Each
 command also accepts the path as the positional `INPUTS` argument. Supplying
 both forms is an input error.
@@ -91,6 +92,22 @@ values use `null`.
 The magnetic input, optional `--rerun`, indexed numerical products and
 manifest results are documented in the [magnetic stage contract](IO_ARCHITECTURE.md#magnetic-analysis).
 The longer `poincare_inputs.example.json` illustrates a 1,000-spin run using the same schema.
+
+### `v2_flux_profile.example.json`
+
+Run `illiad-flux-profile INPUTS` or call
+`illiad.workflows.flux.run_flux_profile(resolve_config(INPUTS, "flux_profile"))`.
+Both use the completed magnetic parent. `--rerun` (Python `rerun=True`)
+archives an existing leaf profile. A successful call returns the same results
+dictionary published in the manifest.
+
+For a new exponent on an existing gridded profile, call
+`illiad.flux.shape_profile(psi_norm_grid, alpha)`. The function returns a new
+dimensionless array. `FluxGradientor.electric_field(scalar, lcfs_reader=...)`
+takes the prepared array directly. Its optional LCFS reader returns
+`(theta_rad, radius_m)` for a target angle in degrees when masking is enabled.
+The [profile contract](IO_ARCHITECTURE.md#flux-profile) gives the file names,
+units, coordinate conventions, and an example.
 
 ### `flux_calc_inputs.example.json`
 
