@@ -20,6 +20,21 @@ def _phi_from_xyz(points_xyz):
     return np.where(phi < 0.0, phi + 2.0 * np.pi, phi)
 
 
+def launch_seeds(sampling):
+    radii = np.linspace(sampling["START_RADIUS"], sampling["END_RADIUS"], sampling["NLINES"])
+    return np.column_stack((radii, np.full_like(radii, np.deg2rad(sampling["IC_THETA_DEG"])),
+                            np.full_like(radii, np.deg2rad(sampling["IC_PHI_DEG"]))))
+
+
+def omitted_seed_planes(seeds_rtp, major_radius, nplanes):
+    """Plane whose t=0 crossing is excluded by _crossing_ids, or -1 for an off-plane seed."""
+    # Use the same XYZ round trip and grid arithmetic as the crossing detector.
+    # Even on a nominal launch plane, roundoff can put the seed to one side.
+    position = _phi_from_xyz(RTP_to_XYZ_many(seeds_rtp, major_radius)) / (2*np.pi / nplanes)
+    index = position.astype(int)
+    return np.where(position == index, (index - 1) % nplanes, -1)
+
+
 def _unwrap_phi_local(phi_wrapped, phi_ref_wrapped, phi_ref_unwrapped):
     delta = np.arctan2(
         np.sin(phi_wrapped - phi_ref_wrapped),
@@ -120,6 +135,7 @@ class PoincareResult:
     connection_lengths: np.ndarray
     available_surface_indices: list[int]
     detected_lcfs_index: int
+    forward_counts: np.ndarray | None = None
 
 
 def _reached_endpoint(solution, length):
@@ -235,6 +251,7 @@ class Poincare:
             raise ValueError("Inner-LCFS detection requires at least two launch surfaces")
         lengths = np.zeros(nlines)
         completed = np.ones(nlines, dtype=bool)
+        forward_counts = np.empty((nlines, nplanes), dtype=np.int64) if double_line else None
         crossings = []
         traces = self.trace_lines(seeds_rtp, spins, nplanes, double_line=double_line)
         ntraces = nlines * (2 if double_line else 1)
@@ -244,6 +261,8 @@ class Poincare:
             completed[surface] &= trace.reached_endpoint
             if i < nlines:
                 crossings.append(trace.crossings)
+                if forward_counts is not None:
+                    forward_counts[surface] = [len(hits) for hits in trace.crossings]
             else:
                 for plane, reverse in enumerate(trace.crossings):
                     if len(reverse):
@@ -253,4 +272,4 @@ class Poincare:
                 on_trace(trace)
 
         return PoincareResult(crossings, lengths, np.flatnonzero(completed).tolist(),
-                              identify_inner_lcfs(completed))
+                              identify_inner_lcfs(completed), forward_counts)

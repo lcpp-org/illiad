@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from illiad.particle import FieldLine
-from illiad.poincare import Poincare, _reached_endpoint, identify_inner_lcfs, pack_plane
+from illiad.poincare import Poincare, _reached_endpoint, identify_inner_lcfs, omitted_seed_planes, pack_plane
 
 
 class HelicalField:
@@ -63,17 +63,19 @@ def test_both_directions_preserve_order_and_one_sided_hits():
     pitch, phi0 = 0.003, 0.2
     field = HelicalField(pitch)
     solver = Poincare(field, solver="DOP853", rtol=1e-10, atol=1e-12, workers=1)
-    seeds = np.array([[0.10, 0, phi0], [0.05, 0, phi0]])
+    seeds = np.array([[0.10, 0, phi0], [0.05, 0, 0]])
+    np.testing.assert_array_equal(omitted_seed_planes(seeds, field.R0, 8), [-1, 7])
     for spins in (0.3, 2.1):
         length = spins * 2 * np.pi * field.R0
         result = solver.run(seeds, spins, 8, double_line=True)
         assert result.available_surface_indices == [0, 1]
         assert result.detected_lcfs_index == 1  # historical all-complete convention
         np.testing.assert_allclose(result.connection_lengths, 2 * length)
-        for seed, surface in zip(seeds, result.crossings):
+        for seed, surface, counts in zip(seeds, result.crossings, result.forward_counts, strict=True):
             for i, points in enumerate(surface):
-                expected = [exact_crossings(field.R0 + seed[0], phi0, 0, pitch, length, d, 8, i)
+                expected = [exact_crossings(field.R0 + seed[0], seed[2], 0, pitch, length, d, 8, i)
                             for d in (1, -1)]
+                assert counts[i] == len(expected[0])
                 np.testing.assert_allclose(points, np.concatenate(expected), atol=2e-8, rtol=0)
 
 

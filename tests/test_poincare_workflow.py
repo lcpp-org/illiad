@@ -14,9 +14,8 @@ from tqdm import tqdm
 from illiad import manifest
 from illiad.config import resolve_config
 from illiad.manifest import ManifestError, read_manifest, start_stage
-from illiad.poincare_io import PHI_FILENAME, load_plane, load_plane_coordinates, plane_path
+from illiad.poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, load_plane, load_plane_coordinates, plane_path
 from illiad.workflows import poincare as workflow
-from illiad.workflows.flux import run_flux_profile
 
 
 @pytest.fixture
@@ -182,25 +181,21 @@ def test_null_field_fails_the_installed_run(magnetic_input, tmp_path):
     assert_incomplete(resolved.paths)
 
 
-def test_bidirectional_parent_rejected_at_flux_preflight(magnetic_input, tmp_path):
-    cfg = json.loads(magnetic_input.read_text())
-    cfg["INTEGRATION"]["DOUBLE_LINE"] = True
-    cfg["SAMPLING"]["NPLANES"] = 1
-    magnetic_input.write_text(json.dumps(cfg))
+def test_bidirectional_saved_counts_match_forward_run(magnetic_input, tmp_path):
     parent = resolve_config(magnetic_input, "magnetic", tmp_path)
     workflow.run_poincare(parent)
-
-    path = tmp_path / "profile.json"
-    for product in ("reconstruction", "fields"):
-        inputs = {"ANALYSIS": {**cfg["ANALYSIS"], "PROFILE": product},
-                  "FLUX": {"PRODUCT": product, "NPHI": 1}}
-        if product == "fields":
-            inputs["INTERPOLATION"] = {"MODE": "2d", "GUESS_PHI_INDEX": -1}
-        path.write_text(json.dumps(inputs))
-        resolved = resolve_config(path, "flux_profile", tmp_path)
-        with pytest.raises(ValueError, match=r"INTEGRATION\.DOUBLE_LINE=false"):
-            run_flux_profile(resolved)
-        assert not resolved.paths.directory.parent.exists()
+    expected = np.column_stack([np.isfinite(load_plane(parent.paths.data, i)[:, 0]).sum(axis=1)
+                                for i in range(7)])
+    cfg = json.loads(magnetic_input.read_text())
+    cfg["INTEGRATION"]["DOUBLE_LINE"] = True
+    magnetic_input.write_text(json.dumps(cfg))
+    parent = resolve_config(magnetic_input, "magnetic", tmp_path)
+    workflow.run_poincare(parent, rerun=True)
+    result = read_manifest(parent.paths)["results"]
+    assert result["FORWARD_COUNTS_FILE"] == FORWARD_COUNTS_FILENAME
+    saved = np.load(parent.paths.data / result["FORWARD_COUNTS_FILE"])
+    assert saved.dtype == np.int64
+    np.testing.assert_array_equal(saved, expected)
 
 
 def test_bidirectional_terminal_progress(magnetic_input, tmp_path, monkeypatch, capsys):

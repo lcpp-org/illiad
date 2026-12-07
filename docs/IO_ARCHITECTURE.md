@@ -153,6 +153,7 @@ For the example, the stage is `output/EXAMPLE_BFIELD/`. Its products are
 | --- | --- |
 | `data/poincare_0000.npy`, `data/poincare_0001.npy`, … | One float64 array per computational toroidal plane. |
 | `data/poincare_phi_deg.npy` | Angle for each zero-based file index, in degrees. |
+| `data/poincare_forward_counts.npy` | Double-line runs only. An `int64` array of shape `(NLINES, NPLANES)` indexed by launch row and zero-based plane index. |
 | `plots/poincare_0000.png`, … | Poloidal section for the corresponding data file. |
 | `plots/connectLengths.png` | Connection length in metres versus launch radius, with the detected LCFS marked. |
 | `logs/poincare.log` | Human-readable run record with field and solver settings, timings, integration and wall-event counts, LCFS, and output locations. Failures include a traceback. |
@@ -166,6 +167,9 @@ indices follow launch order from `START_RADIUS` inward to `END_RADIUS`.
 Each row starts with chronological forward hits, followed by chronological
 reverse hits when enabled. Both channels use trailing NaNs up to the largest
 row count on that plane. A surface with zero hits has an empty or all-NaN row.
+For double-line runs, `results.FORWARD_COUNTS_FILE` names the companion array
+relative to `data/`. Its entry `k` is the number of forward hits, so the
+reverse hits start at offset `k` and end before the trailing padding.
 
 ```python
 from illiad.manifest import read_manifest
@@ -258,9 +262,12 @@ weighted design is ill-conditioned. The log records reductions. At least three
 distinct angles, adequate coverage including across the seam
 (`FOURIER_MAX_GAP_DEG`), and a positive local radius are required.
 
-Both flux products require a magnetic parent traced with `INTEGRATION.DOUBLE_LINE=false`.
-Bidirectional plane files concatenate forward and reverse hits and omit the split
-index. Unwrapping that sequence can cancel the winding from the two directions.
+For double-line parents, both flux products use the saved forward count to
+join the reverse hits in reverse order to the forward hits. When the seed lies
+exactly on a crossing plane, the detector excludes its initial point in both
+directions. Between two populated legs the calculator counts that seed once
+for winding and lobe stride. Only measured crossings enter centroids and fits.
+The LCFS-only fit on each target plane uses the counts for its source plane.
 
 For an island chain, the calculator estimates the winding from chronologically
 ordered crossings about the magnetic axis. A match to a low-order rational

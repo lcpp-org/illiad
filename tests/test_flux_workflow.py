@@ -8,12 +8,13 @@ import pytest
 
 from illiad.config import resolve_config
 from illiad.manifest import read_manifest, start_stage
-from illiad.poincare_io import PHI_FILENAME, plane_path
+from illiad.poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
 from illiad.workflows import flux
 
 
 @pytest.fixture
-def parent(tmp_path):
+def parent(tmp_path, request):
+    double = getattr(request, "param", False)
     angles = np.arange(1, 13) * 2*np.pi / 60
     basis = np.zeros((3, 5, 8, len(angles)))
     basis[0], basis[1] = -np.sin(angles), -np.cos(angles)
@@ -24,20 +25,30 @@ def parent(tmp_path):
         "ANALYSIS": {"NAME": "torus"},
         "MAGNETIC": {"FIELD_FILE_TOR": "tor.npy", "FIELD_FILE_HEL": "hel.npy", "ENABLE_ERRFIELD": False},
         "SAMPLING": {"NLINES": 4, "NPLANES": 6},
+        "INTEGRATION": {"DOUBLE_LINE": double},
     }))
     magnetic = resolve_config(path, "magnetic", tmp_path)
     phi = np.array(magnetic.configuration["SAMPLING"]["PHI_DEG"])
     with start_stage(magnetic.paths, magnetic.configuration) as run:
         np.save(magnetic.paths.data / PHI_FILENAME, phi)
         theta = np.arange(32)*2*np.pi/32
+        counts = np.empty((4, len(phi)), dtype=np.int64)
         for i, angle in enumerate(phi):
             # Concentric circles about a slightly displaced magnetic axis.
             radii = np.array([0.16, 0.12 + i*0.002, 0.05 + i*0.002, 0.0])
             xy = 0.015 + radii[:, None] * np.exp(1j*theta)
             plane = np.stack((np.angle(xy) % (2*np.pi), np.abs(xy)), axis=1)
+            if double:
+                split = 10 + i
+                counts[:, i] = len(theta) - split
+                plane = np.concatenate((plane[:, :, split:], plane[:, :, :split][:, :, ::-1]), axis=2)
             np.save(plane_path(magnetic.paths.data, i), plane)
-        run.mark_complete({"DETECTED_LCFS_INDEX": 0, "AVAILABLE_SURFACE_INDICES": [0, 1, 2, 3],
-                           "NPLANES": len(phi), "PHI_DEG_FILE": PHI_FILENAME})
+        results = {"DETECTED_LCFS_INDEX": 0, "AVAILABLE_SURFACE_INDICES": [0, 1, 2, 3],
+                   "NPLANES": len(phi), "PHI_DEG_FILE": PHI_FILENAME}
+        if double:
+            np.save(magnetic.paths.data / FORWARD_COUNTS_FILENAME, counts)
+            results["FORWARD_COUNTS_FILE"] = FORWARD_COUNTS_FILENAME
+        run.mark_complete(results)
     return magnetic.paths
 
 
@@ -121,6 +132,7 @@ def test_containment_uses_the_shaped_lcfs(parent, tmp_path):
     assert np.isnan(np.load(cfg.paths.data / result["POINT_MESH_FILE"])[2]).all()
 
 
+@pytest.mark.parametrize("parent", [False, True], indirect=True, ids=["single", "double"])
 def test_fields_and_alpha(parent, tmp_path):
     fields = []
     for alpha in (1, 2):

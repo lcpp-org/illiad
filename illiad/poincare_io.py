@@ -7,6 +7,7 @@ import numpy as np
 
 
 PHI_FILENAME = "poincare_phi_deg.npy"
+FORWARD_COUNTS_FILENAME = "poincare_forward_counts.npy"
 
 
 def plane_path(data_dir, plane_index):

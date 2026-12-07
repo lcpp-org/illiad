@@ -25,10 +25,13 @@ mpl.rcParams.update({
 })
 
 class FluxCalculator:
-    """Class to handle toroidal flux calculation."""
-    def __init__(self, b_hidra, input_params, *, logger=None):
+    """Calculate toroidal flux. Optional crossing_info(row, source_phi_deg) returns
+    the forward hit count and the excluded (theta, radius) seed, if any.
+    """
+    def __init__(self, b_hidra, input_params, *, logger=None, crossing_info=None):
         self.log = logger or logging.getLogger(__name__)
         self.field = b_hidra
+        self.crossing_info = crossing_info
 
         # Input parameters
         self.lcfs_index = input_params['LCFS_INDEX']
@@ -70,7 +73,8 @@ class FluxCalculator:
             if phi_index == 0:
                 self.init_output_arrays()
             mag_axis = self.find_axis(*flux_surfaces[-1], self.field)
-            subsets, centers, iota_values, rational_iotas = self.identify_surface_subsets(flux_surfaces, mag_axis)
+            subsets, centers, iota_values, rational_iotas = self.identify_surface_subsets(
+                flux_surfaces, mag_axis, phi_deg)
             self.island_indices.append(self.smallest_island_index)
             fig, *axes = self.init_plotting() if self.plot_all else (None, None, None, None)
             try:
@@ -332,22 +336,32 @@ class FluxCalculator:
         return np.array([np.arctan2(z, x) % (2*np.pi), np.hypot(x, z)])
 
 
-    def find_subsets(self, points):
+    def find_subsets(self, points, *, seed_transit=None):
         """Use time-ordered winding and stride q to identify localized p/q island lobes."""
         from fractions import Fraction
 
-        transits = len(points) - 1
+        angles = points[:, 0]
+        if seed_transit is not None:
+            join, seed_theta = seed_transit
+            angles = np.insert(angles, join, seed_theta)
+        transits = len(angles) - 1
         origin = np.zeros((1, 2))  # Unsplit contours use the magnetic axis.
         if transits < 1:
             return [points], origin, np.nan, np.nan
-        theta = np.unwrap(points[:, 0])
+        theta = np.unwrap(angles)
         iota = abs(theta[-1] - theta[0]) / (2*np.pi*transits)
         rational = Fraction(float(iota)).limit_denominator(self.max_subsets)
         q = rational.denominator
         if q == 1 or abs(iota - float(rational)) > 0.5/transits:
             return [points], origin, iota, np.nan
 
-        groups = [points[offset::q] for offset in range(q)]
+        if seed_transit is None:
+            groups = [points[offset::q] for offset in range(q)]
+        else:
+            # The unsaved t=0 crossing occupies a stride slot, but supplies no fit sample.
+            slots = np.arange(len(points))
+            slots[join:] += 1
+            groups = [points[slots % q == offset] for offset in range(q)]
         for group in groups:
             # A near-rational regular loop can also give q subsequences. Each
             # island must occupy less than a half-turn about the magnetic axis.
@@ -360,17 +374,27 @@ class FluxCalculator:
         return groups, centers, iota, float(rational)
 
 
-    def _surface_subsets(self, crossings, mag_axis):
+    def _surface_subsets(self, crossings, mag_axis, surface, phi_deg):
         theta, radius = crossings
         finite = np.isfinite(theta) & np.isfinite(radius)
         points = axisShift(theta[finite], radius[finite], *mag_axis).T
-        return self.find_subsets(points)
+        if self.crossing_info is None:
+            return self.find_subsets(points)
+        count, seed = self.crossing_info(surface, phi_deg)
+        if not 0 <= count <= len(points):
+            raise ValueError(f"Invalid forward crossing count {count} on surface {surface} at {phi_deg:g} deg")
+        ordered = np.concatenate((points[count:][::-1], points[:count]))
+        seed_transit = None
+        if seed is not None and 0 < count < len(points):
+            seed_theta, _ = axisShift(*seed, *mag_axis)
+            seed_transit = (len(points) - count, seed_theta)
+        return self.find_subsets(ordered, seed_transit=seed_transit)
 
 
     def filter_profile_exterior(self, flux_grid, grid_theta, grid_rad, plane, phi_deg):
         """Set boundary and exterior grid nodes to unit flux on one target plane."""
         axis = self.find_axis(*plane[-1], self.field)
-        groups, centers, _, _ = self._surface_subsets(plane[self.lcfs_index], axis)
+        groups, centers, _, _ = self._surface_subsets(plane[self.lcfs_index], axis, self.lcfs_index, phi_deg)
         if len(groups) != 1:
             raise ValueError(f"Profile exterior filtering requires a single-lobe LCFS "
                              f"(surface {self.lcfs_index} at {phi_deg:g} deg)")
@@ -387,7 +411,7 @@ class FluxCalculator:
         flux_grid[radius >= edge - tol] = 1.0
 
 
-    def identify_surface_subsets(self, flux_surfaces, mag_axis):
+    def identify_surface_subsets(self, flux_surfaces, mag_axis, phi_deg=None):
         """Choose the smallest mean lobe radius as each island chain's center reference."""
         subsets = [[] for _ in flux_surfaces]
         centers = [[] for _ in flux_surfaces]
@@ -396,7 +420,8 @@ class FluxCalculator:
         mean_radii = {}
         self.smallest_island_indices = {}
         for surface in range(self.lcfs_index, self.nsurfaces):
-            groups, axes, iota[surface], rational[surface] = self._surface_subsets(flux_surfaces[surface], mag_axis)
+            groups, axes, iota[surface], rational[surface] = self._surface_subsets(
+                flux_surfaces[surface], mag_axis, surface, phi_deg)
             subsets[surface], centers[surface] = groups, axes
             q = len(groups)
             if q > 1:
