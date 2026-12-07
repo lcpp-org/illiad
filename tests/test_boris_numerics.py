@@ -32,7 +32,8 @@ def simulate(bz, ex, velocity, dt, updates, *, position=(0.80, 0, 0), stride=1):
 def test_uniform_e_acceleration_and_signed_polarity(monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("collision calculation in a collisionless run")
-    monkeypatch.setattr(Boris, "_apply_collision_hstep", forbidden)
+    monkeypatch.setattr(Boris, "langevin", forbidden)
+    monkeypatch.setattr(Boris, "fokker_planck", forbidden)
     q_m = Ion([0, 0, 0], 6.941, 1).charge_mass_ratio
     dt = 1e-7
     for ex in (-2.0, 2.0):
@@ -55,12 +56,71 @@ def test_uniform_b_gyro_orbit_energy_and_refinement():
         h = simulate(bz, 0, [speed, 0, 0], dt, n)
         xyz = h.positions.cpu().numpy()[:, 0]
         velocity = h.velocities.cpu().numpy()[:, 0]
+        gyrophase = omega * np.maximum(np.arange(n+1) - 0.5, 0) * dt
+        expected_v = speed * np.column_stack((np.cos(gyrophase), -np.sin(gyrophase), np.zeros(n+1)))
+        np.testing.assert_allclose(velocity, expected_v, rtol=0, atol=2e-11)
         np.testing.assert_allclose(np.sum(velocity**2, axis=1), speed**2, rtol=2e-14)
         phase = np.arange(n+1)*omega*dt
         orbit = speed/omega * np.column_stack((np.sin(phase), np.cos(phase)-1, np.zeros_like(phase)))
         errors.append(np.linalg.norm(xyz[-1] - xyz[0] - orbit[-1]))
         np.testing.assert_allclose(xyz - xyz[0], orbit, atol=(speed/omega)*(omega*dt)**2, rtol=0)
     assert min(np.array(errors[:-1]) / errors[1:]) > 3.9
+
+
+def test_mid_push_collisions_use_full_dt_and_rotate_on_both_sides(monkeypatch):
+    ion = Ion([0.80, 0, 0], 6.941, 1)
+    ion.initVelocity([1500, 200, 50])
+    magnetic = uniform_field([0, 0, 0.0875], 5)
+    electric = uniform_field([18, -9, 3])
+    dt = 2e-7
+    seen = []
+    neutral_delta = np.array([100.0, -700.0, 80.0])
+    ion_delta = np.array([350.0, 100.0, -20.0])
+
+    def neutral(self, v, *, dt, **kwargs):
+        seen.append(("neutral", dt, v.cpu().numpy()))
+        return v + v.new_tensor(neutral_delta)
+
+    def ion_ion(self, v, density, *, dt, **kwargs):
+        seen.append(("ion-ion", dt, v.cpu().numpy()))
+        assert density == 1e18
+        return v + v.new_tensor(ion_delta)
+
+    monkeypatch.setattr(Boris, "langevin", neutral)
+    monkeypatch.setattr(Boris, "fokker_planck", ion_ion)
+    solver = Boris()
+    solver.setConditions([ion], dt=dt, max_time_levels=2)
+    history = solver.integrate([ion], magnetic, electric, 1e18, trace_IDs=[0],
+                               ion_neutral_collisions="langevin", ion_ion_collisions="fokker_planck")
+    assert [(model, duration) for model, duration, _ in seen] == [("neutral", dt), ("ion-ion", dt)]
+
+    angle = ion.charge_mass_ratio * 0.0875 * dt / 2
+    kick = ion.charge_mass_ratio * dt / 2 * np.array([18, -9, 3])
+
+    def rotate(v, theta):
+        c, s = np.cos(theta), np.sin(theta)
+        return np.array([c*v[0] + s*v[1], -s*v[0] + c*v[1], v[2]])
+
+    staggered = rotate(ion.vel0_XYZ - kick/2, -angle) - kick/2
+    at_collision = rotate(staggered + kick, angle)
+    np.testing.assert_allclose(seen[0][2][0], at_collision, rtol=0, atol=2e-12)
+    np.testing.assert_allclose(seen[1][2][0], at_collision + neutral_delta, rtol=0, atol=2e-12)
+    expected = rotate(at_collision + neutral_delta + ion_delta, angle) + kick
+    np.testing.assert_allclose(history.velocities[1, 0].cpu(), expected, rtol=0, atol=2e-12)
+    np.testing.assert_allclose(history.positions[1, 0].cpu(), ion.pos0_XYZ + dt*expected, rtol=0, atol=2e-15)
+
+
+def test_two_half_rotations_match_full_rotation():
+    ion = Ion([0.80, 0, 0], 6.941, 1)
+    ion.initVelocity([1500, 200, 50])
+    magnetic = uniform_field([0.03125, -0.0625, 0.125], 5)
+    electric = uniform_field([18, -9, 3])
+    solver = Boris()
+    solver.setConditions([ion], dt=2e-7, n_gas=0.0, max_time_levels=8)
+    full = solver.integrate([ion], magnetic, electric, trace_IDs=[0])
+    split = solver.integrate([ion], magnetic, electric, trace_IDs=[0], ion_neutral_collisions="langevin")
+    np.testing.assert_allclose(split.velocities.cpu(), full.velocities.cpu(), rtol=0, atol=3e-12)
+    np.testing.assert_allclose(split.positions.cpu(), full.positions.cpu(), rtol=0, atol=2e-15)
 
 
 def test_first_wall_update_and_final_off_stride_sample():
@@ -106,20 +166,19 @@ def test_solver_uses_full_torus_corner_indices_for_electric_and_density(monkeypa
     angles = [0, 36, 72, 180, 324]
     ions = [Ion(RTP_to_XYZ([0.095, np.pi/2, np.deg2rad(phi)]), 6.941, 1) for phi in angles]
     scalar_values = []
-    def capture(self, name, x, v, *, n_e, Ti_ev):
+    def capture(self, v, n_e, *, dt, Ti_ev):
         scalar_values.append(n_e.cpu().numpy())
         return v
-    monkeypatch.setattr(Boris, "_apply_collision_hstep", capture)
+    monkeypatch.setattr(Boris, "fokker_planck", capture)
     dt = 1e-9
     solver = Boris()
     solver.setConditions(ions, dt=dt, tmax=dt)
-    h = solver.integrate(ions, magnetic, electric, density, trace_IDs=list(range(5)), ion_ion_collisions="linear_fp")
+    h = solver.integrate(ions, magnetic, electric, density, trace_IDs=list(range(5)), ion_ion_collisions="fokker_planck")
     iphi = (np.array(angles)//36 - 1) % 10
     expected_e = -2*np.column_stack((np.full(5, 2), np.ones(5), iphi))
     np.testing.assert_allclose(h.velocities[1].cpu(), expected_e * (0.5*ions[0].charge_mass_ratio*dt), atol=1e-13)
-    for half in scalar_values:
-        np.testing.assert_allclose(half, 3 * (1 + 2 + 10 + 100*iphi))
-    assert len(scalar_values) == 2
+    density_at_step, = scalar_values
+    np.testing.assert_allclose(density_at_step, 3 * (1 + 2 + 10 + 100*iphi))
 
 
 def test_outer_radial_node_and_finite_axis_coordinates():

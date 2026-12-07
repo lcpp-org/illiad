@@ -390,8 +390,8 @@ Fourier tangent supplies the outward unit normal in the poloidal plane.
 | `ION` | `ION_MASS=6.941` amu, `ION_TEMP=2.0` eV, `CHARGE_NUM=1` in elementary charges. |
 | `PLASMA` | `BACKGROUND_GAS_SPECIES="He"`, `NEUTRAL_GAS_TEMP_EV=0.025`, `NEUTRAL_GAS_DENSITY=3e18`, `PLASMA_DENSITY=5e18` in m⁻³. Species come from `illiad.utilities.physical_constants.SPECIES_MASS_AMU`. |
 | `PLASMA` potential | `ELECTRON_TEMP_EV=50.0`, `ION_ELECTRON_SAT_CURRENT_RATIO=0.5`. Alternatively, supply `PLASMA_POTENTIAL` in volts and omit both calculation inputs. |
-| `PLASMA` fields | Optional `FIELD_FILE_ELECTRIC` and `FIELD_FILE_DENSITY` explicitly replace the corresponding profile products. Electric input is required for the field and emitter normals. A density file is required for either ion-ion operator. |
-| `COLLISIONS` | Both operators default to JSON `null` (disabled). Set `ION_NEUTRAL` to `"langevin"` or `"viscous_drag"` and `ION_ION` to `"fokker_planck"` or `"linear_fp"` to enable them independently. Booleans and off-string aliases are rejected at input. |
+| `PLASMA` fields | Optional `FIELD_FILE_ELECTRIC` and `FIELD_FILE_DENSITY` explicitly replace the corresponding profile products. Electric input is required for the field and emitter normals. Ion-ion collisions require a density file. |
+| `COLLISIONS` | Both operators default to JSON `null` (disabled). Set `ION_NEUTRAL` to `"langevin"` and `ION_ION` to `"fokker_planck"` to enable them independently. |
 | `INTEGRATION` | `DT=1e-8` s and `TMAX=0.001` s. |
 | `SAMPLING` | `LAUNCH_SURFACE_INDEX=null`, `NPHI=120`, `NTHETA=60`, `NPARTICLES_PER_EMITTER=10`, `DELTRS=[0.0]` (signed shell offsets in metres). |
 | `TRACKING` | `NPHI=60`, `NTHETA=30`, `NPARTICLES_PER_EMITTER=1`, `STRIDE=15` integration updates. When reducing the emitter grid, select tracking counts that fit it. |
@@ -463,16 +463,36 @@ count and the saved time levels. Large production runs can exceed device memory.
 | --- | --- |
 | `initVelPos.npy` | One row per launched ion, XYZ velocity (m/s) followed by XYZ position (m). Particle IDs in all products are zero-based row indices. |
 | `Ion_traces.npy`, `Ion_velocities.npy` | XYZ positions and velocities, shaped (saved level, tracked ID, 3). Samples after an individual impact repeat its terminal state while other particles continue. |
-| `trace_sampling.npz` | `particle_ids`, integer `steps`, `time_s` for positions and `velocity_time_s` for the leapfrog velocities. Both start at launch. A subsequent position at k·dt uses velocity at (k−½)·dt before the second collisional half-step. Stored velocities include both collision half-steps. |
+| `trace_sampling.npz` | `particle_ids`, integer `steps`, `time_s` for positions and `velocity_time_s` for the leapfrog velocities. Both start at launch. Each subsequent position at k·dt advances with the stored velocity at (k−½)·dt, which includes that step's collisions. |
 | `Wallpt_OUTPUT.npy` | Seven rows per set of hits, ordered by launch ID. Rows are minor radius, poloidal and computational toroidal angles (m, rad, rad), Cartesian velocity (m/s), and the legacy last-inside update index. A hit is the first sampled position at or beyond the vessel. |
 | `impacts.npz` | Aligned `particle_ids`, first outside `impact_step`, `energy_eV`, `normal_angle_deg` and `toroidal_angle_deg`. |
 | `deposition.npz` | Raw impact `counts[theta, phi]` with explicit degree bin edges. The historical wall histogram uses (198° − computational phi) modulo 360°, 1° toroidal bins and 2° poloidal bins. The combined impact maps use (18° − computational phi) modulo 360°. |
 | `residence.npz` | Per-particle `end_time_s` at impact or last observation, and `time_s`, `active_count` at each update. Survivors are right-censored. The manifest includes the trapezoidal integral of the observed survival fraction and the separate historical exponential tail correction when the final fraction is positive and declining. |
 
-The initial half-step runs the Boris rotation backward by dt/2 to establish
-the staggered velocity. The full steps retain the original Lorentz update and
-collision half-steps. Wall crossings are resolved to an update, without
-substep interpolation. Empty impact products retain their usual dimensions.
+Startup applies the electromagnetic Boris push over −DT/2 to establish the
+staggered velocity. Each update samples the fields and ion density, if used,
+at the starting position. The velocity push applies an electric half-kick,
+a magnetic half-rotation, a full DT of Langevin collisions if enabled, a full
+DT of Fokker–Planck collisions if enabled, the second magnetic half-rotation,
+and the second electric half-kick. Position then advances with the resulting
+velocity. With both collisions disabled the two magnetic half-rotations
+reduce to one full rotation. The sequence follows the mid-velocity-push method
+of [Vay et al. (2025)](https://doi.org/10.1103/PhysRevE.111.025306), with
+prescribed-background collision operators in place of their PIC collision step.
+
+Gyrofrequency correction uses the tangent of half the physical gyrophase
+for the signed rotation duration. For a half-rotation this is a quarter of
+the full-step gyrophase. The rotation is the identity at zero magnetic field.
+The old tangent formulation had no pole guard, and the corrected rotation
+still requires timesteps well below the first full-rotation pole at
+`|q| |B| DT / m = π`. Choose DT so that this gyrophase and the relevant
+collision rate times DT are small throughout the run. Correcting gyrophase
+in a locally frozen field still leaves error in the position advance and
+in spatially varying fields.
+
+Wall crossings are resolved to an update. The impact velocity is the same
+stored velocity used to advance to the first outside sample. Empty impact
+products retain their usual dimensions.
 Launch, trajectory, survival and deposition figures are written under `plots/`.
 The angle and energy maps require at least one hit. Wall plots include the
 port overlay when `input_files/HIDRA_ports.csv` is available at invocation.

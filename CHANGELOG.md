@@ -3,6 +3,19 @@
 Notable changes to ILLIAD are recorded here. The project follows Semantic
 Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
+## [Unreleased]
+
+### Changed
+
+- Apply one full Langevin and one full Fokker–Planck update, when enabled,
+  between the two magnetic half-rotations of the Boris push. The saved
+  velocity also advances the position.
+- Apply gyrofrequency correction in every Boris rotation, including startup.
+
+### Removed
+
+- Removed the viscous-drag and linear Fokker–Planck collision models.
+
 ## [1.1.0] - 2026-08-30
 
 ### Added

@@ -307,9 +307,8 @@ def _plasma(config, supplied):
     if models["ION_ION"] is None:
         _inactive(plasma, supplied, ("PLASMA_DENSITY",), "PLASMA", "without ion-ion collisions")
     if models["ION_NEUTRAL"] is None:
-        _inactive(plasma, supplied, ("NEUTRAL_GAS_DENSITY",), "PLASMA", "without ion-neutral collisions")
-    if models["ION_NEUTRAL"] != "langevin":
-        _inactive(plasma, supplied, ("NEUTRAL_GAS_TEMP_EV",), "PLASMA", "without Langevin collisions")
+        _inactive(plasma, supplied, ("NEUTRAL_GAS_DENSITY", "NEUTRAL_GAS_TEMP_EV"),
+                  "PLASMA", "without ion-neutral collisions")
     mass = constants.get_species_mass_amu(plasma["BACKGROUND_GAS_SPECIES"])
     plasma["M_GAS_AMU"] = mass
     if "PLASMA_POTENTIAL" in plasma:
@@ -326,7 +325,7 @@ def _plasma(config, supplied):
 
 def _transport(config, raw, nplanes):
     _plasma(config, raw.get("PLASMA", {}))
-    if config["COLLISIONS"]["ION_ION"] == "fokker_planck":
+    if config["COLLISIONS"]["ION_ION"] is not None:
         ion = config["ION"]
         if (ion["ION_MASS"] != 6.941 or ion["CHARGE_NUM"] != 1
                 or config["PLASMA"]["BACKGROUND_GAS_SPECIES"] not in ("He", "He-4")):

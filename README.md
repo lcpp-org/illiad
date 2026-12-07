@@ -209,10 +209,15 @@ The signed plasma potential in volts multiplies this field once. Supply the
 potential directly or let the resolver calculate it from electron temperature
 and background properties.
 
-Both collision families default to disabled. Ion-neutral models use the gas
-density. Ion-ion models additionally require a normalized density field and
-its density amplitude. Plasma fields must span the full torus on the magnetic
-mesh nodes. PyTorch uses CUDA when available and otherwise runs on CPU.
+Both collision families default to disabled. To enable both in the example,
+set `"COLLISIONS": {"ION_NEUTRAL": "langevin", "ION_ION": "fokker_planck"}`.
+Use `null` for either family to disable it independently. Langevin uses the
+neutral gas density and temperature. Fokker–Planck requires a normalized
+ion density field and its density amplitude. Plasma fields span the full
+torus on the magnetic mesh nodes. Each enabled collision operator runs once
+per timestep between the two frequency-corrected magnetic half-rotations.
+Choose `INTEGRATION.DT` to resolve both gyromotion and collisions. PyTorch
+uses CUDA when available and otherwise runs on CPU.
 See the [transport I/O contract](docs/IO_ARCHITECTURE.md#ion-transport) for grid
 definitions, tracking times and output arrays.
 

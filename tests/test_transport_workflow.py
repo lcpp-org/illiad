@@ -161,21 +161,27 @@ def test_effective_fields_and_collision_parameters(magnetic, tmp_path, monkeypat
     electric, _ = transport._plasma_fields(cfg.paths, settings, field)
     np.testing.assert_allclose(electric.interpField(torch.as_tensor(xyz)).cpu(), [0, 0, 2*expected_v], atol=1e-12)
     calls = []
-    original = transport.Boris._apply_collision_hstep
-    def observe(self, model, x, v, **kwargs):
-        if model == "langevin":
-            assert kwargs["n_gas"] == 4e17
-            assert kwargs["kbTgasqMi"] == pytest.approx(0.04*1.602176634e-19/(4.002603*1.660539068e-27))
-        else:
-            assert model == "fokker_planck" and kwargs["Ti_ev"] == 2
-            np.testing.assert_allclose(kwargs["n_e"].cpu(), 2e17)
-        calls.append(model)
-        return original(self, model, x, v, **kwargs)
-    monkeypatch.setattr(transport.Boris, "_apply_collision_hstep", observe)
+    neutral = transport.Boris.langevin
+    ion_ion = transport.Boris.fokker_planck
+
+    def observe_neutral(self, v, *, dt, n_gas, kbTgasqMi):
+        assert dt == settings["INTEGRATION"]["DT"] and n_gas == 4e17
+        assert kbTgasqMi == pytest.approx(0.04*1.602176634e-19/(4.002603*1.660539068e-27))
+        calls.append("langevin")
+        return neutral(self, v, dt=dt, n_gas=n_gas, kbTgasqMi=kbTgasqMi)
+
+    def observe_ion_ion(self, v, density, *, dt, Ti_ev):
+        assert dt == settings["INTEGRATION"]["DT"] and Ti_ev == 2
+        np.testing.assert_allclose(density.cpu(), 2e17)
+        calls.append("fokker_planck")
+        return ion_ion(self, v, density, dt=dt, Ti_ev=Ti_ev)
+
+    monkeypatch.setattr(transport.Boris, "langevin", observe_neutral)
+    monkeypatch.setattr(transport.Boris, "fokker_planck", observe_ion_ion)
     torch.manual_seed(37)
     np.random.seed(38)
     result = transport.run_ion_transport(cfg)
-    assert calls == ["langevin", "fokker_planck"]*6
+    assert calls == ["langevin", "fokker_planck"]*3
     assert result["POTENTIAL_SOURCE"] == ("input" if direct else "calculated")
     assert result["ELECTRIC_FIELD_MULTIPLIER_V"] == pytest.approx(expected_v)
     assert result["COLLISIONS"] == settings["COLLISIONS"] and result["N_SURVIVORS"] == 24
@@ -189,7 +195,7 @@ def test_preflight_preserves_stage(magnetic, tmp_path, problem):
                     count=11 if problem == "count" else 10, with_density=problem != "density")
     if problem == "density":
         with pytest.raises(ValueError, match="FIELD_FILE_DENSITY"):
-            transport_input(tmp_path, COLLISIONS={"ION_ION": "linear_fp"})
+            transport_input(tmp_path, COLLISIONS={"ION_ION": "fokker_planck"})
         assert not (paths.directory / "transport").exists()
         return
     cfg = transport_input(tmp_path)
@@ -259,7 +265,7 @@ def test_external_fields_wall_products_and_no_density_io(magnetic, tmp_path, mon
     assert (cfg.paths.plots / "WallPts_EnergyCombined.png").is_file()
 
 
-@pytest.mark.parametrize("models", [{"ION_NEUTRAL": "viscous_drag"}, {"ION_ION": "linear_fp"}])
+@pytest.mark.parametrize("models", [{"ION_NEUTRAL": "langevin"}, {"ION_ION": "fokker_planck"}])
 def test_independent_collisions_and_external_overrides(magnetic, tmp_path, monkeypatch, models):
     # A volt-based profile supplies an LCFS but no usable plasma fields.
     parent = profile(tmp_path, units="V/m", count=6, with_density=False)
@@ -276,21 +282,27 @@ def test_independent_collisions_and_external_overrides(magnetic, tmp_path, monke
     else:
         plasma.update(NEUTRAL_GAS_DENSITY=2e16)
     observed = []
-    original = transport.Boris._apply_collision_hstep
-    def observe(self, model, x, v, **kwargs):
-        if model == "linear_fp":
-            np.testing.assert_allclose(kwargs["n_e"].cpu(), 2.5e15)
-        else:
-            assert kwargs["n_gas"] == 2e16
-        observed.append(model)
-        return original(self, model, x, v, **kwargs)
-    monkeypatch.setattr(transport.Boris, "_apply_collision_hstep", observe)
+    neutral = transport.Boris.langevin
+    ion_ion = transport.Boris.fokker_planck
+
+    def observe_neutral(self, v, *, n_gas, **kwargs):
+        assert n_gas == 2e16
+        observed.append("langevin")
+        return neutral(self, v, n_gas=n_gas, **kwargs)
+
+    def observe_ion_ion(self, v, density, **kwargs):
+        np.testing.assert_allclose(density.cpu(), 2.5e15)
+        observed.append("fokker_planck")
+        return ion_ion(self, v, density, **kwargs)
+
+    monkeypatch.setattr(transport.Boris, "langevin", observe_neutral)
+    monkeypatch.setattr(transport.Boris, "fokker_planck", observe_ion_ion)
     np.random.seed(4)
     torch.manual_seed(5)
     cfg = transport_input(tmp_path, PLASMA=plasma, COLLISIONS=models)
     result = transport.run_ion_transport(cfg)
     assert result["N_SURVIVORS"] == result["N_PARTICLES"]
-    assert observed == list(models.values()) * 6
+    assert observed == list(models.values()) * 3
 
 
 @pytest.mark.parametrize("index,gap,reason", [(3, 90, "distinct angles"), (2, 10, "angular gap")])

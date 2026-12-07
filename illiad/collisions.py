@@ -12,81 +12,20 @@ sqrt_pi = math.sqrt(math.pi)
 Li_mass = 6.941 #amu
 He_mass = 4.002602 #amu
 
-class Collisions():
-    def viscous_drag_hstep(self, x, v, n_gas=3e18, sigma_mt=1e-19):
-        """Function to apply a half-step of viscous drag to the ion velocities, simulating ion-neutral collisions.
-        Constant cross-section and cold (motionless) neutrals are assumed for simplicity.
+class Collisions:
+    def langevin(self, v, *, dt, n_gas=3e18, sigma_mt=1e-19,
+                 kbTgasqMi=(kboltz * 0.025) / (He_mass * kg_per_amu)):
+        """Relax velocities in a stationary neutral gas over dt seconds.
 
-        Parameters:
-            -x (torch.Tensor): Current positions of the ions, shape (Nparticles, 3).
-            -v (torch.Tensor): Current velocities of the ions, shape (Nparticles, 3).
-            -n_gas (float, optional): Neutral gas density in m^-3. Defaults to 1e18.
-            -sigma_mt (float, optional): Momentum transfer cross-section in m^2. Defaults to 1e-19 m^2.
-         Returns:
-            -v_new (torch.Tensor): Updated velocities of the ions after applying viscous drag, shape (Nparticles, 3).
+        The momentum transfer cross-section is constant. kbTgasqMi is the
+        neutral thermal variance per velocity component in (m/s)^2.
         """
-
         v_mag = torch.linalg.norm(v, axis=-1)
         nu = n_gas * sigma_mt * v_mag
-        alpha = torch.exp(-nu * self.dt / 2)
-
-
-        v_new = v * alpha[:, None]  # Apply the viscous drag factor to the velocities
-
-        return v_new
-
-    def langevin_in_hstep(self, x, v, n_gas=3e18, sigma_mt=1e-19, kbTgasqMi=(kboltz*0.025) / (4.002602 * kg_per_amu) ):
-
-        """Function to apply a half-step of viscous drag to the ion velocities, simulating ion-neutral collisions.
-        Constant cross-section and cold (motionless) neutrals are assumed for simplicity.
-
-        Parameters:
-            -x (torch.Tensor): Current positions of the ions, shape (Nparticles, 3).
-            -v (torch.Tensor): Current velocities of the ions, shape (Nparticles, 3).
-            -n_gas (float, optional): Neutral gas density in m^-3. Defaults to 1e18.
-            -sigma_mt (float, optional): Momentum transfer cross-section in m^2. Defaults to 1e-19 m^2.
-            -kbTgasqMi (float, optional): Gas temperature in eV divided by ion mass in amu. Defaults to 0.025 eV/amu.
-         Returns:
-            -v_new (torch.Tensor): Updated velocities of the ions after applying viscous drag, shape (Nparticles, 3).
-        """
-
-        v_mag = torch.linalg.norm(v, axis=-1)
-        nu = n_gas * sigma_mt * v_mag
-        alpha = torch.exp(-nu * self.dt / 2)
-
+        alpha = torch.exp(-nu * dt)
         sigma = torch.sqrt(kbTgasqMi * (1.0 - alpha**2))
-
         eta = torch.randn_like(v)
-        v_new = v * alpha[:, None] + sigma[:, None] * eta # Apply the viscous drag factor to the velocities
-
-        return v_new
-
-    def linearFP_ii_hstep(self, x, v, n_e=1e18, Ti_ev=2.0):
-
-        """Function to apply a half-step of viscous drag to the ion velocities, simulating ion-ion collisions.
-        Constant cross-section and cold (motionless) neutrals are assumed for simplicity.
-
-        Parameters:
-            -x (torch.Tensor): Current positions of the ions, shape (Nparticles, 3).
-            -v (torch.Tensor): Current velocities of the ions, shape (Nparticles, 3).
-            -n_e (float, optional): Electron density in m^-3. Defaults to 1e18.
-            -Ti_ev (float, optional): Ion temperature in eV. Defaults to 2.0 eV.
-        Returns:
-            -v_new (torch.Tensor): Updated velocities of the ions after applying viscous drag, shape (Nparticles, 3).
-        """
-
-        n_e = torch.as_tensor(n_e, dtype=v.dtype, device=v.device)
-
-        nu = 3.61e-10 * n_e * Ti_ev**(-1.5)
-        alpha = torch.exp(-nu * self.dt / 2)
-
-        sigma = torch.sqrt(kboltz * Ti_ev / (self.m_ion_amu * kg_per_amu) * (1.0 - alpha**2))
-        eta = torch.randn_like(v)
-
-        #v_new = v_therm + (v - v_therm) * alpha[..., None] + sigma[..., None] * eta # Apply the viscous drag factor to the velocities
-        v_new = v * alpha[:, None] + sigma[:, None] * eta # Apply the viscous drag factor to the velocities
-
-        return v_new
+        return v * alpha[:, None] + sigma[:, None] * eta
 
     def chandrasekhar_psi(self, x):
         """Stable Chandrasekhar function psi(x) for Coulomb FP rates."""
@@ -175,50 +114,14 @@ class Collisions():
 
         return nu_s, nu_perp, nu_parallel
 
-    def _resolve_ion_neutral_collision_model(self, collisions):
-        if collisions in (None, 'viscous_drag', 'langevin'):
-            return collisions
-        raise ValueError(f'Unknown ion-neutral collisions option {collisions!r}.')
+    def fokker_planck(self, v, n_e=1e18, Ti_ev=2.0, *, dt, lnLambda=10.0, u_b=None,
+                      Z_a=1.0, Z_b=1.0, m_a_amu=Li_mass, m_b_amu=He_mass, w_small=1.0e-6):
+        """Apply Li-He Coulomb drag and diffusion over dt seconds.
 
-    def _resolve_ion_ion_collision_model(self, collisions):
-        if collisions in (None, 'linear_fp', 'fokker_planck'):
-            return collisions
-        raise ValueError(f'Unknown ion-ion collisions option {collisions!r}.')
-
-    def _apply_collision_hstep(self, collision_model, x, v, n_e=None, n_gas=3e18, Ti_ev=2.0, kbTgasqMi=None):
-        if collision_model == 'viscous_drag':
-            return self.viscous_drag_hstep(x, v, n_gas=n_gas)
-        if collision_model == 'langevin':
-            if kbTgasqMi is None:
-                return self.langevin_in_hstep(x, v, n_gas=n_gas)
-            return self.langevin_in_hstep(x, v, n_gas=n_gas, kbTgasqMi=kbTgasqMi)
-
-        if n_e is None:
-            n_e = torch.full((v.shape[0],), 1e18, dtype=v.dtype, device=v.device)
-
-        if collision_model == 'linear_fp':
-            return self.linearFP_ii_hstep(x, v, n_e, Ti_ev=Ti_ev)
-        if collision_model == 'fokker_planck':
-            return self.fokker_planck_ii_hstep(x, v, n_e, Ti_ev=Ti_ev)
-
-        return v
-
-    def fokker_planck_ii_hstep( self, x, v, n_e=1e18, Ti_ev=2.0, lnLambda=10.0, u_b=None,
-                               Z_a=1.0, Z_b=1.0, m_a_amu=Li_mass, m_b_amu=He_mass, w_small=1.0e-6):
-
-        """Apply a half-step Li-He Coulomb Fokker-Planck collision operator.
-
-        Parameters:
-            -x (torch.Tensor): Current positions of the ions, shape (Nparticles, 3).
-            -v (torch.Tensor): Current velocities of the ions, shape (Nparticles, 3).
-            -n_e (float or torch.Tensor): Background helium ion density in m^-3.
-            -Ti_ev (float or torch.Tensor): Background helium ion temperature in eV.
-            -lnLambda (float or torch.Tensor): Coulomb logarithm.
-            -u_b (torch.Tensor, optional): Background helium flow velocity in m/s.
-        Returns:
-            -v_new (torch.Tensor): Updated velocities of the ions after applying viscous drag, shape (Nparticles, 3).
+        v is the test-ion velocity in m/s, n_e the helium-ion density in
+        m^-3, Ti_ev the helium-ion temperature in eV, and u_b the optional
+        background flow in m/s. The default background is at rest.
         """
-
         if u_b is None:
             u_b = torch.zeros_like(v)
         else:
@@ -248,11 +151,10 @@ class Collisions():
         eta_parallel = torch.sum(eta * w_hat, dim=-1, keepdim=True)
         eta_perp = eta - eta_parallel * w_hat
 
-        dt_h = self.dt / 2
-        var_parallel = torch.clamp(nu_parallel * w2 * dt_h, min=0.0)
-        var_perp_each = torch.clamp(0.5 * nu_perp * w2 * dt_h, min=0.0)
+        var_parallel = torch.clamp(nu_parallel * w2 * dt, min=0.0)
+        var_perp_each = torch.clamp(0.5 * nu_perp * w2 * dt, min=0.0)
 
-        dw_drag = -nu_s * w * dt_h
+        dw_drag = -nu_s * w * dt
         dw_parallel = torch.sqrt(var_parallel) * eta_parallel * w_hat
         dw_perp = torch.sqrt(var_perp_each) * eta_perp
 

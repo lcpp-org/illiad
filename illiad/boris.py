@@ -22,20 +22,28 @@ class BorisHistory:
     updates: int
 
 
-def _boris_velocity(velocity, electric_kick, rotation):
-    """Electric half-kick, magnetic rotation, and electric half-kick."""
-    vminus = velocity + electric_kick
-    vprime = vminus + torch.linalg.cross(vminus, rotation)
-    svec = 2 * rotation / (1 + torch.linalg.vector_norm(rotation, dim=-1).square()[:, None])
-    return vminus + torch.linalg.cross(vprime, svec) + electric_kick
+def _magnetic_rotation(magnetic_field, qh_over_2m):
+    """Build Boris rotation coefficients for the signed duration h."""
+    t0 = magnetic_field * qh_over_2m[:, None]
+    alpha = torch.linalg.vector_norm(t0, dim=-1, keepdim=True)
+    nonzero = alpha != 0
+    divisor = torch.where(nonzero, alpha, 1.0)
+    t = t0 * torch.where(nonzero, torch.tan(alpha) / divisor, 1.0)
+    s = 2 * t / (1 + t.square().sum(dim=-1, keepdim=True))
+    return t, s
+
+
+def _rotate_velocity(velocity, t, s):
+    vprime = velocity + torch.linalg.cross(velocity, t)
+    return velocity + torch.linalg.cross(vprime, s)
 
 
 class Boris(Collisions):
-    """Full-orbit Boris ion transport with optional split collision operators."""
+    """Full-orbit Boris ion transport with optional mid-push collisions."""
     def __init__(self, *, logger=None):
         self.log = logger or logging.getLogger(__name__)
 
-    def setConditions(self, ion_list, *, dt=1e-8, tmax=1e-3, T_gas_eV=0.025, Ti_eV=2.0, n_gas=3e18, n_e=1e18, m_gas_amu=4.002603, max_time_levels=None):
+    def setConditions(self, ion_list, *, dt=1e-8, tmax=1e-3, T_gas_eV=0.025, Ti_eV=2.0, n_gas=3e18, m_gas_amu=4.002603, max_time_levels=None):
         """Set prepared ions, time levels and background collision parameters.
 
         Args:
@@ -43,7 +51,6 @@ class Boris(Collisions):
             dt (float, optional): Time step for the simulation. Defaults to 1e-8.
             tmax (float, optional): Maximum time for the simulation. Defaults to 1e-3.
             n_gas (float, optional): Neutral gas density for neutral collision models.
-            n_e (float, optional): Plasma density for ion-ion collision models.
             m_gas_amu (float, optional): Mass of the background gas species in atomic mass units.
 
         Returns:
@@ -57,12 +64,10 @@ class Boris(Collisions):
         self.T_gas_eV = T_gas_eV # eV, room temperature
         self.m_gas_amu = m_gas_amu #amu, background gas mass
         self.Ti_eV = Ti_eV # eV, ion temperature for ion-ion collision model
-        self.m_ion_amu = m_gas_amu  # The linear FP operator uses the background mass.
         self.n_gas = n_gas
-        self.n_e = n_e
 
     def integrate(self, ions, Bfield, Efield=None, nfield=None, trace_IDs=(), trace_stride=1,
-                  freq_corr=False, ion_neutral_collisions=None, ion_ion_collisions=None, *,
+                  ion_neutral_collisions=None, ion_ion_collisions=None, *,
                   max_saved_levels=None, save_velocities=True):
         """Advance prepared ions and retain only requested particle histories on the mesh device.
 
@@ -79,16 +84,20 @@ class Boris(Collisions):
         log = self.log
         log.info('Starting integration of %d particles', len(ions))
 
-        ion_neutral_collision_model = self._resolve_ion_neutral_collision_model(ion_neutral_collisions)
-        ion_ion_collision_model = self._resolve_ion_ion_collision_model(ion_ion_collisions)
-        if ion_neutral_collision_model:
-            log.info('Ion-neutral collision model: {}'.format(ion_neutral_collision_model))
-        if ion_ion_collision_model:
-            log.info('Ion-ion collision model: {}'.format(ion_ion_collision_model))
+        if ion_neutral_collisions not in (None, "langevin"):
+            raise ValueError(f"Unknown ion-neutral collisions option {ion_neutral_collisions!r}.")
+        if ion_ion_collisions not in (None, "fokker_planck"):
+            raise ValueError(f"Unknown ion-ion collisions option {ion_ion_collisions!r}.")
+        if ion_neutral_collisions:
+            log.info("Ion-neutral collision model: %s", ion_neutral_collisions)
+        if ion_ion_collisions:
+            log.info("Ion-ion collision model: %s", ion_ion_collisions)
+        collisions_enabled = ion_neutral_collisions or ion_ion_collisions
+        rotation_fraction = 0.5 if collisions_enabled else 1.0
 
         t_startInd = perf_counter()
         Nparticles = len(ions)
-        if ion_ion_collision_model and nfield is None:
+        if ion_ion_collisions and nfield is None:
             raise ValueError("Ion-ion collisions require a density field")
         density_mesh = hasattr(nfield, "return_scalars")
         if max_saved_levels is None:
@@ -102,7 +111,7 @@ class Boris(Collisions):
             maxStep = torch.zeros(Nparticles, dtype=torch.int, device=device)
             qdt2m = torch.tensor([ion.charge_mass_ratio * self.dt / 2 for ion in ions], dtype=torch.float64, device=device)
             kbTgasqMi = ((kboltz * self.T_gas_eV) / (self.m_gas_amu * kg_per_amu)
-                         if ion_neutral_collision_model == "langevin" else None)
+                         if ion_neutral_collisions else None)
 
             v_k = torch.as_tensor(np.array([ion.vel0_XYZ for ion in ions]), dtype=torch.float64, device=device)
 
@@ -117,11 +126,8 @@ class Boris(Collisions):
                 half_qdt2m = -0.5 * qdt2m
                 kick = (Efield.interpField(pos_k) * half_qdt2m).T if Efield is not None else 0.0
                 Bvec = Bfield.interpField(pos_k).T
-                tvec = Bvec * half_qdt2m[:, None]
-                if freq_corr:
-                    bmag = torch.linalg.vector_norm(Bvec, dim=-1)
-                    tvec = Bvec * (torch.tan(half_qdt2m * bmag) / bmag)[:, None]
-                v_k = _boris_velocity(v_k, kick, tvec)
+                t, s = _magnetic_rotation(Bvec, half_qdt2m)
+                v_k = _rotate_velocity(v_k + kick, t, s) + kick
 
             r_k = torch.hypot(torch.hypot(pos_k[:, 0], pos_k[:, 1]) - Bfield.R0, pos_k[:, 2])
             running = torch.arange(0, Nparticles, 1, dtype=torch.int, device=device)
@@ -136,7 +142,7 @@ class Boris(Collisions):
                     actv_weights, actv_corner_indices, actv_ph_localN = Bfield.get_weights(pos_active)
                     b_vecs_active = Bfield.return_vecs(actv_weights, actv_corner_indices, actv_ph_localN)
                     full_phi_corner_indices = None
-                    if Efield is not None or (ion_ion_collision_model and density_mesh):
+                    if Efield is not None or (ion_ion_collisions and density_mesh):
                         sector = torch.remainder(actv_ph_localN.to(torch.long), Bfield.periodicity[2])
                         phi_offset = sector.unsqueeze(0) * Bfield.nphi
                         full_phi_corner_indices = torch.stack([
@@ -151,59 +157,25 @@ class Boris(Collisions):
                     else:
                         Evec_active = 0.0
 
-                    # First collisional half-step.
-                    ne_active = None
-                    if ion_ion_collision_model:
-                        if density_mesh:
-                            ne_active = nfield.return_scalars(actv_weights, full_phi_corner_indices)
-                        else:
-                            ne_active = torch.full((pos_active.shape[0],), nfield, dtype=v_k_active.dtype, device=v_k_active.device)
+                    if ion_ion_collisions:
+                        ne_active = (nfield.return_scalars(actv_weights, full_phi_corner_indices)
+                                     if density_mesh else nfield)
 
-                    if ion_neutral_collision_model:
-                        v_k_active = self._apply_collision_hstep(
-                            ion_neutral_collision_model,
-                            pos_active,
-                            v_k_active,
-                            n_gas=self.n_gas,
-                            kbTgasqMi=kbTgasqMi,
-                        )
+                    t, s = _magnetic_rotation(b_vecs_active.T, rotation_fraction * qdt2m_active)
+                    v_k_active = _rotate_velocity(v_k_active + Evec_active, t, s)
 
-                    if ion_ion_collision_model:
-                        v_k_active = self._apply_collision_hstep(
-                            ion_ion_collision_model,
-                            pos_active,
-                            v_k_active,
-                            n_e=ne_active,
-                            Ti_ev=self.Ti_eV,
-                        )
+                    # With collisions, the first rotation covers only half of the push.
+                    if collisions_enabled:
+                        if ion_neutral_collisions:
+                            v_k_active = self.langevin(
+                                v_k_active, dt=self.dt, n_gas=self.n_gas, kbTgasqMi=kbTgasqMi,
+                            )
+                        if ion_ion_collisions:
+                            v_k_active = self.fokker_planck(v_k_active, ne_active, Ti_ev=self.Ti_eV, dt=self.dt)
+                        v_k_active = _rotate_velocity(v_k_active, t, s)
 
-                    if freq_corr:
-                        Bmag_active = torch.linalg.norm(b_vecs_active, axis=0)
-                        Bhat_active = b_vecs_active.T / Bmag_active[:, None]
-                        tvec_active = torch.tan(qdt2m_active * Bmag_active)[:, None] * Bhat_active
-                    else:
-                        tvec_active = (b_vecs_active * qdt2m_active).T
-
-                    v_k_active = _boris_velocity(v_k_active, Evec_active, tvec_active)
+                    v_k_active = v_k_active + Evec_active
                     pos_active += v_k_active * self.dt
-
-                    # Second collisional half-step.
-                    if ion_neutral_collision_model:
-                        v_k_active = self._apply_collision_hstep(
-                            ion_neutral_collision_model,
-                            pos_active,
-                            v_k_active,
-                            n_gas=self.n_gas,
-                            kbTgasqMi=kbTgasqMi,
-                        )
-                    if ion_ion_collision_model:
-                        v_k_active = self._apply_collision_hstep(
-                            ion_ion_collision_model,
-                            pos_active,
-                            v_k_active,
-                            n_e=ne_active,
-                            Ti_ev=self.Ti_eV,
-                        )
 
                     # Update particle positions and velocities
                     pos_k[running] = pos_active
