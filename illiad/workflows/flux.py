@@ -1,8 +1,10 @@
 """Reconstruct and publish a v2 flux profile under a completed magnetic stage."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
+import sys
+from time import perf_counter
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -18,6 +20,38 @@ from ..poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, load_plane, loa
 from ..stages import StageType
 from ._magnetic import load_field
 from ._logging import stage_log, status as _status
+
+
+@contextmanager
+def _plane_progress(log, label, total):
+    started = perf_counter()
+    _status(log, f"{label} on {total} planes...")
+    if sys.stdout.isatty() and sys.stderr.isatty():
+        with tqdm(total=total, desc=label, unit="plane", mininterval=1.0,
+                  miniters=1, dynamic_ncols=True, leave=True) as bar:
+            yield bar.update
+    else:
+        completed = last_decile = 0
+
+        def advance():
+            nonlocal completed, last_decile
+            completed += 1
+            decile = completed * 10 // total
+            if decile > last_decile:
+                last_decile = decile
+                print(f"{label}: {completed}/{total} planes ({completed / total:.0%}), "
+                      f"elapsed {perf_counter() - started:.1f} s", flush=True)
+
+        yield advance
+    log.info("%s: completed %d planes in %.3f s", label, total, perf_counter() - started)
+
+
+@contextmanager
+def _timed_status(log, message):
+    print(f"{message}...", flush=True)
+    started = perf_counter()
+    yield
+    _status(log, f"{message}... done ({perf_counter() - started:.1f} s)")
 
 
 def _save_figure(figure, path):
@@ -128,20 +162,20 @@ def _reconstruct(paths, settings, field, source, indices, read_plane, log, cross
     phi = source[indices]
     params = {**settings, "PHI_DEG": phi}
     calc = FluxCalculator(field, params, logger=log, crossing_info=crossing_info)
-    _status(log, f"Reconstructing flux on {len(indices)} planes at LCFS {calc.lcfs_index}")
-    with tqdm(indices, desc="Reconstructing flux", unit="plane", disable=None) as bar:
-        calc.process_all_phi_angles((read_plane(i) for i in bar), plot_dir=paths.plots)
-    calc.normalize_fluxes()
-    _status(log, "Saving reconstructed flux and surface geometry")
-    np.save(paths.data / "toroidal_flux.npy", calc.tot_flux_array)
-    np.save(paths.data / "psi_norm.npy", calc.psi_norm)
-    np.save(paths.data / "valid_surfaces.npy", calc.valid_surfs)
-    np.save(paths.data / "centers.npy", calc.centers_array)
-    np.save(paths.data / "smallest_island_index.npy", calc.island_indices)
-    np.save(paths.data / "reconstruction_phi_deg.npy", phi)
-    mesh_file = "surface_points.npy" if calc.big_mesh else "lcfs_points.npy"
-    np.save(paths.data / mesh_file, calc.flat_point_meshes if calc.big_mesh else calc.lcfs_flat_point)
-    _save_figure(calc.flux_figure(outward=True), paths.plots / "flux_by_surface.png")
+    with _plane_progress(log, "Reconstructing flux", len(indices)) as advance:
+        calc.process_all_phi_angles((read_plane(i) for i in indices), plot_dir=paths.plots, on_plane=advance)
+    with _timed_status(log, "Calculating normalized flux"):
+        calc.normalize_fluxes()
+    with _timed_status(log, "Saving reconstructed flux and surface geometry"):
+        np.save(paths.data / "toroidal_flux.npy", calc.tot_flux_array)
+        np.save(paths.data / "psi_norm.npy", calc.psi_norm)
+        np.save(paths.data / "valid_surfaces.npy", calc.valid_surfs)
+        np.save(paths.data / "centers.npy", calc.centers_array)
+        np.save(paths.data / "smallest_island_index.npy", calc.island_indices)
+        np.save(paths.data / "reconstruction_phi_deg.npy", phi)
+        mesh_file = "surface_points.npy" if calc.big_mesh else "lcfs_points.npy"
+        np.save(paths.data / mesh_file, calc.flat_point_meshes if calc.big_mesh else calc.lcfs_flat_point)
+        _save_figure(calc.flux_figure(outward=True), paths.plots / "flux_by_surface.png")
     return calc, {
         "SELECTED_LCFS_INDEX": calc.lcfs_index, "PRODUCT": settings["PRODUCT"], "ALPHA": None,
         "TOROIDAL_FLUX_FILE": "toroidal_flux.npy", "NORMALIZED_FLUX_FILE": "psi_norm.npy",
@@ -156,18 +190,20 @@ def _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar
     gradient = config["GRADIENT"]
     target = settings["PHI_DEG"]
     if scalar is None:
-        _status(log, f"Interpolating normalized flux on {len(target)} target planes")
-        fit = FluxInterpolator(field, {**settings, "LCFS_INDEX": calc.lcfs_index},
-                               plane_reader=read_plane, source_phi=source, logger=log)
-        raw = fit.interpolate_normalized(calc.psi_norm, calc.valid_surfs, calc.centers_array, calc.phi_gens)
-        for grid, index in zip(raw, lcfs_indices, strict=True):
-            calc.filter_profile_exterior(grid, fit.grid_theta[1:], fit.grid_rad[1:], read_plane(index), source[index])
-        np.save(paths.data / "psi_norm_grid.npy", raw)
-        fig = fit.selected_profile_figure()
-        if fit.debug:
-            plt.show()
-        _save_figure(fig, paths.plots / "selected_flux_profile.png")
-        scalar = shape_profile(raw, settings["ALPHA"])
+        with _plane_progress(log, "Interpolating normalized flux", len(target)) as advance:
+            fit = FluxInterpolator(field, {**settings, "LCFS_INDEX": calc.lcfs_index},
+                                   plane_reader=read_plane, source_phi=source, logger=log)
+            raw = fit.interpolate_normalized(calc.psi_norm, calc.valid_surfs, calc.centers_array,
+                                             calc.phi_gens, on_plane=advance)
+        with _timed_status(log, "Preparing scalar profile"):
+            for grid, index in zip(raw, lcfs_indices, strict=True):
+                calc.filter_profile_exterior(grid, fit.grid_theta[1:], fit.grid_rad[1:], read_plane(index), source[index])
+            np.save(paths.data / "psi_norm_grid.npy", raw)
+            fig = fit.selected_profile_figure()
+            if fit.debug:
+                plt.show()
+            _save_figure(fig, paths.plots / "selected_flux_profile.png")
+            scalar = shape_profile(raw, settings["ALPHA"])
         results.update(ALPHA=settings["ALPHA"], NORMALIZED_GRID_FILE="psi_norm_grid.npy",
                        PROFILE_PLANE_INDEX=int(fit.best_phi_index), FIELD_FILE_DENSITY="profile.npy")
         scalar_file = "profile.npy"
@@ -175,22 +211,23 @@ def _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar
     else:
         scalar_file = "supplied_potential.npy"
     units = gradient.get("INPUT_FIELD_UNITS", "normalized")
-    _status(log, f"Computing gradients of the prepared {units} potential")
     grad = FluxGradientor(field, {**gradient, "PHI_DEG": target}, logger=log)
 
     def lcfs_points(phi):
         return read_plane(nearest_plane(source, phi))[calc.lcfs_index]
 
-    with np.errstate(over="raise", invalid="raise", divide="raise"):
+    with _timed_status(log, f"Computing electric field from the {units} potential"), \
+            np.errstate(over="raise", invalid="raise", divide="raise"):
         electric = grad.electric_field(scalar, lcfs_reader=lcfs_points)
-    _status(log, "Saving scalar and Cartesian electric field")
-    np.save(paths.data / scalar_file, scalar)
-    np.save(paths.data / "electric_xyz.npy", electric)
+    with _timed_status(log, "Saving scalar and Cartesian electric field"):
+        np.save(paths.data / scalar_file, scalar)
+        np.save(paths.data / "electric_xyz.npy", electric)
     if calc.plot_all:
-        grad.calculate_gradient_magnitude()
-        for i, phi in enumerate(target):
-            fig = profile_field_figure(grad, scalar[i], i, phi, units)
-            _save_figure(fig, paths.plots / f"fields_{i:04d}.png")
+        with _timed_status(log, f"Generating {len(target)} electric field figures"):
+            grad.calculate_gradient_magnitude()
+            for i, phi in enumerate(target):
+                fig = profile_field_figure(grad, scalar[i], i, phi, units)
+                _save_figure(fig, paths.plots / f"fields_{i:04d}.png")
     results.update(POTENTIAL_FILE=scalar_file, POTENTIAL_UNITS=units,
                    FIELD_FILE_ELECTRIC="electric_xyz.npy",
                    ELECTRIC_FIELD_UNITS="V/m" if units == "volts" else "1/m")
@@ -201,6 +238,7 @@ def run_flux_profile(resolved: ResolvedConfig, *, rerun=False):
     paths = resolved.paths
     if paths.stage != StageType.FLUX_PROFILE:
         raise ValueError("run_flux_profile requires a flux-profile configuration")
+    started = perf_counter()
     config = resolved.configuration
     parent, = paths.ancestors
     print(f"Loading Poincaré planes from {parent.data}", flush=True)
@@ -230,4 +268,6 @@ def run_flux_profile(resolved: ResolvedConfig, *, rerun=False):
             _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar, results, log)
         log.info("Products in %s: %s\nFigures in %s", paths.data, results, paths.plots)
         attempt.mark_complete(results)
+    print(f"Completed {paths.directory} ({results['PRODUCT']}, LCFS {results['SELECTED_LCFS_INDEX']}) "
+          f"in {perf_counter() - started:.1f} s.", flush=True)
     return results

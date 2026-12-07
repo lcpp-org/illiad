@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 from illiad.mesh import Mesh
 from illiad.utilities.coordtrans import axisShift
+from .._config_schema import PROFILE
 from .fourier import fit_fourier_contour
 
 np.set_printoptions(threshold=np.inf)
@@ -38,7 +39,7 @@ class FluxCalculator:
         self.ntheta = input_params['NTHETA']
         self.phi_gens = input_params['PHI_DEG']
         self.max_subsets = input_params['MAX_SUBSETS']
-        self.fourier_modes = input_params.get('FOURIER_MODES', 8)
+        self.fourier_modes = input_params.get('FOURIER_MODES', PROFILE["FLUX"]["FOURIER_MODES"][1])
         self.fourier_regularization = input_params.get('FOURIER_REGULARIZATION', 1e-6)
         self.fourier_max_gap = np.deg2rad(input_params.get('FOURIER_MAX_GAP_DEG', 90.0))
         self.integrate_epsabs = input_params['INTEGRATE_EPSABS']
@@ -62,8 +63,8 @@ class FluxCalculator:
         self.flat_point_meshes = None
 
 
-    def process_all_phi_angles(self, planes, *, plot_dir=None):
-        """Reconstruct each plane independently, in source launch order."""
+    def process_all_phi_angles(self, planes, *, plot_dir=None, on_plane=None):
+        """Reconstruct planes in source launch order and notify after each completed plane."""
         if self.plot_all and plot_dir is None:
             raise ValueError("plot_dir is required when PLOT_ALL is enabled")
         self.island_indices = []
@@ -90,6 +91,8 @@ class FluxCalculator:
             del flux_surfaces
             if phi_index % 5 == 0:
                 gc.collect()
+            if on_plane is not None:
+                on_plane()
 
 
     def normalize_fluxes(self):
@@ -321,7 +324,6 @@ class FluxCalculator:
         ax_polar.set_rgrids([0.025, 0.05, 0.075, 0.1, 0.125, 0.15, 0.175],
                         labels=['', '5cm', '', '10cm', '', '15cm', ''], angle=0, fontsize=4)
 
-        self.log.info('Plotting Flux Surfaces @ phi={}'.format(phi_deg))
         fig.savefig(path, dpi=300)
 
 

@@ -217,11 +217,11 @@ Readers should require the completed manifest before opening numerical files.
 
 | Section | Writable fields and defaults |
 | --- | --- |
-| `FLUX` | `PRODUCT="fields"` resolves reconstruction, the scalar grid and the electric gradient. Set `PRODUCT="reconstruction"` for integrated surfaces alone. `LCFS_INDEX=null` (the default) uses `results.DETECTED_LCFS_INDEX` from the completed magnetic manifest. An explicit integer selects an available surface. `NPHI=20`, `NTHETA=180`, `MAX_SUBSETS=4`, `FOURIER_MODES=8`, `FOURIER_REGULARIZATION=1e-6`, `FOURIER_MAX_GAP_DEG=90`, `INTEGRATE_EPSABS=0.01`, `INTEGRATE_EPSREL=0.01`, `PLOT_ALL=true`, `BIG_MESH=true`. |
+| `FLUX` | `PRODUCT="fields"` resolves reconstruction, the scalar grid and the electric gradient. Set `PRODUCT="reconstruction"` for integrated surfaces alone. `LCFS_INDEX=null` (the default) uses `results.DETECTED_LCFS_INDEX` from the completed magnetic manifest. An explicit integer selects an available surface. `NPHI=20`, `NTHETA=180`, `MAX_SUBSETS=4`, `FOURIER_MODES=24`, `FOURIER_REGULARIZATION=1e-6`, `FOURIER_MAX_GAP_DEG=90`, `INTEGRATE_EPSABS=0.01`, `INTEGRATE_EPSREL=0.01`, `PLOT_ALL=true`, `BIG_MESH=true`. |
 | `INTERPOLATION` grid | `NPHI=360` supplies the full-torus scalar and gradient grid. Radial and poloidal dimensions come from the loaded magnetic mesh. Periodic gradient differences need at least three angles. |
-| `INTERPOLATION` profile | `MODE="3d"` (also `"2d"`), `ALPHA=1.0`, `GUESS_PHI_INDEX=-3` (rank in the sorted reconstruction profiles), `INV_SURF_INDICES=[]`, `DEBUG=true` (show the chosen profile plot). |
-| `INTERPOLATION` RBF | `RBF_KERNEL="multiquadric"`, `RBF_NEIGHBORS=128` (null uses all points), `RBF_SMOOTHING=1.0`, `RBF_EPSILON=1000.0`, `RBF_QUERY_BATCH_SIZE=512`. Other supported kernels are linear, thin_plate_spline, cubic, quintic, inverse_multiquadric, inverse_quadratic and gaussian. |
-| `INTERPOLATION` 3-D fit only | `RBF_PHI_HALF_WINDOW=2`, `RBF_PHI_SCALE=0.72` m per radian, `RBF_POINTS_PER_SURFACE_PER_PHI=72`. The full window must fit the available magnetic source planes. |
+| `INTERPOLATION` profile | `MODE="3d"` (also `"2d"`), `ALPHA=1.0`, `GUESS_PHI_INDEX=-1` (select the highest-ranked reconstruction plane by summed inward flux), `INV_SURF_INDICES=[]`, `DEBUG=false` (set true to display the chosen profile plot). |
+| `INTERPOLATION` RBF | `RBF_KERNEL="multiquadric"`, `RBF_NEIGHBORS=96` (null uses all points), `RBF_SMOOTHING=0.01`, `RBF_EPSILON=100.0`, `RBF_QUERY_BATCH_SIZE=512`. Other supported kernels are linear, thin_plate_spline, cubic, quintic, inverse_multiquadric, inverse_quadratic and gaussian. |
+| `INTERPOLATION` 3-D fit only | `RBF_PHI_HALF_WINDOW=2`, `RBF_PHI_SCALE=0.72` m per radian, `RBF_POINTS_PER_SURFACE_PER_PHI=720`. The full window must fit the available magnetic source planes. |
 | `GRADIENT` | `FILTER_OUTSIDE_LCFS=true`. When enabled, `FILTER_BUFFER_M` defaults to 0.005 m. Optional `INPUT_FIELD_FILE` supplies an existing scalar array for the gradient and skips the fit. Only the interpolation grid count applies in that case. `INPUT_FIELD_UNITS` accepts `"normalized"` (default) or `"volts"` for a supplied potential. |
 
 Both products record `FLUX.SURFACE_FIT="fourier"` in the effective configuration.
@@ -303,6 +303,12 @@ Run `illiad-flux-profile --inputs input_files/v2_flux_profile.example.json`.
 Products live in `output/<NAME>/profiles/<PROFILE>/data/`. The stage writes
 figures in `plots/`, run details in `logs/flux_profile.log`, and publishes one
 completed manifest after all requested calculations and writes succeed.
+When stdout and stderr are terminals, sequential progress bars count
+completed reconstruction and interpolation planes. If either stream is
+redirected, newline-delimited updates report elapsed time at roughly 10%
+intervals and at completion. Normalization, scalar preparation, electric-field
+calculation, saving and optional field plotting use timed status messages.
+Routine progress is independent of `INTERPOLATION.DEBUG`.
 `FLUX.PLOT_ALL` enables per-plane diagnostics. The flux-by-surface figure
 and the fitted mode's selected-profile figure are saved independently.
 The per-plane Fourier diagnostics retain the established `splines_*.png` filenames.

@@ -8,14 +8,21 @@
     "LCFS_INDEX": null,
     "NPHI": 20,
     "NTHETA": 180,
-    "FOURIER_MODES": 8,
+    "FOURIER_MODES": 24,
     "FOURIER_REGULARIZATION": 1e-6,
     "FOURIER_MAX_GAP_DEG": 90.0
   },
   "INTERPOLATION": {
     "NPHI": 360,
     "MODE": "3d",
-    "ALPHA": 1.0
+    "ALPHA": 1.0,
+    "GUESS_PHI_INDEX": -1,
+    "DEBUG": false,
+    "RBF_KERNEL": "multiquadric",
+    "RBF_NEIGHBORS": 96,
+    "RBF_SMOOTHING": 0.01,
+    "RBF_EPSILON": 100.0,
+    "RBF_POINTS_PER_SURFACE_PER_PHI": 720
   },
   "GRADIENT": {
     "FILTER_OUTSIDE_LCFS": true,

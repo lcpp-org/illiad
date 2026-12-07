@@ -11,11 +11,10 @@ def main(argv=None):
     from ..workflows.flux import run_flux_profile
 
     try:
-        results = run_flux_profile(resolved, rerun=rerun)
+        run_flux_profile(resolved, rerun=rerun)
     except (OSError, ValueError, RuntimeError, ArithmeticError) as exc:
         print(f"illiad-flux-profile: {exc}", file=sys.stderr)
         return 1
-    print(f"Completed {resolved.paths.directory} ({results['PRODUCT']}, LCFS {results['SELECTED_LCFS_INDEX']}).")
     return 0
 
 

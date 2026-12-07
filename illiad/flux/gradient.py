@@ -104,8 +104,8 @@ class FluxGradientor:
             raise ValueError("Gradient input must have shape (phi, theta, radius)")
         phi_radians = np.radians(np.asarray(self.phi_gens, dtype=np.float64))
         self.log.info(
-            "## Starting flux gradient calculation with radian angular coordinates "
-            "and periodic centered differences. ##"
+            "Using radian angular coordinates and periodic centered differences "
+            "on the angular axes"
         )
         flux_gradient_toroidal = _periodic_centered_difference(
             scalar, phi_radians, axis=0
@@ -116,7 +116,6 @@ class FluxGradientor:
         flux_gradient_radial = np.gradient(
             scalar, self.rads, axis=2, edge_order=2
         )
-        self.log.info("## Flux gradient calculation complete. ##")
 
         # Calculate RTP basis vectors and apply the Jacobian factors to get the physical gradient in each direction
         flux_grad_radial = -flux_gradient_radial  # E = -grad[V]
@@ -127,7 +126,6 @@ class FluxGradientor:
         flux_grad_toroidal = -flux_gradient_toroidal / (
             self.field.R0 + self.grid_rad * np.cos(self.grid_theta)
         )
-        self.log.info(f'{flux_grad_radial.shape=}')
         self.flux_grad_radial = flux_grad_radial
         self.flux_grad_poloidal = flux_grad_poloidal
         self.flux_grad_toroidal = flux_grad_toroidal
