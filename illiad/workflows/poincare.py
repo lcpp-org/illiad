@@ -4,6 +4,7 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from functools import partial
+import sys
 from time import perf_counter
 import traceback
 
@@ -92,15 +93,49 @@ def _log_settings(log, config, radii):
           f"Toroidal spins: {integration['SPINS']}, output planes: {sampling['NPLANES']}", file=log)
 
 
-def _trace(tracer, seeds, integration, nplanes, total, log):
+class _TraceBar(tqdm):
+    def __init__(self, *, total, workers):
+        self.workers = workers
+        super().__init__(total=total, desc="Tracing", unit="trace", mininterval=1.0,
+                         miniters=1, dynamic_ncols=True, leave=True)
+
+    def __str__(self):
+        # Keep tqdm's timing, rate and dynamic width based on completed traces.
+        active = min(self.workers, self.total - self.n)
+        stats = self.format_dict
+        stats["postfix"] = f"active~{active}"
+        meter = self.format_meter(**stats)
+        parts = meter.split("|", 2)
+        if len(parts) != 3:
+            return meter
+        left, bar, right = parts
+        width = len(bar)
+        done = width * self.n // self.total
+        occupied = max(done + bool(active), width * (self.n + active) // self.total)
+        solid, shaded = ("#", ".") if self.ascii else ("█", "░")
+        return f"{left}|{solid * done}{shaded * (occupied - done)}{' ' * (width - occupied)}|{right}"
+
+
+def _trace(tracer, seeds, integration, nplanes, total, workers, log):
     completed = wall_hits = 0
+    last_decile = 0
     started = perf_counter()
-    with tqdm(total=total, desc="Tracing field lines", unit="line", disable=None) as bar:
+    with ExitStack() as progress:
+        bar = (progress.enter_context(_TraceBar(total=total, workers=workers))
+               if sys.stdout.isatty() and sys.stderr.isatty() else None)
+
         def on_trace(trace):
-            nonlocal completed, wall_hits
+            nonlocal completed, wall_hits, last_decile
             completed += 1
             wall_hits += int(len(trace.wall_xyz) > 0)
-            bar.update()
+            if bar is not None:
+                bar.update()
+            else:
+                decile = completed * 10 // total
+                if decile > last_decile:
+                    last_decile = decile
+                    print(f"Tracing: {completed}/{total} traces ({completed / total:.0%}), "
+                          f"elapsed {perf_counter() - started:.1f} s", flush=True)
 
         try:
             return tracer.run(seeds, integration["SPINS"], nplanes,
@@ -141,12 +176,12 @@ def run_poincare(resolved: ResolvedConfig, *, rerun=False):
                   f"Solver workers: {trace_workers}.")
         print(status, file=log)
         print(status, flush=True)
-        result = _trace(tracer, seeds, integration, len(phi_deg), total, log)
+        result = _trace(tracer, seeds, integration, len(phi_deg), total, trace_workers, log)
         full = len(result.available_surface_indices)
         print(f"Surfaces meeting the full-integration criterion: {full}\n"
               f"Surfaces short of full integration: {len(seeds) - full}\n"
               f"Detected LCFS index: {result.detected_lcfs_index}", file=log)
-        status = f"Integration complete. Writing {len(phi_deg)} planes. Output workers: {output_workers}."
+        status = f"Writing {len(phi_deg)} planes and generating figures. Output workers: {output_workers}."
         print(status, file=log)
         print(status, flush=True)
         _write_products(paths, result, field, radii, sampling["IC_PHI_DEG"], phi_deg, output_workers)
