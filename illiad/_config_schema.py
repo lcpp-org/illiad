@@ -155,8 +155,8 @@ TRANSPORT = {
         "FIELD_FILE_ELECTRIC": (string, OMIT), "FIELD_FILE_DENSITY": (string, OMIT),
     },
     "COLLISIONS": {
-        "ION_NEUTRAL": (nullable(choices("viscous_drag", "langevin")), None),
-        "ION_ION": (nullable(choices("linear_fp", "fokker_planck")), None),
+        "ION_NEUTRAL": (nullable(choices("langevin")), None),
+        "ION_ION": (nullable(choices("fokker_planck")), None),
     },
     "INTEGRATION": {"DT": (positive, 1e-8), "TMAX": (positive, 0.001)},
     "SAMPLING": {

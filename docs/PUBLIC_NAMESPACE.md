@@ -75,9 +75,10 @@ from illiad.collisions import (
 time step and collision parameters. `integrate` takes prepared ions, fields,
 tracked particle IDs and a stride, and returns wall impacts and strided histories.
 
-Ion-neutral collision selectors are `viscous_drag` and `langevin`. Ion-ion
-collision selectors are `linear_fp` and `fokker_planck`. Use `None` to disable
-either collision category programmatically.
+Select `langevin` for ion-neutral collisions and `fokker_planck` for ion-ion
+collisions. Use `None` to disable either independently. Each enabled operator
+advances velocity once per full timestep between two frequency-corrected
+magnetic half-rotations.
 
 ## Particle Initialization
 

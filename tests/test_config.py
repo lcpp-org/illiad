@@ -138,8 +138,9 @@ def test_bad_json(tmp_path, contents, key):
     ("ion_transport", "FLUX", "LCFS_INDEX", 17),
     ("ion_transport", "MAGNETIC", "CONFIG_HEL", 0.9),
     ("ion_transport", "SAMPLING", "N_PARTICLES", 100),
-    ("ion_transport", "COLLISIONS", "ION_NEUTRAL", "linear_fp"),
+    ("ion_transport", "COLLISIONS", "ION_NEUTRAL", "fokker_planck"),
     ("ion_transport", "COLLISIONS", "ION_ION", False),
+    ("ion_transport", "COLLISIONS", "ION_ION", "langevin"),
     ("ion_transport", "INTEGRATION", "DT", 0.0),
     ("ion_transport", "SOL", "ENABLED", True),
 ])
@@ -324,7 +325,7 @@ def test_invalid_launch_surface_fails_before_stage_creation(workspace, profile, 
     ({"PLASMA": {"FIELD_FILE_DENSITY": "x.npy"}, "COLLISIONS": {"ION_ION": None}}, "FIELD_FILE_DENSITY"),
     ({"PLASMA": {"BACKGROUND_GAS_SPECIES": "Ar"}, "COLLISIONS": {"ION_ION": "fokker_planck"}}, "COLLISIONS.ION_ION"),
     ({"PLASMA": {"PLASMA_DENSITY": 1e18}, "COLLISIONS": {"ION_ION": None}}, "PLASMA.PLASMA_DENSITY"),
-    ({"PLASMA": {"NEUTRAL_GAS_TEMP_EV": 0.03}, "COLLISIONS": {"ION_NEUTRAL": "viscous_drag"}},
+    ({"PLASMA": {"NEUTRAL_GAS_TEMP_EV": 0.03}},
      "PLASMA.NEUTRAL_GAS_TEMP_EV"),
 ])
 def test_transport_conflicts(workspace, profile, sections, key):
@@ -335,14 +336,14 @@ def test_transport_conflicts(workspace, profile, sections, key):
 def test_override_and_disabled_density(workspace, profile):
     (profile.paths.data / "scalar.npy").unlink()
     (workspace / "external.npy").touch()
-    cfg = resolve(workspace, "ion_transport", COLLISIONS={"ION_NEUTRAL": "viscous_drag", "ION_ION": None},
+    cfg = resolve(workspace, "ion_transport", COLLISIONS={"ION_NEUTRAL": "langevin", "ION_ION": None},
                   PLASMA={"FIELD_FILE_ELECTRIC": "external.npy", "PLASMA_POTENTIAL": -0.75}).configuration
     assert cfg["PLASMA"]["FIELD_FILE_ELECTRIC"] == str(workspace / "external.npy")
     assert cfg["PLASMA"]["POTENTIAL_SOURCE"] == "input"
     assert "FIELD_FILE_DENSITY" not in cfg["PLASMA"]
     assert cfg["COLLISIONS"]["ION_ION"] is None
     with pytest.raises(ConfigError, match="results.FIELD_FILE_DENSITY"):
-        resolve(workspace, "ion_transport", COLLISIONS={"ION_ION": "linear_fp"})
+        resolve(workspace, "ion_transport", COLLISIONS={"ION_ION": "fokker_planck"})
 
 
 def test_missing_parents(workspace, magnetic):

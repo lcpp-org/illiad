@@ -196,7 +196,7 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
         solver = Boris(logger=log)
         solver.setConditions(ions, dt=integration["DT"], tmax=integration["TMAX"],
                              T_gas_eV=plasma.get("NEUTRAL_GAS_TEMP_EV"), Ti_eV=ion["ION_TEMP"],
-                             n_gas=plasma.get("NEUTRAL_GAS_DENSITY"), n_e=plasma.get("PLASMA_DENSITY"),
+                             n_gas=plasma.get("NEUTRAL_GAS_DENSITY"),
                              m_gas_amu=plasma["M_GAS_AMU"], max_time_levels=integration["MAX_TIME_LEVELS"])
         status(log, f"Running Boris on {device}, tracking {len(ids)} ions")
         history = solver.integrate(ions, field, electric, density, ids, tracking["STRIDE"],
