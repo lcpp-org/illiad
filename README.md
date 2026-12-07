@@ -224,6 +224,10 @@ definitions, tracking times and output arrays.
 ## Outputs and Reproducibility
 
 Each v2 stage has its own `manifest.json`, `data/`, `plots/` and `logs/`.
+Summary figures are saved directly in `plots/`. The magnetic stage groups
+plane figures in `plots/poincare/`. Flux profile diagnostics go in
+`plots/reconstruction/` and `plots/fields/` when enabled, and transport
+groups launch and wall figures in `plots/launch/` and `plots/deposition/`.
 Transport publishes under `output/<NAME>/profiles/<PROFILE>/transport/<RUN>/`.
 Read the completed manifest for effective settings, impact counts and product
 filenames. Use `--rerun` to archive and replace an existing leaf stage.

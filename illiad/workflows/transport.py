@@ -127,7 +127,9 @@ def _write_products(paths, history, ids, dt, mass, field, log, temperature):
     np.savez(paths.data / "residence.npz", end_time_s=end_steps*dt, time_s=time, active_count=active)
     plotting.boris_plotParticlesOverTime(wall[-1], len(last_inside), time[-1], dt, plot_dir=paths.plots, logger=log,
                                         survival_data=(time, survival, residence, tail, slope))
-    plotting.boris_plotWallHist(wall[:3], plot_dir=paths.plots, logger=log, ion_temp_eV=temperature, histogram=histogram)
+    deposition_plots = paths.plots / "deposition"
+    deposition_plots.mkdir()
+    plotting.boris_plotWallHist(wall[:3], plot_dir=deposition_plots, logger=log, ion_temp_eV=temperature, histogram=histogram)
     if len(energy):
         phi = (18 - np.degrees(wall[2])) % 360
         theta = (np.degrees(wall[1]) + 180) % 360 - 180
@@ -137,7 +139,7 @@ def _write_products(paths, history, ids, dt, mass, field, log, temperature):
             (toroidal, "PHIAngleCombined", "Ion deposition toroidal angle (deg.)", "coolwarm", [0, 180]),
         ):
             plotting.boris_plotCombined(phi, theta, data, limits, label, cmap, name,
-                                       plot_dir=paths.plots, logger=log, ion_temp_eV=temperature)
+                                       plot_dir=deposition_plots, logger=log, ion_temp_eV=temperature)
     plotting.boris_plotTraces(positions, field, plot_dir=paths.plots, logger=log)
     return {"N_WALL_IMPACTS": len(hit_ids), "N_SURVIVORS": len(last_inside) - len(hit_ids),
             "N_SAVED_LEVELS": len(steps), "INTEGRATION_UPDATES": history.updates,
@@ -182,16 +184,17 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
         log.info("Torch %s on %s; preflight %.3f s", torch.__version__,
                  torch.cuda.get_device_name(device) if device.type == "cuda" else device, perf_counter()-started)
         status(log, f"Generating {sampling['N_PARTICLES']} ions on {sampling['N_EMITTERS']} emitters at surface {launch_index}")
+        launch_plots = paths.plots / "launch"
         ions, initial, normals = ionInitializer(
             [launch_index, sampling["NPHI"], sampling["NTHETA"], sampling["DELTRS"], sampling["NPARTICLES_PER_EMITTER"]],
-            [ion["ION_MASS"], ion["CHARGE_NUM"], ion["ION_TEMP"]], field, electric, plot_dir=paths.plots, logger=log,
+            [ion["ION_MASS"], ion["CHARGE_NUM"], ion["ION_TEMP"]], field, electric, plot_dir=launch_plots, logger=log,
             phi_deg=sampling["PHI_DEG"], surfaces=surfaces,
             fourier_settings=dict(modes=config["FLUX"]["FOURIER_MODES"],
                                   regularization=config["FLUX"]["FOURIER_REGULARIZATION"],
                                   max_gap=np.deg2rad(config["FLUX"]["FOURIER_MAX_GAP_DEG"])))
         np.save(paths.data / "initVelPos.npy", initial)
-        plotting.boris_plotInitEnergies(initial, ion["ION_MASS"], plot_dir=paths.plots, logger=log)
-        plotting.boris_plotInitVelocities(initial, normals, field.R0, plot_dir=paths.plots, logger=log)
+        plotting.boris_plotInitEnergies(initial, ion["ION_MASS"], plot_dir=launch_plots, logger=log)
+        plotting.boris_plotInitVelocities(initial, normals, field.R0, plot_dir=launch_plots, logger=log)
         del initial, normals, surfaces
         solver = Boris(logger=log)
         solver.setConditions(ions, dt=integration["DT"], tmax=integration["TMAX"],

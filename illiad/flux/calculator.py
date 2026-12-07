@@ -82,6 +82,7 @@ class FluxCalculator:
                 self.process_surfaces_for_phi(phi_index, phi_deg, flux_surfaces, mag_axis, subsets, centers,
                                               iota_values, rational_iotas, *axes)
                 if self.plot_all:
+                    plot_dir.mkdir(exist_ok=True)
                     self.finalize_plotting(fig, *axes, phi_deg,
                                            plot_dir / f"splines_{phi_index:04d}.png")
             finally:
