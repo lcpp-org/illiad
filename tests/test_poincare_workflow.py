@@ -2,14 +2,15 @@
 
 from contextlib import contextmanager
 from datetime import datetime
+from io import StringIO
 import json
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from tqdm import tqdm
 
 from illiad import manifest
 from illiad.config import resolve_config
@@ -74,9 +75,13 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     assert run.returncode == 0, run.stderr
     paths = resolved.paths
     assert "torus: tracing 4 launch surfaces (forward only). Solver workers: 1" in run.stdout
-    assert "Writing 7 planes. Output workers: 1" in run.stdout
+    assert "Writing 7 planes and generating figures. Output workers: 1" in run.stdout
     assert f"Completed {paths.directory}" in run.stdout
-    assert "Tracing field lines" not in run.stderr
+    assert "Tracing:" not in run.stderr
+    assert re.findall(r"^Tracing: (\d/4) traces \((\d+%)\), elapsed \d+\.\d s$",
+                      run.stdout, re.MULTILINE) == [
+        ("1/4", "25%"), ("2/4", "50%"), ("3/4", "75%"), ("4/4", "100%"),
+    ]
     assert paths.directory == tmp_path / "runs/torus"
     assert {p.name for p in paths.directory.iterdir()} == {"manifest.json", "data", "plots", "logs"}
     manifest = read_manifest(paths)
@@ -181,16 +186,20 @@ def test_null_field_fails_the_installed_run(magnetic_input, tmp_path):
     assert_incomplete(resolved.paths)
 
 
-def test_bidirectional_saved_counts_match_forward_run(magnetic_input, tmp_path):
+def test_bidirectional_saved_counts_match_forward_run(magnetic_input, tmp_path, capsys):
     parent = resolve_config(magnetic_input, "magnetic", tmp_path)
     workflow.run_poincare(parent)
     expected = np.column_stack([np.isfinite(load_plane(parent.paths.data, i)[:, 0]).sum(axis=1)
                                 for i in range(7)])
     cfg = json.loads(magnetic_input.read_text())
     cfg["INTEGRATION"]["DOUBLE_LINE"] = True
+    cfg["INTEGRATION"]["NTHREADS"] = 2
     magnetic_input.write_text(json.dumps(cfg))
     parent = resolve_config(magnetic_input, "magnetic", tmp_path)
     workflow.run_poincare(parent, rerun=True)
+    output = capsys.readouterr()
+    assert "Tracing: 8/8 traces (100%), elapsed " in output.out
+    assert "\r" not in output.out
     result = read_manifest(parent.paths)["results"]
     assert result["FORWARD_COUNTS_FILE"] == FORWARD_COUNTS_FILENAME
     saved = np.load(parent.paths.data / result["FORWARD_COUNTS_FILE"])
@@ -204,23 +213,55 @@ def test_bidirectional_terminal_progress(magnetic_input, tmp_path, monkeypatch, 
     cfg["SAMPLING"]["NPLANES"] = 1
     magnetic_input.write_text(json.dumps(cfg))
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
-    bars = []
-
-    def record_bar(**kwargs):
-        bar = tqdm(**kwargs)
-        bars.append(bar)
-        return bar
-
-    monkeypatch.setattr(workflow, "tqdm", record_bar)
     workflow.run_poincare(resolved)
-    bar, = bars
-    assert bar.n == bar.total == 8
-    assert "Tracing field lines" in capsys.readouterr().err
+    output = capsys.readouterr()
+    assert "Tracing: 100%" in output.err
+    assert "8/8 [" in output.err and "active~0" in output.err
+    assert "Tracing:" not in output.out
     log = (resolved.paths.logs / "poincare.log").read_text()
     assert "Completed integrations: 8 of 8" in log
     assert "Wall-terminated integrations: 4" in log
     assert "Surfaces short of full integration: 2" in log
+
+
+def test_trace_bar_formats_active_traces_and_throttles_refresh(monkeypatch, capsys):
+    with workflow._TraceBar(total=20, workers=4) as bar:
+        bar.ascii = False
+        bar.dynamic_ncols = lambda _: (80, 24)
+        capsys.readouterr()
+        now = bar.last_print_t
+        monkeypatch.setattr(bar, "_time", lambda: now)
+
+        now += 0.5
+        bar.update(8)
+        assert capsys.readouterr().err == ""
+        now += 0.5
+        bar.update(2)
+        display = capsys.readouterr().err
+        assert re.search(r"Tracing: +50%\|█+░+ +\| 10/20 \[00:01<00:01,.*trace/s, active~4\]",
+                         display)
+        bar.update(10)
+        assert capsys.readouterr().err == ""
+
+    assert re.search(r"Tracing: 100%\|█+\| 20/20 .*active~0\]", capsys.readouterr().err)
+
+
+def test_redirected_trace_progress_reports_deciles(monkeypatch, capsys):
+    def run(*args, on_trace, **kwargs):
+        for _ in range(23):
+            on_trace(SimpleNamespace(wall_xyz=[]))
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    workflow._trace(SimpleNamespace(run=run), None, {"SPINS": 1, "DOUBLE_LINE": False},
+                    1, 23, 1, StringIO())
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert "\r" not in output.out and output.out.endswith("\n")
+    counts = re.findall(r"^Tracing: (\d+)/23 traces", output.out, re.MULTILINE)
+    assert list(map(int, counts)) == [3, 5, 7, 10, 12, 14, 17, 19, 21, 23]
 
 
 def test_interrupted_output_leaves_stage_incomplete(magnetic_input, tmp_path, monkeypatch):

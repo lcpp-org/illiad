@@ -142,10 +142,13 @@ both basis files contain finite real arrays on matching grids with shape
 to 1 kA in the mesh's component and sector conventions. These physical input
 properties require provenance from the field producer.
 
-The terminal shows one progress bar when stderr is a TTY. It advances as the
-parent process consumes each directional trace in launch order. A bidirectional
-run counts two integrations per surface. Batch runs with redirected stderr
-print the same stage messages and omit the bar.
+When stdout and stderr are terminals, the progress bar updates as the parent
+process consumes directional traces in launch order. Solid cells show completed
+traces, shaded cells show the estimated active traces, and blank cells show
+pending work. The estimate is capped by the number of solver workers and the
+number of unconsumed traces. A bidirectional run counts two traces per launch
+surface. Batch and redirected runs print a line with the count and elapsed time
+at roughly 10% completion intervals and at 100%.
 
 For the example, the stage is `output/EXAMPLE_BFIELD/`. Its products are
 
