@@ -114,6 +114,41 @@ def test_island_centers_flux_and_failed_lobe():
     assert np.isnan(calc.flat_point_meshes[3, 0]).all()
 
 
+@pytest.mark.parametrize("center,harmonic", [(0j, 0.0), (0.021-0.013j, 0.018)])
+def test_lcfs_exterior_profile(center, harmonic):
+    mesh = grid(ntheta=16, nr=20)
+    phi = [120, 240, 360]
+    calc = FluxCalculator(mesh, {"LCFS_INDEX": 0, "PHI_DEG": phi, "NTHETA": 64, "MAX_SUBSETS": 4,
+                                 "FOURIER_REGULARIZATION": 0, "INTEGRATE_EPSABS": 1e-6,
+                                 "INTEGRATE_EPSREL": 1e-6, "PLOT_ALL": False, "BIG_MESH": False})
+
+    def boundary(t):
+        return 0.10 + harmonic*np.sin(2*t)
+
+    angle = np.arange(64)*2*np.pi/64
+    xy = np.stack([center + boundary(angle)*np.exp(1j*angle), np.full_like(angle, center, dtype=complex)])
+    plane = np.stack([np.angle(xy), np.abs(xy)], axis=1)
+    theta, r = np.meshgrid(np.arange(1, 17)*2*np.pi/16, np.linspace(0, 0.19, 20), indexing="ij")
+    local = r*np.exp(1j*theta) - center
+    edge = boundary(np.angle(local))
+    inside = np.abs(local) < edge - 1e-14
+    # Preserve an interior overshoot. Exercise exterior negative, in-range and >1 extrapolations.
+    original = 1.1*(np.abs(local)/edge)**2
+    original[~inside] = np.resize([-0.2, 0.8, 1.2], np.count_nonzero(~inside))
+    raw = original.copy()
+    calc.filter_profile_exterior(raw, theta, r, plane, phi[0])
+    np.testing.assert_array_equal(raw[inside], original[inside])
+    np.testing.assert_array_equal(raw[~inside], 1.0)
+    shaped = shape_profile(raw, 0.5)
+    np.testing.assert_array_equal(shaped[~inside], 0.0)
+    grad = FluxGradientor(mesh, {"PHI_DEG": phi})
+    electric = grad.electric_field(np.broadcast_to(shaped, (len(phi), *shaped.shape)))
+    np.testing.assert_array_equal(electric[:, -2:], 0.0)
+    if center == 0:
+        # At the circular edge r=0.10 m the centered stencil still sees the interior.
+        assert grad.flux_grad_radial[0, -1, 10] == pytest.approx(shaped[-1, 9]/0.02)
+
+
 def test_shaping_domain_and_preservation():
     raw = np.array([0, 0.25, 1, 1.21])
     np.testing.assert_allclose(shape_profile(raw, 0.5), [1, 0.5, 0, -0.1])

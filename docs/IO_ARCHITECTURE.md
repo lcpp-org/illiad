@@ -226,10 +226,12 @@ budget has no numerical conversion to Fourier regularization.
 reconstruction planes, and `INTERPOLATION.PHI_DEG` lists the scalar and
 electric-field target planes. Reconstruction and transport emitters select
 discrete Poincaré planes, so their counts must divide the magnetic plane count.
-Interpolation targets sample one spacing through 360° inclusive and can exceed
-360 planes. For example, 180 magnetic planes support 20 reconstruction planes
-and a 360-plane target grid. Source and target angles use computational degrees
-clockwise, from one plane spacing through 360° inclusive.
+Source and target angles use clockwise computational degrees from one plane
+spacing through 360° inclusive. Fitted profiles require Poincaré data at every
+target angle. The stage prefers the actual plane and accepts an exact
+magnetic-period image when the nonperiodic error field is disabled. For
+example, 360 magnetic planes support 20 full reconstructions and 360 target
+planes. Supplied potentials retain their independent target grid.
 Reconstruction-only inputs omit both interpolation and gradient sections.
 
 #### Closed-surface reconstruction
@@ -316,11 +318,15 @@ interpolator retains the poloidal mean of the repaired first radial shell.
 Radial nodes include zero and the vessel radius. Poloidal nodes start at
 one spacing and end at 2π.
 
-The RBF can extrapolate outside [0, 1]. The saved grid retains these values.
-Fractional alpha on negative values raises an error identifying the domain
-problem. The optional exterior mask zeros the electric field beyond the
-nearest magnetic plane's selected LCFS plus the configured radial buffer.
-It leaves the scalar intact.
+After RBF interpolation and axis regularization, each target plane uses its
+innermost launch to center a Fourier fit of the selected single-lobe LCFS.
+The saved grid retains interior RBF values, including overshoots. On and
+outside the fitted contour it contains exactly 1, giving a shaped profile of
+zero for every positive alpha. Fractional alpha still requires nonnegative
+interior flux. The gradient is taken from this shaped profile, so a stencil
+crossing the LCFS can produce a nonzero field immediately outside it.
+The optional gradient filter zeros the field beyond the nearest magnetic
+plane's LCFS crossings plus the configured radial buffer.
 
 For an alpha scan, reuse a completed fitted grid directly in Python:
 

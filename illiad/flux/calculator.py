@@ -360,6 +360,33 @@ class FluxCalculator:
         return groups, centers, iota, float(rational)
 
 
+    def _surface_subsets(self, crossings, mag_axis):
+        theta, radius = crossings
+        finite = np.isfinite(theta) & np.isfinite(radius)
+        points = axisShift(theta[finite], radius[finite], *mag_axis).T
+        return self.find_subsets(points)
+
+
+    def filter_profile_exterior(self, flux_grid, grid_theta, grid_rad, plane, phi_deg):
+        """Set boundary and exterior grid nodes to unit flux on one target plane."""
+        axis = self.find_axis(*plane[-1], self.field)
+        groups, centers, _, _ = self._surface_subsets(plane[self.lcfs_index], axis)
+        if len(groups) != 1:
+            raise ValueError(f"Profile exterior filtering requires a single-lobe LCFS "
+                             f"(surface {self.lcfs_index} at {phi_deg:g} deg)")
+        contours = self._fit_contours(self.lcfs_index, groups, centers)
+        if not contours:
+            raise ValueError(f"Selected LCFS {self.lcfs_index} has an incomplete Fourier fit at {phi_deg:g} deg")
+        theta, radius = axisShift(grid_theta, grid_rad, *axis)
+        edge = contours[0](theta)
+        if not np.all(np.isfinite(edge) & (edge > 0)):
+            raise ValueError(f"Selected LCFS {self.lcfs_index} has a nonfinite or nonpositive "
+                             f"fitted radius at {phi_deg:g} deg")
+        # Allow for roundoff in the fit and the shift of coincident boundary nodes.
+        tol = 8 * np.finfo(float).eps * np.maximum(edge, axis[1])
+        flux_grid[radius >= edge - tol] = 1.0
+
+
     def identify_surface_subsets(self, flux_surfaces, mag_axis):
         """Choose the smallest mean lobe radius as each island chain's center reference."""
         subsets = [[] for _ in flux_surfaces]
@@ -369,10 +396,7 @@ class FluxCalculator:
         mean_radii = {}
         self.smallest_island_indices = {}
         for surface in range(self.lcfs_index, self.nsurfaces):
-            theta, radius = flux_surfaces[surface]
-            finite = np.isfinite(theta) & np.isfinite(radius)
-            points = axisShift(theta[finite], radius[finite], *mag_axis).T
-            groups, axes, iota[surface], rational[surface] = self.find_subsets(points)
+            groups, axes, iota[surface], rational[surface] = self._surface_subsets(flux_surfaces[surface], mag_axis)
             subsets[surface], centers[surface] = groups, axes
             q = len(groups)
             if q > 1:
