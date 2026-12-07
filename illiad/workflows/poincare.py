@@ -15,8 +15,8 @@ from ..config import ResolvedConfig
 from ..manifest import start_stage
 from ._magnetic import load_field
 from ..plotting import connection_length_figure, poincare_figure
-from ..poincare import Poincare, pack_plane
-from ..poincare_io import PHI_FILENAME, plane_path
+from ..poincare import Poincare, launch_seeds, pack_plane
+from ..poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
 from ..stages import StageType
 from ..utilities.physical_constants import HELICAL_ATTENUATION, TOROIDAL_ATTENUATION
 
@@ -123,9 +123,8 @@ def run_poincare(resolved: ResolvedConfig, *, rerun=False):
     sampling = config["SAMPLING"]
     integration = config["INTEGRATION"]
     phi_deg = np.asarray(sampling["PHI_DEG"])
-    radii = np.linspace(sampling["START_RADIUS"], sampling["END_RADIUS"], sampling["NLINES"])
-    seeds = np.column_stack((radii, np.full_like(radii, np.deg2rad(sampling["IC_THETA_DEG"])),
-                             np.full_like(radii, np.deg2rad(sampling["IC_PHI_DEG"]))))
+    seeds = launch_seeds(sampling)
+    radii = seeds[:, 0]
     tracer = Poincare(field, solver=integration["SOLVER"], rtol=integration["RTOL"],
                       atol=integration["ATOL"], workers=integration["NTHREADS"])
     double = integration["DOUBLE_LINE"]
@@ -160,5 +159,8 @@ def run_poincare(resolved: ResolvedConfig, *, rerun=False):
             "TRACE_WORKERS": trace_workers,
             "OUTPUT_WORKERS": output_workers,
         }
+        if result.forward_counts is not None:
+            np.save(paths.data / FORWARD_COUNTS_FILENAME, result.forward_counts, allow_pickle=False)
+            results["FORWARD_COUNTS_FILE"] = FORWARD_COUNTS_FILENAME
         attempt.mark_complete(results)
     return results

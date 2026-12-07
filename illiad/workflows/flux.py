@@ -13,7 +13,8 @@ from ..flux import FluxCalculator, FluxGradientor, FluxInterpolator, shape_profi
 from ..flux.interpolator import nearest_plane, source_plane_indices
 from ..manifest import read_manifest, start_stage
 from ..plotting import profile_field_figure
-from ..poincare_io import PHI_FILENAME, load_plane, load_plane_coordinates
+from ..poincare import launch_seeds, omitted_seed_planes
+from ..poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, load_plane, load_plane_coordinates
 from ..stages import StageType
 from ._magnetic import load_field
 from ._logging import stage_log, status as _status
@@ -38,14 +39,31 @@ def _lcfs_plane_index(source, phi, field_periods):
                      f"for target {phi:g} deg")
 
 
+def _crossing_info(parent, magnetic, result, source):
+    """Look up the forward count and any excluded launch point on a source plane."""
+    if not magnetic["INTEGRATION"]["DOUBLE_LINE"]:
+        return None
+    if result["FORWARD_COUNTS_FILE"] != FORWARD_COUNTS_FILENAME:
+        raise ValueError(f"Forward crossing count filename disagrees with {parent.manifest}")
+    counts = np.load(parent.data / FORWARD_COUNTS_FILENAME, mmap_mode="r", allow_pickle=False)
+    seeds = launch_seeds(magnetic["SAMPLING"])
+    if counts.shape != (len(seeds), len(source)) or counts.dtype.kind not in "iu":
+        raise ValueError("Forward crossing counts must be an integer (launch surface, plane) array")
+    seed_planes = omitted_seed_planes(seeds, magnetic["GEOMETRY"]["RMAJOR_M"], len(source))
+    indices = {phi: i for i, phi in enumerate(source)}
+
+    def lookup(surface, phi):
+        i = indices[phi]
+        radius, theta, _ = seeds[surface]
+        seed = (theta, radius) if seed_planes[surface] == i else None
+        return int(counts[surface, i]), seed
+
+    return lookup
+
+
 def _plane_inputs(config, parent):
     document = read_manifest(parent)
     magnetic = document["configuration"]
-    if magnetic["INTEGRATION"]["DOUBLE_LINE"]:
-        raise ValueError(
-            "Flux profiles require magnetic INTEGRATION.DOUBLE_LINE=false. "
-            "Bidirectional Poincaré planes omit the forward/reverse split needed to estimate rotational transform."
-        )
     result = document["results"]
     if (config["MAGNETIC"] != magnetic["MAGNETIC"] or config["GEOMETRY"] != magnetic["GEOMETRY"]
             or config["FLUX"]["LCFS_INDEX"] not in result["AVAILABLE_SURFACE_INDICES"]):
@@ -86,7 +104,7 @@ def _plane_inputs(config, parent):
             raise ValueError(f"Magnetic plane {index} requires a single NPY array")
         if plane.ndim != 3 or plane.shape[:2] != (sampling["NLINES"], 2) or plane.dtype.kind != "f":
             raise ValueError(f"Magnetic plane {index} must contain (launch surface, theta/r, hit)")
-    return source, indices, reader, lcfs_indices
+    return source, indices, reader, lcfs_indices, _crossing_info(parent, magnetic, result, source)
 
 
 def _external_scalar(gradient, paths, shape):
@@ -106,10 +124,10 @@ def _external_scalar(gradient, paths, shape):
     return np.asarray(scalar, dtype=np.float64)
 
 
-def _reconstruct(paths, settings, field, source, indices, read_plane, log):
+def _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info):
     phi = source[indices]
     params = {**settings, "PHI_DEG": phi}
-    calc = FluxCalculator(field, params, logger=log)
+    calc = FluxCalculator(field, params, logger=log, crossing_info=crossing_info)
     _status(log, f"Reconstructing flux on {len(indices)} planes at LCFS {calc.lcfs_index}")
     with tqdm(indices, desc="Reconstructing flux", unit="plane", disable=None) as bar:
         calc.process_all_phi_angles((read_plane(i) for i in bar), plot_dir=paths.plots)
@@ -142,8 +160,8 @@ def _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar
         fit = FluxInterpolator(field, {**settings, "LCFS_INDEX": calc.lcfs_index},
                                plane_reader=read_plane, source_phi=source, logger=log)
         raw = fit.interpolate_normalized(calc.psi_norm, calc.valid_surfs, calc.centers_array, calc.phi_gens)
-        for grid, phi, index in zip(raw, target, lcfs_indices, strict=True):
-            calc.filter_profile_exterior(grid, fit.grid_theta[1:], fit.grid_rad[1:], read_plane(index), phi)
+        for grid, index in zip(raw, lcfs_indices, strict=True):
+            calc.filter_profile_exterior(grid, fit.grid_theta[1:], fit.grid_rad[1:], read_plane(index), source[index])
         np.save(paths.data / "psi_norm_grid.npy", raw)
         fig = fit.selected_profile_figure()
         if fit.debug:
@@ -187,7 +205,7 @@ def run_flux_profile(resolved: ResolvedConfig, *, rerun=False):
     parent, = paths.ancestors
     print(f"Loading Poincaré planes from {parent.data}", flush=True)
     parent_manifest = parent.manifest.stat()
-    source, indices, read_plane, lcfs_indices = _plane_inputs(config, parent)
+    source, indices, read_plane, lcfs_indices, crossing_info = _plane_inputs(config, parent)
     field = load_field(config, paths.directory)
     fields = config["FLUX"]["PRODUCT"] == "fields"
     scalar = None
@@ -207,7 +225,7 @@ def run_flux_profile(resolved: ResolvedConfig, *, rerun=False):
             if section in config:
                 log.info("%s %s", section, {k: v for k, v in config[section].items() if k != "PHI_DEG"})
         log.info("Mesh: %d radial and %d poloidal nodes", field.nr, field.ntheta)
-        calc, results = _reconstruct(paths, config["FLUX"], field, source, indices, read_plane, log)
+        calc, results = _reconstruct(paths, config["FLUX"], field, source, indices, read_plane, log, crossing_info)
         if fields:
             _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar, results, log)
         log.info("Products in %s: %s\nFigures in %s", paths.data, results, paths.plots)

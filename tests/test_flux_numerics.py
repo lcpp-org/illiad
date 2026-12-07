@@ -74,7 +74,8 @@ def test_displaced_circle_and_ellipse_flux(a, b):
     assert flux == pytest.approx(expected, rel=1e-10)
 
 
-def test_island_centers_flux_and_failed_lobe():
+@pytest.mark.parametrize("double", [False, True], ids=["single", "double-launch-plane"])
+def test_island_centers_flux_and_failed_lobe(double):
     axis = 0.014 - 0.009j
     centers = axis + 0.083*np.exp(1j*(0.22 + np.arange(3)*2*np.pi/3))
     t = np.arange(40)*2*np.pi/40
@@ -93,10 +94,25 @@ def test_island_centers_flux_and_failed_lobe():
     lcfs = axis + 0.14*np.exp(1j*np.arange(len(outer))*2*np.pi/len(outer))
     data = np.stack([lcfs, outer, inner, bad, np.full_like(outer, axis)])
     plane = np.stack([np.angle(data), np.abs(data)], axis=1)
+    crossing_info = None
+    if double:
+        # Two forward cycles, one reverse cycle. Both start just after leaving
+        # the launch point at phase zero and visit it again after a full cycle.
+        seeds = plane[:, :, 0]
+        forward = np.tile(np.roll(plane, -1, axis=2), (1, 1, 2))
+        plane = np.concatenate((forward, plane[:, :, ::-1]), axis=2)
+
+        def crossing_info(surface, phi):
+            return forward.shape[2], seeds[surface]
+
     calc = FluxCalculator(SimpleNamespace(interpField=linear_toroidal_field, R0=0.72),
                           {"LCFS_INDEX": 0, "PHI_DEG": [57], "NTHETA": 30, "MAX_SUBSETS": 3,
                            "INTEGRATE_EPSABS": 1e-10, "INTEGRATE_EPSREL": 1e-10,
-                           "PLOT_ALL": False, "BIG_MESH": True})
+                           "PLOT_ALL": False, "BIG_MESH": True}, crossing_info=crossing_info)
+    groups, _, iota, rational = calc._surface_subsets(plane[1], calc.find_axis(*plane[-1], calc.field), 1, 57)
+    assert rational == pytest.approx(1/3)
+    assert abs(iota - rational) < 0.5 / (plane.shape[2] - 1)
+    assert sum(map(len, groups)) == plane.shape[2]
     calc.process_all_phi_angles([plane])
     calc.normalize_fluxes()
     assert calc.island_indices == [2]
@@ -112,6 +128,10 @@ def test_island_centers_flux_and_failed_lobe():
     np.testing.assert_allclose(calc.tot_flux_array[:, 0], expected, atol=1e-13)
     np.testing.assert_allclose(calc.psi_norm[:, 0], expected/edge_flux, atol=1e-13)
     assert np.isnan(calc.flat_point_meshes[3, 0]).all()
+    # The target-plane exterior filter must also recognize a selected island chain.
+    calc.lcfs_index = 1
+    with pytest.raises(ValueError, match="single-lobe LCFS"):
+        calc.filter_profile_exterior(np.ones(1), np.zeros(1), np.zeros(1), plane, 57)
 
 
 @pytest.mark.parametrize("center,harmonic", [(0j, 0.0), (0.021-0.013j, 0.018)])
