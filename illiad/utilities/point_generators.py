@@ -224,6 +224,7 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, Bfield, genNormals
                         labels=[], angle=0, fontsize=4)
         #plt.title(r'$\phi$={:02.0f}$\degree$'.format(phi_deg), loc='left')
         plt.tight_layout()
+        plot_dir.mkdir(exist_ok=True)
         fig.savefig(plot_dir / f"launch_plane_{index:04d}.png", dpi=300)
         plt.close(fig)
 

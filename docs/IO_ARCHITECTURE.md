@@ -157,10 +157,18 @@ For the example, the stage is `output/EXAMPLE_BFIELD/`. Its products are
 | `data/poincare_0000.npy`, `data/poincare_0001.npy`, … | One float64 array per computational toroidal plane. |
 | `data/poincare_phi_deg.npy` | Angle for each zero-based file index, in degrees. |
 | `data/poincare_forward_counts.npy` | Double-line runs only. An `int64` array of shape `(NLINES, NPLANES)` indexed by launch row and zero-based plane index. |
-| `plots/poincare_0000.png`, … | Poloidal section for the corresponding data file. |
+| `plots/poincare/poincare_0000.png`, … | Poloidal section for the corresponding data file. |
 | `plots/connectLengths.png` | Connection length in metres versus launch radius, with the detected LCFS marked. |
 | `logs/poincare.log` | Human-readable run record with field and solver settings, timings, integration and wall-event counts, LCFS, and output locations. Failures include a traceback. |
 | `manifest.json` | Authoritative record of the resolved configuration, completion state and published results. |
+
+```text
+plots/
+    connectLengths.png
+    poincare/
+        poincare_0000.png
+        ...
+```
 
 Index `i` represents `360 * (i + 1) / NPLANES` degrees. The last index is
 360°, the periodic image of 0°. For four planes, index 0 is 90° and index 3
@@ -309,9 +317,24 @@ redirected, newline-delimited updates report elapsed time at roughly 10%
 intervals and at completion. Normalization, scalar preparation, electric-field
 calculation, saving and optional field plotting use timed status messages.
 Routine progress is independent of `INTERPOLATION.DEBUG`.
-`FLUX.PLOT_ALL` enables per-plane diagnostics. The flux-by-surface figure
-and the fitted mode's selected-profile figure are saved independently.
-The per-plane Fourier diagnostics retain the established `splines_*.png` filenames.
+`FLUX.PLOT_ALL` enables the per-plane reconstruction diagnostics and, for
+`PRODUCT="fields"`, the per-plane field diagnostics. The flux-by-surface
+figure is always saved. The selected-profile figure is saved when fitting a
+profile from reconstructed flux.
+
+```text
+plots/
+    flux_by_surface.png
+    selected_flux_profile.png
+    reconstruction/
+        splines_0000.png
+        ...
+    fields/
+        fields_0000.png
+        ...
+```
+
+The diagnostic subdirectories are created only when their figures are generated.
 
 | File | Quantity and axis order |
 | --- | --- |
@@ -502,9 +525,25 @@ in spatially varying fields.
 Wall crossings are resolved to an update. The impact velocity is the same
 stored velocity used to advance to the first outside sample. Empty impact
 products retain their usual dimensions.
-Launch, trajectory, survival and deposition figures are written under `plots/`.
+The trajectory and survival figures are saved directly in `plots/`.
 The angle and energy maps require at least one hit. Wall plots include the
 port overlay when `input_files/HIDRA_ports.csv` is available at invocation.
+
+```text
+plots/
+    IonTraces.png
+    IonsVtime.png
+    launch/
+        E0_Dist.png
+        V0_Dist.png
+        launch_plane_0000.png
+        ...
+    deposition/
+        Wall_Histogram.png
+        WallPts_AngleCombined.png
+        WallPts_EnergyCombined.png
+        WallPts_PHIAngleCombined.png
+```
 
 ### Ancestor handoffs and validation
 

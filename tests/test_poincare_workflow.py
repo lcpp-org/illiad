@@ -99,8 +99,9 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
         assert plane.shape[:2] == (4, 2)
         assert np.all(np.isfinite(plane[2:, :, 0]))
         assert np.array_equal(np.isfinite(plane[:, 0]), np.isfinite(plane[:, 1]))
-        assert (paths.plots / f"poincare_{index:04d}.png").read_bytes().startswith(b"\x89PNG")
+        assert (paths.plots / "poincare" / f"poincare_{index:04d}.png").read_bytes().startswith(b"\x89PNG")
     assert (paths.plots / "connectLengths.png").is_file()
+    assert {p.name for p in paths.plots.iterdir()} == {"connectLengths.png", "poincare"}
     log = (paths.logs / "poincare.log").read_text()
     for entry in (
         "Magnetic analysis: torus", f"Input: {magnetic_input}", f"Stage directory: {paths.directory}",
@@ -314,6 +315,10 @@ def test_output_process_failure_cannot_reuse_archived_plane(magnetic_input, tmp_
     paths = resolved.paths
     success = cli(tmp_path, "--inputs", magnetic_input.name)
     assert success.returncode == 0, success.stderr
+    assert "Output workers: 2" in success.stdout
+    assert {p.relative_to(paths.plots).as_posix() for p in paths.plots.rglob("*.png")} == {
+        "connectLengths.png", "poincare/poincare_0000.png", "poincare/poincare_0001.png",
+    }
     before = snapshot(paths.directory)
 
     @contextmanager

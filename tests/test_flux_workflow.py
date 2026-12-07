@@ -151,10 +151,12 @@ def test_installed_reconstruction_and_rerun(parent, tmp_path):
                                   [[False]*2, [True]*2, [True]*2, [False]*2])
     assert np.isfinite(np.load(paths.data / result["POINT_MESH_FILE"])[1]).all()
     assert (paths.plots / "flux_by_surface.png").is_file()
+    assert {p.name for p in paths.plots.iterdir()} == {"flux_by_surface.png"}
     assert cli().returncode != 0
     assert cli("--rerun").returncode == 0
     archive, = paths.output_root.glob(".illiad/torus/archive-*/torus/profiles/core/manifest.json")
     assert json.loads(archive.read_text()) == doc
+    assert {p.name for p in paths.plots.iterdir()} == {"flux_by_surface.png"}
 
 
 def test_incomplete_selected_lcfs_fails_stage(parent, tmp_path):
@@ -167,6 +169,7 @@ def test_incomplete_selected_lcfs_fails_stage(parent, tmp_path):
         flux.run_flux_profile(cfg)
     assert not read_manifest(cfg.paths, require_complete=False)["complete"]
     assert not (cfg.paths.data / "psi_norm.npy").exists()
+    assert not list(cfg.paths.plots.iterdir())
 
 
 def test_containment_uses_the_shaped_lcfs(parent, tmp_path):
@@ -195,6 +198,7 @@ def test_fields_and_alpha(parent, tmp_path):
         cfg = profile(tmp_path, f"alpha{alpha}", alpha=alpha, target_planes=30)
         result = flux.run_flux_profile(cfg)
         assert result == read_manifest(cfg.paths)["results"]
+        assert {p.name for p in cfg.paths.plots.iterdir()} == {"flux_by_surface.png", "selected_flux_profile.png"}
         assert result["ALPHA"] == alpha and result["ELECTRIC_FIELD_UNITS"] == "1/m"
         data = cfg.paths.data
         raw = np.load(data / result["NORMALIZED_GRID_FILE"])
@@ -225,8 +229,10 @@ def test_supplied_voltage_and_mask(parent, tmp_path):
                                       "FILTER_OUTSIDE_LCFS": True, "FILTER_BUFFER_M": 0.0})
     result = flux.run_flux_profile(cfg)
     assert result["POINT_MESH_FILE"] == "lcfs_points.npy"
-    assert len(list(cfg.paths.plots.glob("fields_*.png"))) == 7
-    assert len(list(cfg.paths.plots.glob("splines_*.png"))) == 2
+    plots = cfg.paths.plots
+    assert {p.name for p in plots.iterdir()} == {"flux_by_surface.png", "fields", "reconstruction"}
+    assert {p.name for p in (plots / "fields").iterdir()} == {f"fields_{i:04d}.png" for i in range(7)}
+    assert {p.name for p in (plots / "reconstruction").iterdir()} == {"splines_0000.png", "splines_0001.png"}
     assert result["ALPHA"] is None and "FIELD_FILE_DENSITY" not in result
     assert result["ELECTRIC_FIELD_UNITS"] == "V/m" and "NORMALIZED_GRID_FILE" not in result
     np.testing.assert_array_equal(np.load(cfg.paths.data / result["POTENTIAL_FILE"]), potential)

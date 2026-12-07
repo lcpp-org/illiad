@@ -31,15 +31,17 @@ def _save_figure(figure, path):
         plt.close(figure)
 
 
-def _write_plane(index, phi_deg, crossings, *, paths, major_radius, minor_radius):
+def _write_plane(index, phi_deg, crossings, *, paths, plot_dir, major_radius, minor_radius):
     plane = pack_plane(crossings, major_radius)
     path = plane_path(paths.data, index)
     np.save(path, plane, allow_pickle=False)
-    _save_figure(poincare_figure(plane, phi_deg, minor_radius), paths.plots / path.with_suffix(".png").name)
+    _save_figure(poincare_figure(plane, phi_deg, minor_radius), plot_dir / path.with_suffix(".png").name)
 
 
 def _write_products(paths, result, field, radii, launch_phi_deg, phi_deg, output_workers):
-    write = partial(_write_plane, paths=paths, major_radius=field.R0, minor_radius=field.a)
+    plot_dir = paths.plots / "poincare"
+    plot_dir.mkdir()
+    write = partial(_write_plane, paths=paths, plot_dir=plot_dir, major_radius=field.R0, minor_radius=field.a)
     # Only the XYZ hits for the worker's own plane cross the process boundary.
     indices = range(len(phi_deg))
     planes = ([surface[i] for surface in result.crossings] for i in indices)

@@ -112,13 +112,20 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
         np.testing.assert_allclose(saved["time_s"], [0, 2e-9, 3e-9], rtol=1e-14, atol=0)
         np.testing.assert_allclose(traces[0], initial[saved["particle_ids"], 3:])
     assert np.load(paths.data / result["WALL_FILE"]).shape == (7, 0)
-    assert (paths.plots / "V0_Dist.png").is_file() and (paths.plots / "Wall_Histogram.png").is_file()
+    expected_figures = {
+        "IonsVtime.png", "IonTraces.png", "deposition/Wall_Histogram.png",
+        "launch/E0_Dist.png", "launch/V0_Dist.png", "launch/launch_plane_0000.png", "launch/launch_plane_0001.png",
+    }
+    assert {p.relative_to(paths.plots).as_posix() for p in paths.plots.rglob("*.png")} == expected_figures
     assert cli(cfg).returncode != 0
     assert read_manifest(paths) == doc
     replaced = cli(cfg, "--rerun")
     assert replaced.returncode == 0, replaced.stderr
     old, = paths.output_root.glob(".illiad/torus/archive-*/torus/profiles/core/transport/trace-001/manifest.json")
     assert json.loads(old.read_text()) == doc
+    archived_plots = old.parent / "plots"
+    assert {p.relative_to(archived_plots).as_posix() for p in archived_plots.rglob("*.png")} == expected_figures
+    assert {p.relative_to(paths.plots).as_posix() for p in paths.plots.rglob("*.png")} == expected_figures
 
     # Surface 2 is a 0.045 m circle on every plane of the same magnetic stage.
     inputs = json.loads(cfg.input_file.read_text())
@@ -262,7 +269,11 @@ def test_external_fields_wall_products_and_no_density_io(magnetic, tmp_path, mon
         np.testing.assert_allclose(residence["end_time_s"], 1e-9, atol=0)
     with np.load(data / result["DEPOSITION_FILE"]) as hist:
         assert hist["counts"].shape == (180, 360) and hist["counts"].sum() == 4
-    assert (cfg.paths.plots / "WallPts_EnergyCombined.png").is_file()
+    plots = cfg.paths.plots
+    assert {p.name for p in plots.iterdir()} == {"IonsVtime.png", "IonTraces.png", "deposition", "launch"}
+    assert {p.name for p in (plots / "deposition").iterdir()} == {
+        "Wall_Histogram.png", "WallPts_AngleCombined.png", "WallPts_EnergyCombined.png", "WallPts_PHIAngleCombined.png",
+    }
 
 
 @pytest.mark.parametrize("models", [{"ION_NEUTRAL": "langevin"}, {"ION_ION": "fokker_planck"}])
@@ -315,3 +326,4 @@ def test_unfit_launch_row_leaves_stage_incomplete(magnetic, tmp_path, index, gap
     doc = read_manifest(cfg.paths, require_complete=False)
     assert not doc["complete"] and doc["results"] == {}
     assert not (cfg.paths.data / "initVelPos.npy").exists()
+    assert not list(cfg.paths.plots.iterdir())

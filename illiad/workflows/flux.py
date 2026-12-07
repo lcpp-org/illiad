@@ -163,7 +163,8 @@ def _reconstruct(paths, settings, field, source, indices, read_plane, log, cross
     params = {**settings, "PHI_DEG": phi}
     calc = FluxCalculator(field, params, logger=log, crossing_info=crossing_info)
     with _plane_progress(log, "Reconstructing flux", len(indices)) as advance:
-        calc.process_all_phi_angles((read_plane(i) for i in indices), plot_dir=paths.plots, on_plane=advance)
+        calc.process_all_phi_angles((read_plane(i) for i in indices),
+                                    plot_dir=paths.plots / "reconstruction", on_plane=advance)
     with _timed_status(log, "Calculating normalized flux"):
         calc.normalize_fluxes()
     with _timed_status(log, "Saving reconstructed flux and surface geometry"):
@@ -225,9 +226,11 @@ def _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar
     if calc.plot_all:
         with _timed_status(log, f"Generating {len(target)} electric field figures"):
             grad.calculate_gradient_magnitude()
+            plot_dir = paths.plots / "fields"
+            plot_dir.mkdir()
             for i, phi in enumerate(target):
                 fig = profile_field_figure(grad, scalar[i], i, phi, units)
-                _save_figure(fig, paths.plots / f"fields_{i:04d}.png")
+                _save_figure(fig, plot_dir / f"fields_{i:04d}.png")
     results.update(POTENTIAL_FILE=scalar_file, POTENTIAL_UNITS=units,
                    FIELD_FILE_ELECTRIC="electric_xyz.npy",
                    ELECTRIC_FIELD_UNITS="V/m" if units == "volts" else "1/m")
