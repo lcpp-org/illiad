@@ -112,17 +112,17 @@ POINCARE = {
 
 FIT = {
     "MODE": (choices("2d", "3d"), "3d"), "ALPHA": (positive, 1.0),
-    "GUESS_PHI_INDEX": (integer, -3), "INV_SURF_INDICES": (array(index), []),
+    "GUESS_PHI_INDEX": (integer, -1), "INV_SURF_INDICES": (array(index), []),
     "RBF_KERNEL": (choices("linear", "thin_plate_spline", "cubic", "quintic", "multiquadric",
                            "inverse_multiquadric", "inverse_quadratic", "gaussian"), "multiquadric"),
-    "RBF_NEIGHBORS": (nullable(count), 128), "RBF_SMOOTHING": (nonnegative, 1.0),
-    "RBF_EPSILON": (positive, 1000.0), "RBF_QUERY_BATCH_SIZE": (count, 512),
-    "DEBUG": (boolean, True),
+    "RBF_NEIGHBORS": (nullable(count), 96), "RBF_SMOOTHING": (nonnegative, 0.01),
+    "RBF_EPSILON": (positive, 100.0), "RBF_QUERY_BATCH_SIZE": (count, 512),
+    "DEBUG": (boolean, False),
 }
 
 FIT_3D = {
     "RBF_PHI_HALF_WINDOW": (count, 2), "RBF_PHI_SCALE": (positive, 0.72),
-    "RBF_POINTS_PER_SURFACE_PER_PHI": (count, 72),
+    "RBF_POINTS_PER_SURFACE_PER_PHI": (count, 720),
 }
 
 flux_product = choices("fields", "reconstruction")
@@ -131,7 +131,7 @@ PROFILE = {
     "FLUX": {
         "PRODUCT": (flux_product, "fields"),
         "LCFS_INDEX": (nullable(index), None), "NPHI": (planes, 20), "NTHETA": (count, 180),
-        "MAX_SUBSETS": (count, 4), "FOURIER_MODES": (count, 8),
+        "MAX_SUBSETS": (count, 4), "FOURIER_MODES": (count, 24),
         "FOURIER_REGULARIZATION": (nonnegative, 1e-6),
         "FOURIER_MAX_GAP_DEG": (bounded(number, positive=True, maximum=360), 90.0),
         "INTEGRATE_EPSABS": (positive, 1e-2), "INTEGRATE_EPSREL": (positive, 1e-2),

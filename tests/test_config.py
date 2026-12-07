@@ -201,11 +201,21 @@ def test_flux_defaults_and_selective_inheritance(workspace, magnetic):
     assert cfg["FLUX"]["PHI_DEG"] == list(range(18, 361, 18))
     assert cfg["FLUX"]["NTHETA"] == 180
     assert cfg["FLUX"]["SURFACE_FIT"] == "fourier"
-    assert cfg["FLUX"]["FOURIER_MODES"] == 8
+    assert cfg["FLUX"]["FOURIER_MODES"] == 24
     assert cfg["FLUX"]["FOURIER_REGULARIZATION"] == 1e-6
     assert cfg["FLUX"]["FOURIER_MAX_GAP_DEG"] == 90
     assert cfg["INTERPOLATION"]["NPHI"] == 360
-    assert cfg["INTERPOLATION"]["RBF_NEIGHBORS"] == 128
+    fit_defaults = {"GUESS_PHI_INDEX": -1, "DEBUG": False, "RBF_KERNEL": "multiquadric",
+                    "RBF_NEIGHBORS": 96, "RBF_SMOOTHING": 0.01, "RBF_EPSILON": 100.0,
+                    "RBF_POINTS_PER_SURFACE_PER_PHI": 720}
+    assert {key: cfg["INTERPOLATION"][key] for key in fit_defaults} == fit_defaults
+    fit_overrides = {"GUESS_PHI_INDEX": 0, "DEBUG": True, "RBF_KERNEL": "gaussian",
+                     "RBF_NEIGHBORS": None, "RBF_SMOOTHING": 0.0, "RBF_EPSILON": 2.0,
+                     "RBF_POINTS_PER_SURFACE_PER_PHI": 72}
+    override = resolve(workspace, "flux_profile", FLUX={"FOURIER_MODES": 8},
+                       INTERPOLATION=fit_overrides).configuration
+    assert override["FLUX"]["FOURIER_MODES"] == 8
+    assert {key: override["INTERPOLATION"][key] for key in fit_overrides} == fit_overrides
     assert cfg["GRADIENT"] == {"FILTER_OUTSIDE_LCFS": True, "FILTER_BUFFER_M": 0.005}
     assert cfg["GEOMETRY"] == magnetic.configuration["GEOMETRY"]
     assert cfg["MAGNETIC"]["CURRENT_TOR"] == -0.712

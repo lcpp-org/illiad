@@ -2,11 +2,13 @@
 
 import json
 import subprocess
+import sys
 
 import numpy as np
 import pytest
 
 from illiad.config import resolve_config
+from illiad.flux import calculator, interpolator
 from illiad.manifest import read_manifest, start_stage
 from illiad.poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
 from illiad.workflows import flux
@@ -53,20 +55,74 @@ def parent(tmp_path, request):
 
 
 def profile(tmp_path, name="core", *, product="fields", alpha=1, gradient=None, plot_all=False, big_mesh=True,
-            target_planes=6):
+            target_planes=6, use_defaults=False):
     config = {"ANALYSIS": {"NAME": "torus", "PROFILE": name},
               "FLUX": {"PRODUCT": product, "NPHI": 2, "NTHETA": 24, "MAX_SUBSETS": 1,
                        "LCFS_INDEX": 1, "PLOT_ALL": plot_all, "BIG_MESH": big_mesh}}
+    if not use_defaults:
+        config["FLUX"]["FOURIER_MODES"] = 8
     if product == "fields":
         config["GRADIENT"] = gradient or {"FILTER_OUTSIDE_LCFS": False}
         config["INTERPOLATION"] = {"NPHI": target_planes}
-        if "INPUT_FIELD_FILE" not in config["GRADIENT"]:
+        if "INPUT_FIELD_FILE" not in config["GRADIENT"] and not use_defaults:
             config["INTERPOLATION"].update(ALPHA=alpha, GUESS_PHI_INDEX=-1, MODE="3d",
                                            RBF_PHI_HALF_WINDOW=1, RBF_POINTS_PER_SURFACE_PER_PHI=8,
-                                           RBF_NEIGHBORS=12, DEBUG=False)
+                                           RBF_NEIGHBORS=12, RBF_SMOOTHING=1.0, RBF_EPSILON=1000.0, DEBUG=False)
     path = tmp_path / f"{name}.json"
     path.write_text(json.dumps(config))
     return resolve_config(path, "flux_profile", tmp_path)
+
+
+@pytest.mark.parametrize("interactive", [True, False], ids=["terminal", "redirected"])
+def test_fields_progress_and_defaults(parent, tmp_path, monkeypatch, capsys, interactive):
+    cfg = profile(tmp_path, use_defaults=True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: interactive)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr(flux.plt, "show", lambda: pytest.fail("DEBUG defaults to false"))
+
+    fit_fourier = calculator.fit_fourier_contour
+    sample_surface = interpolator._surface_points
+    rbf = interpolator.RBFInterpolator
+    modes, max_points, fit_options = set(), set(), set()
+
+    def record_fourier(*args, **kwargs):
+        modes.add(kwargs["modes"])
+        return fit_fourier(*args, **kwargs)
+
+    def record_samples(*args, **kwargs):
+        max_points.add(kwargs["max_points"])
+        return sample_surface(*args, **kwargs)
+
+    def record_rbf(*args, **kwargs):
+        fit_options.add(tuple(kwargs[key] for key in ("kernel", "neighbors", "smoothing", "epsilon")))
+        return rbf(*args, **kwargs)
+
+    monkeypatch.setattr(calculator, "fit_fourier_contour", record_fourier)
+    monkeypatch.setattr(interpolator, "_surface_points", record_samples)
+    monkeypatch.setattr(interpolator, "RBFInterpolator", record_rbf)
+    results = flux.run_flux_profile(cfg)
+    assert modes == {24}
+    assert max_points == {720}
+    assert fit_options == {("multiquadric", 96, 0.01, 100.0)}
+    psi_norm = np.load(cfg.paths.data / results["NORMALIZED_FLUX_FILE"])
+    assert results["PROFILE_PLANE_INDEX"] == np.argmax(np.nansum(1 - psi_norm, axis=0))
+
+    output = capsys.readouterr()
+    assert "Calculating normalized flux...\n" in output.out
+    assert "Calculating normalized flux... done (" in output.out
+    assert "Computing electric field from the normalized potential... done (" in output.out
+    assert f"Completed {cfg.paths.directory}" in output.out
+    if interactive:
+        assert "Reconstructing flux: 100%" in output.err and "2/2 [" in output.err
+        assert "Interpolating normalized flux: 100%" in output.err and "6/6 [" in output.err
+    else:
+        assert output.err == "" and "\r" not in output.out and output.out.endswith("\n")
+        assert "Interpolating normalized flux: 1/6 planes (17%), elapsed " in output.out
+        assert "Interpolating normalized flux: 6/6 planes (100%), elapsed " in output.out
+        assert "Reconstructing flux: 2/2 planes (100%), elapsed " in output.out
+    log = (cfg.paths.logs / "flux_profile.log").read_text()
+    assert "Interpolating normalized flux: completed 6 planes in " in log
+    assert "Completed " in log
 
 
 def test_installed_reconstruction_and_rerun(parent, tmp_path):

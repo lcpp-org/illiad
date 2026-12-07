@@ -7,6 +7,9 @@ import torch
 import numpy as np
 import matplotlib.pyplot as plt
 from torchrbf import RBFInterpolator
+
+from .._config_schema import FIT, FIT_3D
+
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
@@ -110,14 +113,14 @@ class FluxInterpolator:
         self.phi_gens = input_params["PHI_DEG"]
         self.source_phi = np.asarray(source_phi)
         self.plane_reader = plane_reader
-        self.guess_phi_index = input_params.get("GUESS_PHI_INDEX", None)
+        self.guess_phi_index = input_params.get("GUESS_PHI_INDEX", FIT["GUESS_PHI_INDEX"][1])
         self.inv_surf_indices = _surface_indices(input_params.get("INV_SURF_INDICES", []))
-        self.debug = input_params.get("DEBUG", False)
+        self.debug = input_params.get("DEBUG", FIT["DEBUG"][1])
 
-        self.rbf_kernel = input_params.get("RBF_KERNEL")
-        self.rbf_neighbors = input_params.get("RBF_NEIGHBORS")
-        self.rbf_smoothing = input_params.get("RBF_SMOOTHING")
-        self.rbf_epsilon = input_params.get("RBF_EPSILON")
+        self.rbf_kernel = input_params.get("RBF_KERNEL", FIT["RBF_KERNEL"][1])
+        self.rbf_neighbors = input_params.get("RBF_NEIGHBORS", FIT["RBF_NEIGHBORS"][1])
+        self.rbf_smoothing = input_params.get("RBF_SMOOTHING", FIT["RBF_SMOOTHING"][1])
+        self.rbf_epsilon = input_params.get("RBF_EPSILON", FIT["RBF_EPSILON"][1])
         
         self.interpolation_mode = str(
             input_params.get("MODE", "3d")
@@ -128,7 +131,7 @@ class FluxInterpolator:
         self.rbf_phi_half_window = int(input_params.get("RBF_PHI_HALF_WINDOW", 2))
         self.rbf_phi_scale = float(input_params.get("RBF_PHI_SCALE", self.field.R0))
         self.rbf_points_per_surface_per_phi = int(
-            input_params.get("RBF_POINTS_PER_SURFACE_PER_PHI", 72)
+            input_params.get("RBF_POINTS_PER_SURFACE_PER_PHI", FIT_3D["RBF_POINTS_PER_SURFACE_PER_PHI"][1])
         )
         self.rbf_query_batch_size = input_params.get(
             "RBF_QUERY_BATCH_SIZE", 512
@@ -191,7 +194,7 @@ class FluxInterpolator:
         self.log.info(f'Valid Surfaces: {self.valid_surface}')
 
 
-    def interpolate_normalized(self, psi_norm, valid, centers, reconstruction_phi):
+    def interpolate_normalized(self, psi_norm, valid, centers, reconstruction_phi, *, on_plane=None):
         """Fit outward normalized flux labels on indexed magnetic crossing planes."""
         self.n_surfaces = len(psi_norm)
         self.profile_phi_gens = self.axis_phi_gens = reconstruction_phi
@@ -203,7 +206,7 @@ class FluxInterpolator:
         self.linear_flux_array = psi_norm[:, self.best_phi_index]
         self._select_mask()
         self.plane_sample_cache.clear()
-        self.perform_interpolation()
+        self.perform_interpolation(on_plane=on_plane)
         return self.interpolated_surface_parm.detach().cpu().numpy()
 
 
@@ -217,8 +220,8 @@ class FluxInterpolator:
         return fig
 
 
-    def perform_interpolation(self):
-        """Interpolate the selected flux profile onto the mesh for every phi."""
+    def perform_interpolation(self, *, on_plane=None):
+        """Interpolate onto the mesh and notify after each completed target plane."""
 
         grid_shape, self.grid_theta, self.grid_rad, query_points_2d = (
             self.create_meshgrid()
@@ -242,6 +245,8 @@ class FluxInterpolator:
 
             if phi_index % 10 == 0:
                 gc.collect()
+            if on_plane is not None:
+                on_plane()
 
 
     def _fit_plane_2d(self, index, query_points, grid_shape):
@@ -404,7 +409,6 @@ class FluxInterpolator:
         value_blocks = [np.array([0.0])]
         for surface_index in range(self.lcfs_index, self.n_surfaces):
             if not self.valid_surface[surface_index]:
-                self.log.info(f'Skipping surface {surface_index} (not valid)')
                 continue
 
             points = _surface_points(
