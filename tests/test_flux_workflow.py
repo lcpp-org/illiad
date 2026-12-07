@@ -41,13 +41,14 @@ def parent(tmp_path):
     return magnetic.paths
 
 
-def profile(tmp_path, name="core", *, product="fields", alpha=1, gradient=None, plot_all=False, big_mesh=True):
+def profile(tmp_path, name="core", *, product="fields", alpha=1, gradient=None, plot_all=False, big_mesh=True,
+            target_planes=6):
     config = {"ANALYSIS": {"NAME": "torus", "PROFILE": name},
               "FLUX": {"PRODUCT": product, "NPHI": 2, "NTHETA": 24, "MAX_SUBSETS": 1,
                        "LCFS_INDEX": 1, "PLOT_ALL": plot_all, "BIG_MESH": big_mesh}}
     if product == "fields":
         config["GRADIENT"] = gradient or {"FILTER_OUTSIDE_LCFS": False}
-        config["INTERPOLATION"] = {"NPHI": 7}
+        config["INTERPOLATION"] = {"NPHI": target_planes}
         if "INPUT_FIELD_FILE" not in config["GRADIENT"]:
             config["INTERPOLATION"].update(ALPHA=alpha, GUESS_PHI_INDEX=-1, MODE="3d",
                                            RBF_PHI_HALF_WINDOW=1, RBF_POINTS_PER_SURFACE_PER_PHI=8,
@@ -123,7 +124,7 @@ def test_containment_uses_the_shaped_lcfs(parent, tmp_path):
 def test_fields_and_alpha(parent, tmp_path):
     fields = []
     for alpha in (1, 2):
-        cfg = profile(tmp_path, f"alpha{alpha}", alpha=alpha)
+        cfg = profile(tmp_path, f"alpha{alpha}", alpha=alpha, target_planes=30)
         result = flux.run_flux_profile(cfg)
         assert result == read_manifest(cfg.paths)["results"]
         assert result["ALPHA"] == alpha and result["ELECTRIC_FIELD_UNITS"] == "1/m"
@@ -131,9 +132,17 @@ def test_fields_and_alpha(parent, tmp_path):
         raw = np.load(data / result["NORMALIZED_GRID_FILE"])
         scalar = np.load(data / result["POTENTIAL_FILE"])
         np.testing.assert_allclose(scalar, 1 - raw**alpha)
-        assert scalar.shape == (7, 8, 5)
+        assert scalar.shape == (30, 8, 5)
+        # Six saved planes and their 72-degree images cover these targets.
+        # Only the 180- and 360-degree planes had full reconstructions.
+        # At theta=2pi the r=0.1425 node is 0.1275 m from the displaced axis.
+        # The last two saved planes (300 and 360 deg) enclose this node.
+        phi = np.asarray(cfg.configuration["INTERPOLATION"]["PHI_DEG"])
+        confined = np.isin(phi % 72, [300 % 72, 360 % 72])
+        np.testing.assert_array_equal(raw[~confined, -1, 3], 1.0)
+        assert np.all(raw[confined, -1, 3] != 1.0)
         electric = np.load(data / result["FIELD_FILE_ELECTRIC"])
-        assert electric.shape == (3, 5, 8, 7)
+        assert electric.shape == (3, 5, 8, 30)
         assert result["FIELD_FILE_DENSITY"] == result["POTENTIAL_FILE"]
         fields.append((raw, electric))
     np.testing.assert_array_equal(fields[0][0], fields[1][0])
@@ -144,7 +153,7 @@ def test_supplied_voltage_and_mask(parent, tmp_path):
     r = np.linspace(0, 0.19, 5)
     potential = np.broadcast_to(9*r*r, (7, 8, 5))
     np.save(tmp_path / "V.npy", potential)
-    cfg = profile(tmp_path, plot_all=True, big_mesh=False, gradient={"INPUT_FIELD_FILE": "V.npy", "INPUT_FIELD_UNITS": "volts",
+    cfg = profile(tmp_path, target_planes=7, plot_all=True, big_mesh=False, gradient={"INPUT_FIELD_FILE": "V.npy", "INPUT_FIELD_UNITS": "volts",
                                       "FILTER_OUTSIDE_LCFS": True, "FILTER_BUFFER_M": 0.0})
     result = flux.run_flux_profile(cfg)
     assert result["POINT_MESH_FILE"] == "lcfs_points.npy"
@@ -161,6 +170,8 @@ def test_supplied_voltage_and_mask(parent, tmp_path):
 def test_preflight(parent, tmp_path):
     with pytest.raises(ValueError, match="ALPHA"):
         profile(tmp_path, alpha=-1)
+    with pytest.raises(ValueError, match=r"corresponding Poincaré plane for target 51\.4286 deg"):
+        flux.run_flux_profile(profile(tmp_path, target_planes=7))
     cfg = profile(tmp_path)
     plane_path(parent.data, 2).unlink()
     with pytest.raises(FileNotFoundError):
@@ -176,7 +187,7 @@ def test_bad_override_leaves_previous_profile_intact(parent, tmp_path):
     cfg = profile(tmp_path, product="reconstruction")
     result = flux.run_flux_profile(cfg)
     np.save(tmp_path / "wrong.npy", np.zeros((5, 8, 7)))  # Transposed scalar grid.
-    override = profile(tmp_path, gradient={"INPUT_FIELD_FILE": "wrong.npy"})
+    override = profile(tmp_path, target_planes=7, gradient={"INPUT_FIELD_FILE": "wrong.npy"})
     with pytest.raises(ValueError, match="shape"):
         flux.run_flux_profile(override, rerun=True)
     assert read_manifest(cfg.paths)["results"] == result

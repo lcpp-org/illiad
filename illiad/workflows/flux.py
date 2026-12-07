@@ -26,6 +26,18 @@ def _save_figure(figure, path):
         plt.close(figure)
 
 
+def _lcfs_plane_index(source, phi, field_periods):
+    """Match the target itself first, then exact magnetic-period images."""
+    for image in range(field_periods):
+        angle = phi + image * 360.0 / field_periods
+        delta = (source - angle + 180.0) % 360.0 - 180.0
+        matches = np.flatnonzero(np.abs(delta) <= 1e-10)
+        if matches.size:
+            return int(matches[0])
+    raise ValueError(f"LCFS exterior filtering requires a corresponding Poincaré plane "
+                     f"for target {phi:g} deg")
+
+
 def _plane_inputs(config, parent):
     document = read_manifest(parent)
     magnetic = document["configuration"]
@@ -49,10 +61,14 @@ def _plane_inputs(config, parent):
     stride = len(source) // count
     indices = np.arange(stride - 1, len(source), stride)
     needed = set(indices)
+    lcfs_indices = []
     if config["FLUX"]["PRODUCT"] == "fields":
         gradient = config["GRADIENT"]
         target = config["INTERPOLATION"]["PHI_DEG"]
         if "INPUT_FIELD_FILE" not in gradient:
+            periods = 1 if magnetic["MAGNETIC"]["ENABLE_ERRFIELD"] else magnetic["GEOMETRY"]["MAGNETIC_PERIODICITY"][2]
+            lcfs_indices = [_lcfs_plane_index(source, phi, periods) for phi in target]
+            needed.update(lcfs_indices)
             # RBF windows and bracketing 2-D fits use magnetic crossing planes.
             fit = config["INTERPOLATION"]
             for phi in target:
@@ -70,7 +86,7 @@ def _plane_inputs(config, parent):
             raise ValueError(f"Magnetic plane {index} requires a single NPY array")
         if plane.ndim != 3 or plane.shape[:2] != (sampling["NLINES"], 2) or plane.dtype.kind != "f":
             raise ValueError(f"Magnetic plane {index} must contain (launch surface, theta/r, hit)")
-    return source, indices, reader
+    return source, indices, reader, lcfs_indices
 
 
 def _external_scalar(gradient, paths, shape):
@@ -117,7 +133,7 @@ def _reconstruct(paths, settings, field, source, indices, read_plane, log):
     }
 
 
-def _fields(paths, config, field, source, read_plane, calc, scalar, results, log):
+def _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar, results, log):
     settings = config["INTERPOLATION"]
     gradient = config["GRADIENT"]
     target = settings["PHI_DEG"]
@@ -126,6 +142,8 @@ def _fields(paths, config, field, source, read_plane, calc, scalar, results, log
         fit = FluxInterpolator(field, {**settings, "LCFS_INDEX": calc.lcfs_index},
                                plane_reader=read_plane, source_phi=source, logger=log)
         raw = fit.interpolate_normalized(calc.psi_norm, calc.valid_surfs, calc.centers_array, calc.phi_gens)
+        for grid, phi, index in zip(raw, target, lcfs_indices, strict=True):
+            calc.filter_profile_exterior(grid, fit.grid_theta[1:], fit.grid_rad[1:], read_plane(index), phi)
         np.save(paths.data / "psi_norm_grid.npy", raw)
         fig = fit.selected_profile_figure()
         if fit.debug:
@@ -169,7 +187,7 @@ def run_flux_profile(resolved: ResolvedConfig, *, rerun=False):
     parent, = paths.ancestors
     print(f"Loading Poincaré planes from {parent.data}", flush=True)
     parent_manifest = parent.manifest.stat()
-    source, indices, read_plane = _plane_inputs(config, parent)
+    source, indices, read_plane, lcfs_indices = _plane_inputs(config, parent)
     field = load_field(config, paths.directory)
     fields = config["FLUX"]["PRODUCT"] == "fields"
     scalar = None
@@ -191,7 +209,7 @@ def run_flux_profile(resolved: ResolvedConfig, *, rerun=False):
         log.info("Mesh: %d radial and %d poloidal nodes", field.nr, field.ntheta)
         calc, results = _reconstruct(paths, config["FLUX"], field, source, indices, read_plane, log)
         if fields:
-            _fields(paths, config, field, source, read_plane, calc, scalar, results, log)
+            _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar, results, log)
         log.info("Products in %s: %s\nFigures in %s", paths.data, results, paths.plots)
         attempt.mark_complete(results)
     return results
