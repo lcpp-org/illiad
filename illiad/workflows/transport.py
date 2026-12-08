@@ -7,6 +7,8 @@ import numpy as np
 import torch
 
 from .. import plotting
+from .._plot_style import save_figure
+from .._wall_display import scatter_wall_angles_deg
 from ..boris import Boris
 from ..boris_diagnostics import deposition_histogram, impact_diagnostics, residence_time
 from ..config import ResolvedConfig
@@ -126,22 +128,28 @@ def _write_products(paths, history, ids, dt, mass, field, log, launch_temperatur
     counts, phi_edges, theta_edges = histogram
     np.savez(paths.data / "deposition.npz", counts=counts, phi_edges_deg=phi_edges, theta_edges_deg=theta_edges)
     np.savez(paths.data / "residence.npz", end_time_s=end_steps*dt, time_s=time, active_count=active)
-    plotting.boris_plotParticlesOverTime(wall[-1], len(last_inside), time[-1], dt, plot_dir=paths.plots, logger=log,
-                                        survival_data=(time, survival, residence, tail, slope))
+    figure = plotting.boris_plotParticlesOverTime(
+        dt=dt, survival_data=(time, survival, residence, tail, slope), logger=log)
+    save_figure(figure, paths.plots / "IonsVtime.png", logger=log)
     deposition_plots = paths.plots / "deposition"
     deposition_plots.mkdir()
-    plotting.boris_plotWallHist(wall[:3], plot_dir=deposition_plots, logger=log, launch_temp_eV=launch_temperature, histogram=histogram)
+    figure = plotting.boris_plotWallHist(histogram=histogram, logger=log, launch_temp_eV=launch_temperature)
+    save_figure(figure, deposition_plots / "Wall_Histogram.png", logger=log)
     if len(energy):
-        phi = (18 - np.degrees(wall[2])) % 360
-        theta = (np.degrees(wall[1]) + 180) % 360 - 180
-        for data, name, label, cmap, limits in (
-            (angles, "AngleCombined", "Ion deposition angle (deg. from normal)", "viridis", [0, 90]),
-            (energy, "EnergyCombined", "Ion deposition energy (eV)", "magma", None),
-            (toroidal, "PHIAngleCombined", "Ion deposition toroidal angle (deg.)", "coolwarm", [0, 180]),
+        phi, theta = scatter_wall_angles_deg(wall[2], wall[1])
+        for data, name, label, cmap, limits, center in (
+            (angles, "AngleCombined", "Angle from wall normal [deg]", "viridis", (0, 90), None),
+            (energy, "EnergyCombined", "Impact kinetic energy [eV]", "magma", None, None),
+            (toroidal, "PHIAngleCombined", "Angle to positive toroidal direction [deg]", "coolwarm", (0, 180), 90),
         ):
-            plotting.boris_plotCombined(phi, theta, data, limits, label, cmap, name,
-                                       plot_dir=deposition_plots, logger=log, launch_temp_eV=launch_temperature)
-    plotting.boris_plotTraces(positions, field, plot_dir=paths.plots, logger=log)
+            figure = plotting.boris_plotCombined(
+                phi, theta, data, limits, label, cmap, logger=log,
+                launch_temp_eV=launch_temperature, midpoint=center)
+            save_figure(figure, deposition_plots / f"WallPts_{name}.png", logger=log)
+    if len(ids) and len(steps):
+        figure = plotting.boris_plotTraces(positions, field, saved_steps=steps, particle_ids=ids,
+                                          impact_ids=hit_ids, impact_steps=impact_steps)
+        save_figure(figure, paths.plots / "IonTraces.png", logger=log)
     return {"N_WALL_IMPACTS": len(hit_ids), "N_SURVIVORS": len(last_inside) - len(hit_ids),
             "N_SAVED_LEVELS": len(steps), "INTEGRATION_UPDATES": history.updates,
             "INTEGRATED_TIME_S": history.updates * dt,
@@ -194,8 +202,10 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
                                   regularization=config["FLUX"]["FOURIER_REGULARIZATION"],
                                   max_gap=np.deg2rad(config["FLUX"]["FOURIER_MAX_GAP_DEG"])))
         np.save(paths.data / "initVelPos.npy", initial)
-        plotting.boris_plotInitEnergies(initial, ion["MASS_AMU"], plot_dir=launch_plots, logger=log)
-        plotting.boris_plotInitVelocities(initial, normals, field.R0, plot_dir=launch_plots, logger=log)
+        figure = plotting.boris_plotInitEnergies(initial, ion["MASS_AMU"], launch_temp_eV=ion["INITIAL_TEMP_EV"])
+        save_figure(figure, launch_plots / "E0_Dist.png", logger=log)
+        figure = plotting.boris_plotInitVelocities(initial, normals, field.R0)
+        save_figure(figure, launch_plots / "V0_Dist.png", logger=log)
         del initial, normals, surfaces
         solver = Boris(logger=log)
         solver.setConditions(ions, dt=integration["DT"], tmax=integration["TMAX"],

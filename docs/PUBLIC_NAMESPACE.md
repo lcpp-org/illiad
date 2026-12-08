@@ -139,5 +139,19 @@ from illiad.utilities.coordtrans import (
 from illiad import plotting
 ```
 
+Magnetic and flux figure functions include `poincare_figure`,
+`connection_length_figure`, `flux_by_surface_figure`,
+`selected_flux_profile_figure` and `profile_field_figure`. Transport retains
+`boris_plotInitEnergies`, `boris_plotInitVelocities`, `boris_plotWallHist`,
+`boris_plotCombined`, `boris_plotParticlesOverTime` and `boris_plotTraces`.
+The launch workflow uses `launch_plane_figure` with prepared emitter geometry.
+See the [static figure API](PUBLIC_API.md#static-figures) for figure ownership
+and export.
+
+The retired static callables are `boris_plotWallPoints`,
+`boris_plotWallPoints3D`, `boris_plotFinalEnergies`, `boris_plotDepoAngles`,
+`boris_plotCombined_Hist` and `boris_plotTracesPoincare`.
+`boris_plotCombined` provides the per-impact scatter and count marginal.
+
 Python imports from `misc_scripts` and `fastplotlib_tests` remain outside the
 public namespace.

@@ -18,6 +18,8 @@ The wheel contains:
 `illiad-boris` runs the PyTorch selected-surface emitter workflow from
 `illiad.workflows.transport` using completed v2 stages. Production field
 arrays and run directories are supplied separately.
+The core installation produces static workflow figures with Matplotlib on
+headless systems. The interactive viewers use optional graphics packages.
 
 The source distribution provides the example JSON files, documentation sources,
 and reference inputs. For an installed wheel, supply the templates and coil

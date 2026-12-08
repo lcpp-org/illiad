@@ -6,10 +6,10 @@ from pathlib import Path
 import sys
 from time import perf_counter
 
-import matplotlib.pyplot as plt
 import numpy as np
 from tqdm import tqdm
 
+from .._plot_style import save_figure
 from ..config import ResolvedConfig
 from ..flux import FluxCalculator, FluxGradientor, FluxInterpolator, shape_profile
 from ..flux.interpolator import nearest_plane, source_plane_indices
@@ -52,13 +52,6 @@ def _timed_status(log, message):
     started = perf_counter()
     yield
     _status(log, f"{message}... done ({perf_counter() - started:.1f} s)")
-
-
-def _save_figure(figure, path):
-    try:
-        figure.savefig(path, dpi=250)
-    finally:
-        plt.close(figure)
 
 
 def _lcfs_plane_index(source, phi, field_periods):
@@ -181,7 +174,7 @@ def _reconstruct(paths, settings, field, source, indices, read_plane, log, cross
         np.save(paths.data / "reconstruction_phi_deg.npy", phi)
         mesh_file = "surface_points.npy" if calc.big_mesh else "lcfs_points.npy"
         np.save(paths.data / mesh_file, calc.flat_point_meshes if calc.big_mesh else calc.lcfs_flat_point)
-        _save_figure(calc.flux_figure(outward=True), paths.plots / "flux_by_surface.png")
+        save_figure(calc.flux_figure(outward=True), paths.plots / "flux_by_surface.png")
     return calc, {
         "SELECTED_LCFS_INDEX": calc.lcfs_index, "PRODUCT": settings["PRODUCT"], "ALPHA": None,
         "TOROIDAL_FLUX_FILE": "toroidal_flux.npy", "NORMALIZED_FLUX_FILE": "psi_norm.npy",
@@ -206,9 +199,10 @@ def _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar
                 calc.filter_profile_exterior(grid, fit.grid_theta[1:], fit.grid_rad[1:], read_plane(index), source[index])
             np.save(paths.data / "psi_norm_grid.npy", raw)
             fig = fit.selected_profile_figure()
+            diagnostic = paths.plots / "selected_flux_profile.png"
+            save_figure(fig, diagnostic)
             if fit.debug:
-                plt.show()
-            _save_figure(fig, paths.plots / "selected_flux_profile.png")
+                log.info("Interpolation DEBUG: selected source profile diagnostic saved to %s", diagnostic)
             scalar = shape_profile(raw, settings["ALPHA"])
         results.update(ALPHA=settings["ALPHA"], NORMALIZED_GRID_FILE="psi_norm_grid.npy",
                        PROFILE_PLANE_INDEX=int(fit.best_phi_index), FIELD_FILE_DENSITY="profile.npy")
@@ -235,7 +229,7 @@ def _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar
             plot_dir.mkdir()
             for i, phi in enumerate(target):
                 fig = profile_field_figure(grad, scalar[i], i, phi, units)
-                _save_figure(fig, plot_dir / f"fields_{i:04d}.png")
+                save_figure(fig, plot_dir / f"fields_{i:04d}.png")
     results.update(POTENTIAL_FILE=scalar_file, POTENTIAL_UNITS=units,
                    FIELD_FILE_ELECTRIC="electric_xyz.npy",
                    ELECTRIC_FIELD_UNITS="V/m" if units == "volts" else "1/m")

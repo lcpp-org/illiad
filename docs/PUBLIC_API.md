@@ -183,6 +183,45 @@ the prepared ions must share their mass and charge. The
 [transport contract](IO_ARCHITECTURE.md#ion-transport) specifies the field
 units, potential prescriptions, collision inputs and output conventions.
 
+## Static figures
+
+`illiad.plotting` constructs Matplotlib figures from prepared data. The
+caller owns returned figures and can save them in any Matplotlib format.
+Automated workflows save and close their own PNG figures and support
+`MPLBACKEND=Agg`.
+
+```python
+import matplotlib.pyplot as plt
+
+from illiad.plotting import poincare_figure
+from illiad.poincare_io import load_plane, load_plane_coordinates
+
+data = "output/EXAMPLE_BFIELD/data"
+index = 0
+fig = poincare_figure(load_plane(data, index), load_plane_coordinates(data)[index],
+                      minor_radius=0.19)
+try:
+    fig.savefig("section.pdf")
+finally:
+    plt.close(fig)
+```
+
+`connection_length_figure` takes the launch radii and connection lengths in
+metres and marks the detected LCFS. `flux_by_surface_figure` takes the saved
+clipped flux in Wb and the already normalized values. Choose the labeling
+with `outward=True` for outward normalized flux or `outward=False` for the
+historical inward complement. `FluxCalculator.flux_figure` continues to
+default to the inward complement.
+
+The retained `boris_plot*` functions return a figure when `plot_dir` is
+omitted. Passing `plot_dir` saves and closes it with its established name.
+For `boris_plotTraces`, supply `saved_steps` and `particle_ids` from
+`trace_sampling.npz` and `impact_ids` and `impact_steps` from the
+`particle_ids` and `impact_step` keys in `impacts.npz`. This draws each
+history through the first stored terminal position. Supplying positions
+alone draws every supplied sample. See the [transport output contract](IO_ARCHITECTURE.md#ion-transport)
+for angle conventions and wall-map units.
+
 ## Python API and output compatibility
 
 The [Python namespace](PUBLIC_NAMESPACE.md) lists the stage and numerical

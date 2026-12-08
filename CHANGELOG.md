@@ -7,6 +7,8 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Added
 
+- Save the exact magnetic connection-length vector used by the summary figure
+  as `data/connection_lengths.npy`, referenced by `CONNECTION_LENGTHS_FILE`.
 - Load and query the assembled magnetic field from Python using
   `illiad.mesh.load_field` and `Mesh.evaluate`. Cartesian, cylindrical and
   geometrical toroidal points all return laboratory Cartesian vectors in tesla.
@@ -21,6 +23,11 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Changed
 
+- Consolidate static diagnostics around figure-returning Matplotlib plotters
+  and a scoped scientific style. Workflows retain the existing PNG locations.
+  Interpolation debug mode logs the selected profile's saved plot path.
+- Label HIDRA wall displays with their historical transforms and preserve
+  the integer deposition histogram and angular count marginals.
 - The magnetic workflow example reads the generated production basis paths.
   The restored fieldsolver uses the v2 invocation and validates tagged coil
   geometry. Flat v1 fieldsolver inputs are incompatible with this command.
@@ -44,6 +51,10 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Fixed
 
+- Register HIDRA port overlays in each static deposition plot's historical
+  coordinate system using the existing CSV-to-computational transform.
+- Render launch arrows with the correct local coordinate order and matching
+  shell. End static particle histories at the first stored impact sample.
 - Use the outermost radial node at the NumPy magnetic mesh endpoint and
   preserve small minor radii in NumPy Cartesian-to-toroidal transforms.
 - Allow exact magnetic-period Poincaré images for zero or purely vertical error
@@ -53,6 +64,9 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Removed
 
+- Remove the redundant static `boris_plotWallPoints`, `boris_plotWallPoints3D`,
+  `boris_plotFinalEnergies`, `boris_plotDepoAngles`, `boris_plotCombined_Hist`,
+  and `boris_plotTracesPoincare` functions.
 - Removed the viscous-drag and linear Fokker–Planck collision models.
 
 ## [1.1.0] - 2026-08-30

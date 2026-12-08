@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-import csv
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-PORT_CSV_TO_REPO_ZERO_DEG = 180.0 - 18.0
+from illiad._wall_display import (
+    PORT_CSV_TO_REPO_ZERO_DEG,
+    HidraPort,
+    load_hidra_port_records as _read_port_records,
+    port_csv_phi_to_repo_phi,
+)
 
 
 @dataclass(frozen=True)
@@ -16,16 +20,6 @@ class TraceSelection:
     traces: np.ndarray
     valid_lengths: np.ndarray
     particle_indices: np.ndarray
-
-
-@dataclass(frozen=True)
-class HidraPort:
-    phi_csv_deg: float
-    theta_deg: float
-    width_deg: float
-    height_deg: float
-    component: str
-    port_id: str
 
 
 def load_boris_trace_file(path: str | Path, mmap: bool = True) -> np.ndarray:
@@ -185,35 +179,11 @@ def _resolve_relative_repo_path(path: str | Path) -> Path:
     return repo_path if repo_path.exists() else path
 
 
-def port_csv_phi_to_repo_phi(
-    phi_csv_deg: np.ndarray | float,
-    phi_zero_offset_deg: float = PORT_CSV_TO_REPO_ZERO_DEG,
-) -> np.ndarray:
-    """Convert CSV counterclockwise-from-north phi to repo clockwise phi."""
-    return (float(phi_zero_offset_deg) - np.asarray(phi_csv_deg, dtype=np.float32)) % 360.0
-
-
 def load_hidra_port_records(
     path: str | Path = "input_files/HIDRA_ports.csv",
 ) -> list[HidraPort]:
-    """Load HIDRA port records and compute angular port extents."""
-    records: list[HidraPort] = []
-    with _resolve_relative_repo_path(path).open("r", encoding="utf-8-sig", newline="") as stream:
-        for row in csv.DictReader(stream):
-            p_rmaj = float(row["Major radius [m]"])
-            p_rmin = float(row["Minor radius [m]"])
-            p_dia = float(row["Port Dia. [mm]"]) / 1000.0
-            records.append(
-                HidraPort(
-                    phi_csv_deg=float(row["Phi (toroidal) [deg.]"]),
-                    theta_deg=float(row["Theta (poloidal)[deg.]"]),
-                    width_deg=float(np.degrees(np.arcsin(p_dia / p_rmaj))),
-                    height_deg=float(np.degrees(np.arcsin(p_dia / p_rmin))),
-                    component=row.get("Component Installed", "").strip(),
-                    port_id=row.get("Port ID", "").strip(),
-                )
-            )
-    return records
+    """Load port centers and extents using the viewer's repository fallback."""
+    return _read_port_records(_resolve_relative_repo_path(path))
 
 
 def load_hidra_ports(

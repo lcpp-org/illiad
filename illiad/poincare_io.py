@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 
+CONNECTION_LENGTHS_FILENAME = "connection_lengths.npy"
 PHI_FILENAME = "poincare_phi_deg.npy"
 FORWARD_COUNTS_FILENAME = "poincare_forward_counts.npy"
 

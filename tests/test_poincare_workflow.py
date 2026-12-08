@@ -15,7 +15,10 @@ import pytest
 from illiad import manifest
 from illiad.config import resolve_config
 from illiad.manifest import ManifestError, read_manifest, start_stage
-from illiad.poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, load_plane, load_plane_coordinates, plane_path
+from illiad.poincare_io import (
+    CONNECTION_LENGTHS_FILENAME, FORWARD_COUNTS_FILENAME, PHI_FILENAME,
+    load_plane, load_plane_coordinates, plane_path,
+)
 from illiad.workflows import poincare as workflow
 
 
@@ -89,10 +92,13 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     assert manifest["results"] == {
         "DETECTED_LCFS_INDEX": 2, "AVAILABLE_SURFACE_INDICES": [2, 3],
         "NPLANES": 7, "PHI_DEG_FILE": PHI_FILENAME, "TRACE_WORKERS": 1, "OUTPUT_WORKERS": 1,
+        "CONNECTION_LENGTHS_FILE": CONNECTION_LENGTHS_FILENAME,
     }
     angles = load_plane_coordinates(paths.data)
     np.testing.assert_array_equal(angles, [360 * i / 7 for i in range(1, 8)])
-    assert len(list(paths.data.iterdir())) == 8
+    assert len(list(paths.data.iterdir())) == 9
+    lengths = np.load(paths.data / CONNECTION_LENGTHS_FILENAME)
+    assert lengths.shape == (4,) and np.all(np.isfinite(lengths) & (lengths > 0))
     for index in range(len(angles)):
         plane = load_plane(paths.data, index, mmap_mode="r")
         assert isinstance(plane, np.memmap)

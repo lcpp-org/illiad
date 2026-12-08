@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
@@ -55,7 +56,7 @@ def parent(tmp_path, request):
 
 
 def profile(tmp_path, name="core", *, product="fields", alpha=1, gradient=None, plot_all=False, big_mesh=True,
-            target_planes=6, use_defaults=False):
+            target_planes=6, use_defaults=False, debug=None):
     config = {"ANALYSIS": {"NAME": "torus", "PROFILE": name},
               "FLUX": {"PRODUCT": product, "NPHI": 2, "NTHETA": 24, "MAX_SUBSETS": 1,
                        "LCFS_INDEX": 1, "PLOT_ALL": plot_all, "BIG_MESH": big_mesh}}
@@ -67,7 +68,9 @@ def profile(tmp_path, name="core", *, product="fields", alpha=1, gradient=None, 
         if "INPUT_FIELD_FILE" not in config["GRADIENT"] and not use_defaults:
             config["INTERPOLATION"].update(ALPHA=alpha, GUESS_PHI_INDEX=-1, MODE="3d",
                                            RBF_PHI_HALF_WINDOW=1, RBF_POINTS_PER_SURFACE_PER_PHI=8,
-                                           RBF_NEIGHBORS=12, RBF_SMOOTHING=1.0, RBF_EPSILON=1000.0, DEBUG=False)
+                                           RBF_NEIGHBORS=12, RBF_SMOOTHING=1.0, RBF_EPSILON=1000.0)
+        if debug is not None:
+            config["INTERPOLATION"]["DEBUG"] = debug
     path = tmp_path / f"{name}.json"
     path.write_text(json.dumps(config))
     return resolve_config(path, "flux_profile", tmp_path)
@@ -96,7 +99,7 @@ def test_fields_progress_and_defaults(parent, tmp_path, monkeypatch, capsys, int
     cfg = profile(tmp_path, use_defaults=True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: interactive)
     monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
-    monkeypatch.setattr(flux.plt, "show", lambda: pytest.fail("DEBUG defaults to false"))
+    monkeypatch.setattr(plt, "show", lambda: pytest.fail("Workflow must not show a figure"))
 
     fit_fourier = calculator.fit_fourier_contour
     sample_surface = interpolator._surface_points
@@ -141,6 +144,15 @@ def test_fields_progress_and_defaults(parent, tmp_path, monkeypatch, capsys, int
     log = (cfg.paths.logs / "flux_profile.log").read_text()
     assert "Interpolating normalized flux: completed 6 planes in " in log
     assert "Completed " in log
+
+
+def test_interpolation_debug_saves_without_showing(parent, tmp_path, monkeypatch):
+    cfg = profile(tmp_path, use_defaults=True, debug=True)
+    monkeypatch.setattr(plt, "show", lambda: pytest.fail("DEBUG must work without a display"))
+    flux.run_flux_profile(cfg)
+    assert (cfg.paths.plots / "selected_flux_profile.png").is_file()
+    log = (cfg.paths.logs / "flux_profile.log").read_text()
+    assert "Interpolation DEBUG: selected source profile diagnostic saved" in log
 
 
 def test_installed_reconstruction_and_rerun(parent, tmp_path):
