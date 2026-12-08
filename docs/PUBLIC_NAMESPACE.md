@@ -54,6 +54,11 @@ an LCFS reader. The profile workflow handles stage publication.
 `illiad.fieldsolver.field_from_coils` takes a coil file, mesh size and periodicity,
 major and minor radii in metres, and a mapping of coil types to currents in amperes.
 It returns the Cartesian field in tesla with axes `(component, r, theta, phi)`.
+It sums the file's filaments at the supplied currents. Coil parsing validates
+finite vertices, consistent signed turns, and tagged closing markers.
+Use `illiad-fieldsolver` for per-set bases, clockwise offsets and sidecars.
+Its [configuration](IO_ARCHITECTURE.md#magnetic-basis-generation) is independent
+of `resolve_config` and `StagePaths`.
 
 `illiad.sol.build_torch_magnetic_field` takes resolved `MAGNETIC` and `GEOMETRY`
 sections and a device. `load_lcfs_boundary(magnetic_data, phi_deg, lcfs_index)`

@@ -12,6 +12,7 @@ include input_files/*.example.json
 include input_files/coils.wega_with_VFCoils
 
 prune output
+prune basis
 prune __pycache__
 prune .git
 prune .vscode

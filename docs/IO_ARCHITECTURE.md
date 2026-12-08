@@ -1,10 +1,77 @@
 # v2.0 analysis I/O contract
 
-Each installed command resolves its nested JSON input with `illiad.config.resolve_config`.
+Each analysis stage command resolves its nested JSON input with `illiad.config.resolve_config`.
 The workflows use `StagePaths` and `illiad.manifest` to publish products and
 pass stage loggers, indexed plane readers, and output directories to the
 numerical routines. Completed v2 stages retain their filenames and schema.
 The resolver rejects flat v1 inputs.
+
+## Magnetic basis generation
+
+Run `illiad-fieldsolver --inputs input_files/v2_fieldsolver.example.json`
+from a directory containing the source distribution's `input_files/` resources.
+The JSON path can also be passed positionally. The command produces reusable
+external inputs for the magnetic stage. Generation runs only on explicit
+invocation and has no stage directory or manifest.
+
+| Key | Contract |
+| --- | --- |
+| `GEOMETRY` | `RMAJOR_M > RMINOR_M > 0`, with radii in metres. `MAGNETIC_PERIODICITY` is `[0, poloidal_periods, toroidal_periods]` with positive integer angular periods. Choose periods consistent with the geometry. Downstream analysis still requires the HIDRA geometry and `[0, 1, 5]`. |
+| `MESH_SIZE` | Positive integers in radial, poloidal, toroidal order. Use at least two radial nodes and full-turn angular counts divisible by the respective periods. |
+| `COIL_FILE` | Path to a single WEGA-format file. Relative paths resolve from the invocation directory. |
+| `OUTPUT_DIR` | Directory for basis arrays and sidecars, resolved from the invocation directory. |
+| `COIL_SETS` | Nonempty list. Each entry supplies the exact coil `LABEL`, signed finite nonzero `REFERENCE_CURRENT_A` in amperes, and a unique `.npy` basename as `OUTPUT_FILE`. Optional `PHI_OFFSET_DEG` defaults to `0.0`. |
+
+The supported geometry has `periods N`, `begin filament`, and `mirror NIL`
+headers and a final `end`. Each retained vertex is ASCII text with Cartesian
+`x y z` in metres and a consistent finite nonzero signed turn weight. A tagged
+`x y z 0 group label` record closes each filament. The marker must be within
+`2e-6` m of the first vertex and is excluded from the polygon. Each filament
+needs at least three distinct vertices with no zero-length segments. The
+solver inserts one last-to-first segment and uses the vertices in file order.
+The file contains the complete windings. The periods header supplies no
+additional copies.
+
+The solver multiplies the file's signed turn weight by the signed reference
+current, with positive current following the listed vertex order when the turn
+weight is positive. Each basis contains only that coil set's raw field in
+tesla. Operating currents in kA, fitted gains, machine polarity and the
+laboratory Cartesian error field enter during magnetic assembly. The default
+vertical polarity is a coil-file convention pending verification against
+HIDRA power-supply measurements.
+
+`PHI_OFFSET_DEG` is a rigid rotation about +Z before direct field evaluation.
+Positive angles are clockwise viewed from above, so +90° maps +X to −Y.
+Finite offsets are reduced to the interval `[-180, 180)` degrees. Effective
+zero leaves the vertices untouched. A rigid rotation preserves the set's
+toroidal rotational symmetry.
+
+The existing PyTorch midpoint Biot–Savart solver evaluates the field on CPU
+or CUDA. Mesh coordinates use the PyTorch default floating dtype (normally
+float32), with float64 filament coordinates and float64 field accumulation.
+The production mesh `[191, 180, 360]` stores a field of shape
+`(3, 191, 180, 72)` in `(component, r, theta, phi)` order, with `Bx, By, Bz`
+in tesla. Nodes run from 0 through 0.19 m radially, 2° through 360° poloidally,
+and 1° through 72° toroidally. The smoke template
+`input_files/v2_fieldsolver_smoke.example.json` uses `[5, 12, 60]` and a
+separate `basis/hidra_smoke/` directory.
+
+Every generated NPY has a [matching JSON sidecar](#basis-metadata). Additional
+provenance includes `COIL_FILE`, `COIL_FILE_SHA256`, `LABEL`, effective
+`PHI_OFFSET_DEG`, `TURN_WEIGHT_CONVENTION`, `FILAMENT_COUNT`,
+`RETAINED_VERTEX_COUNT` (total for the set), `ILLIAD_VERSION`, `SOLVER_METHOD`,
+`ARRAY_DTYPE`, `MESH_COORDINATE_DTYPE`, and `NPY_SHA256`. All output names are
+checked before solving. The solver verifies shape and finiteness, then
+publishes complete files using hard links within `OUTPUT_DIR`. Use a
+filesystem that supports hard links. Existing files are protected and
+completed pairs can remain if a later set fails.
+
+Treat the NPY and sidecar as immutable inputs to completed analyses. Use new
+filenames or an output directory when regenerating bases. If you intentionally
+replace a basis, regenerate the affected magnetic analyses and their downstream
+products. The digests record file content for verification. The magnetic
+resolver validates the sidecar layout and normalization. An opt-in digest
+check could be added separately.
 
 ## Stage Directories
 
@@ -64,8 +131,8 @@ in configuration retain their recorded values.
 The v2 resolver accepts three stage labels. Each input requires an `ANALYSIS`
 object with `NAME` for `magnetic`, `NAME` and `PROFILE` for `flux_profile`, and
 all three identifiers (`NAME`, `PROFILE`, `RUN`) for `ion_transport`.
-The other input fields are optional. The three `v2_*.example.json` files
-in [input_files](../input_files) illustrate the stage defaults. The magnetic
+The other input fields are optional. The three stage templates in
+[input_files](../input_files) illustrate the stage defaults. The magnetic
 example runs with the installed command once the basis fields are available.
 
 ```python
@@ -157,9 +224,10 @@ stages made with the earlier manifest contract before starting downstream runs.
 
 #### Basis metadata
 
-An optional JSON sidecar sits next to the resolved basis file and shares its
-filename stem, for example `tor.npy` and `tor.json`. This example shows a basis with positive 1000 A reference current and
-72 stored toroidal nodes for a 360-node full-turn mesh.
+The fieldsolver always generates a JSON sidecar next to its NPY file with the
+same stem, such as `tor.npy` and `tor.json`. Existing bare positive-1000-A
+bases are also accepted. This example shows the metadata fields checked by
+the magnetic resolver for the production mesh.
 
 ```json
 {
@@ -167,8 +235,8 @@ filename stem, for example `tor.npy` and `tor.json`. This example shows a basis 
   "RMAJOR_M": 0.72,
   "RMINOR_M": 0.19,
   "MAGNETIC_PERIODICITY": [0, 1, 5],
-  "FULL_MESH_COUNTS": [20, 180, 360],
-  "STORED_MESH_COUNTS": [20, 180, 72],
+  "FULL_MESH_COUNTS": [191, 180, 360],
+  "STORED_MESH_COUNTS": [191, 180, 72],
   "ANGULAR_GRID": {
     "UNITS": "rad",
     "THETA": "outboard_toward_positive_z",
@@ -192,7 +260,8 @@ takes its input coil currents in amperes.
 
 #### Running and reading a magnetic stage
 
-From the directory containing the example's `input_files/` basis arrays, run
+After generating production references in `basis/hidra/` from the invocation
+directory, run
 
 ```bash
 illiad-poincare --inputs input_files/v2_magnetic.example.json

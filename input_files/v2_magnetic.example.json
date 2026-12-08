@@ -3,6 +3,9 @@
     "NAME": "EXAMPLE_BFIELD"
   },
   "MAGNETIC": {
+    "FIELD_FILE_TOR": "basis/hidra/tor.npy",
+    "FIELD_FILE_HEL": "basis/hidra/hel.npy",
+    "FIELD_FILE_VERT": "basis/hidra/vert.npy",
     "CURRENT_TOR": 0.486,
     "CURRENT_HEL": 0.900,
     "CURRENT_VERT": 0.0,

@@ -1,11 +1,77 @@
 """Generate magnetic-field arrays from coil geometry."""
 
-import torch
-import numpy as np
-import pandas as pd
+from pathlib import Path
 from time import perf_counter
 
+import numpy as np
+import torch
+
+from .utilities.coordtrans import rot_vecXYZ_byPHI
+
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+# The tracked coil file differs by up to about 1 micrometre after rounding.
+_CLOSURE_TOLERANCE_M = 2e-6
+
+
+def _parse_coils(coil_text):
+    """Return (label, signed turns, float64 vertices in metres) in file order."""
+    records = [(n, line.split()) for n, line in enumerate(coil_text.splitlines(), 1) if line.strip()]
+    if (len(records) < 4 or len(records[0][1]) != 2 or records[0][1][0] != "periods"
+            or records[1][1] != ["begin", "filament"] or records[2][1] != ["mirror", "NIL"]
+            or records[-1][1] != ["end"]):
+        raise ValueError("Expected 'periods N', 'begin filament', 'mirror NIL', and a final 'end'")
+    try:
+        periods = int(records[0][1][1])
+    except ValueError as exc:
+        raise ValueError("The periods header requires a positive integer") from exc
+    if periods < 1:
+        raise ValueError("The periods header requires a positive integer")
+
+    filaments = []
+    vertices = []
+    groups = {}
+    for line, fields in records[3:-1]:
+        if len(fields) not in (4, 6):
+            raise ValueError(f"Line {line}: expected x y z turns with a group and label on closing records")
+        try:
+            x, y, z, turns = map(float, fields[:4])
+            group = int(fields[4]) if len(fields) == 6 else None
+        except ValueError as exc:
+            raise ValueError(f"Line {line}: invalid coordinate, turn weight, or group number") from exc
+        if not np.isfinite((x, y, z, turns)).all():
+            raise ValueError(f"Line {line}: coordinates and turn weight must be finite")
+        if group is None:
+            if not vertices:
+                signed_turns = turns
+            if turns == 0 or turns != signed_turns:
+                raise ValueError(f"Line {line}: filament turn weight must be consistent and nonzero")
+            vertices.append((x, y, z))
+            continue
+
+        label = fields[5]
+        if turns != 0 or len(set(vertices)) < 3:
+            raise ValueError(f"Line {line}: a tagged zero-turn closing marker requires at least three distinct vertices")
+        if np.linalg.norm(np.subtract((x, y, z), vertices[0])) > _CLOSURE_TOLERANCE_M:
+            raise ValueError(f"Line {line}: closing marker must be within {_CLOSURE_TOLERANCE_M:g} m of the first vertex")
+        if groups.setdefault(group, label) != label:
+            raise ValueError(f"Line {line}: inconsistent coil label for group {group}")
+        xyz = np.asarray(vertices, dtype=np.float64)
+        if np.any(np.all(xyz == np.roll(xyz, 1, axis=0), axis=1)):
+            raise ValueError(f"Line {line}: filament contains a zero-length segment")
+        filaments.append((label, signed_turns, xyz))
+        vertices = []
+
+    if vertices or not filaments:
+        raise ValueError("Expected complete filaments terminated by tagged closing records")
+    return filaments
+
+
+def _offset_vertices(xyz, offset_deg):
+    """Apply an effective clockwise toroidal offset without changing the input."""
+    if offset_deg == 0.0:
+        return xyz
+    return rot_vecXYZ_byPHI(xyz, np.deg2rad(offset_deg))
 
 
 def biotsavart_mesh(mesh, filament, current, Npoints):
@@ -59,7 +125,7 @@ def loop_through_coils(Bxyz, xyz_mesh, mycoils, coiltype, turns, currents):
     tic  = perf_counter()
     for n, coil in enumerate(mycoils):
 
-        print('Coil({:02d}'.format(n+1)+'/{:02d}) '.format(len(mycoils))+coiltype[n])
+        print(f"Coil({n+1:02d}/{len(mycoils):02d}) {coiltype[n]}", flush=True)
         current = turns[n] * currents[coiltype[n]]
 
         coilpts = np.asarray(coil, dtype=np.float64)
@@ -75,26 +141,17 @@ def loop_through_coils(Bxyz, xyz_mesh, mycoils, coiltype, turns, currents):
 
 
 def field_from_coils(coil_file, mesh_size, mesh_periodicity, major_radius, minor_radius, currents):
-    """Return a Cartesian basis array in tesla with axes (component, r, theta, phi).
+    """Return a summed Cartesian field in tesla with axes (component, r, theta, phi).
 
     Supply currents in amperes keyed by the coil file's type names (Helix,
     toroidal_field and Vertical_Field_Coil). Radii and coil positions are in metres.
     """
-    # Coil type markers occupy the sixth column of an irregular whitespace table.
-    coildata = pd.read_csv(coil_file, header=None, skiprows=3, sep=r"\s+", names=range(6))
-
-    ## PARSE COIL DATA
-    coil_delim = coildata.loc[coildata[5].isnull()==False].index.values.tolist() # find index of rows with coil tag
-    coiltype = coildata.iloc[coil_delim][5].values #parsing coil type
-    turns = [coildata.iloc[i-1][3] for i in coil_delim] # parsing turns from row before delimiter
-    mycoils = [None]*len(coil_delim)
-    for i, dum in enumerate(coil_delim):
-        if i==0:
-            mycoils[i] = coildata.iloc[:coil_delim[i], 0:4]
-        else:
-            mycoils[i] = coildata.iloc[coil_delim[i-1]+1:coil_delim[i], 0:4]
+    filaments = _parse_coils(Path(coil_file).read_text(encoding="utf-8"))
+    mesh = _coil_mesh(mesh_size, mesh_periodicity, major_radius, minor_radius)
+    return _field_on_mesh(mesh, filaments, currents)
 
 
+def _coil_mesh(mesh_size, mesh_periodicity, major_radius, minor_radius):
     ## DEFINE MESH PERIODICITY
     ## 0: NOT PERIODIC
     ## 1: 2PI PERIODIC
@@ -146,13 +203,15 @@ def field_from_coils(coil_file, mesh_size, mesh_periodicity, major_radius, minor
     i_PHI   = torch.linspace(   phi_minimum,   phi_maximum,   nphi)#.astype(np.float64)
 
     # Create Cartesian Mesh
-    rr, tt, pp = torch.meshgrid(i_R, i_THETA, i_PHI)
+    rr, tt, pp = torch.meshgrid(i_R, i_THETA, i_PHI, indexing="ij")
     xx = (major_radius + rr*torch.cos(tt))*torch.cos(pp)
     yy = -(major_radius + rr*torch.cos(tt))*torch.sin(pp)
     zz = rr*torch.sin(tt)
-    xyz_mesh = torch.stack([xx, yy, zz]).to(device)
+    return torch.stack([xx, yy, zz]).to(device)
 
-    # Loop through coils, summing each one's contribution to get total field
-    B_XYZ = torch.zeros(( 3, nr, ntheta, nphi ), dtype=torch.float64, device=device) #.to(device)
-    loop_through_coils(B_XYZ, xyz_mesh, mycoils, coiltype, turns, currents)
-    return B_XYZ.cpu().numpy()
+
+def _field_on_mesh(xyz_mesh, filaments, currents):
+    labels, turns, vertices = zip(*filaments)
+    field = torch.zeros(xyz_mesh.shape, dtype=torch.float64, device=device)
+    loop_through_coils(field, xyz_mesh, vertices, labels, turns, currents)
+    return field.cpu().numpy()
