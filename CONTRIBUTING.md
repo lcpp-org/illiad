@@ -47,12 +47,15 @@ v2.0 scope; discuss scope questions in an issue before extending these areas.
 
 ## Running the tests
 
-In an activated Python 3.13 environment, install the CPU PyTorch build and
-the `test` extra from the repository root. The extra installs pytest.
+Follow the [README installation procedure](README.md#requirements-and-installation)
+with Python 3.13, the CPU PyTorch build, and the `test` extra to match CI.
+For development directly from the checkout, you can install the test extra
+in editable mode with `python -m pip install -e ".[test]"`. Use the ordinary
+installation when checking the installed package as CI does.
+
+Run the tests from outside the checkout with the virtual environment active.
 
 ```bash
-python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
-python -m pip install ".[test]"
 source_checkout="$PWD"
 cd "$(mktemp -d)"
 MPLBACKEND=Agg python -I -m pytest --import-mode=importlib "$source_checkout/tests"
