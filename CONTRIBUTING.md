@@ -47,13 +47,15 @@ v2.0 scope; discuss scope questions in an issue before extending these areas.
 
 ## Running the tests
 
-In an activated Python 3.11 environment, install the CPU PyTorch build and
-the test extra from the repository root, then run pytest.
+In an activated Python 3.13 environment, install the CPU PyTorch build and
+the `test` extra from the repository root. The extra installs pytest.
 
 ```bash
-python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
 python -m pip install ".[test]"
-python -m pytest
+source_checkout="$PWD"
+cd "$(mktemp -d)"
+MPLBACKEND=Agg python -I -m pytest --import-mode=importlib "$source_checkout/tests"
 ```
 
 Put each tested capability in a `tests/test_<topic>.py` module and name test
