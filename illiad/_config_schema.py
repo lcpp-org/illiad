@@ -3,7 +3,7 @@
 import math
 
 from .stages import StageType
-from .utilities.physical_constants import HELICAL_ATTENUATION, SPECIES_MASS_AMU, TOROIDAL_ATTENUATION
+from .utilities.physical_constants import SPECIES_MASS_AMU
 
 
 class ConfigError(ValueError):
@@ -84,16 +84,63 @@ interpolation_planes = bounded(integer, minimum=3)
 REQUIRED = object()
 OMIT = object()
 
+
+def triple(check):
+    def validate(value, key):
+        if not isinstance(value, list) or len(value) != 3:
+            raise ConfigError(f"{key} requires exactly three components")
+        return array(check)(value, key)
+    return validate
+
+
+def reference_current(value, key):
+    value = number(value, key)
+    if value == 0.0:
+        raise ConfigError(f"{key} must be nonzero")
+    return value
+
+
+def gain_or_preset(coil):
+    preset = choices(f"default_{coil}", f"reverse_{coil}")
+
+    def validate(value, key):
+        return preset(value, key) if isinstance(value, str) else nonnegative(value, key)
+    return validate
+
+
+coil_polarity = choices("default", "reversed")
+
 # Names follow the consumer's physical quantity. Geometry is fixed by the
 # current HIDRA workflow and recorded separately as read-only metadata.
 MAGNETIC = {
     "CURRENT_TOR": (number, 0.486),
     "CURRENT_HEL": (number, 0.900),
-    "CONFIG_TOR": (choices(*TOROIDAL_ATTENUATION), "default_toroidal"),
-    "CONFIG_HEL": (choices(*HELICAL_ATTENUATION), "default_helical"),
+    "CURRENT_VERT": (number, 0.0),
+    "CONFIG_TOR": (gain_or_preset("toroidal"), OMIT),
+    "CONFIG_HEL": (gain_or_preset("helical"), OMIT),
+    "CONFIG_VERT": (nonnegative, OMIT),
+    "POLARITY_TOR": (coil_polarity, OMIT),
+    "POLARITY_HEL": (coil_polarity, OMIT),
+    "POLARITY_VERT": (coil_polarity, OMIT),
     "ENABLE_ERRFIELD": (boolean, True),
+    "ERROR_FIELD_XYZ_T": (triple(number), OMIT),
     "FIELD_FILE_TOR": (string, "input_files/It1000_Ih000_Iv000_1p000_1p000_64bit.npy"),
     "FIELD_FILE_HEL": (string, "input_files/It000_Ih1000_Iv000_1p000_1p000_64bit.npy"),
+    "FIELD_FILE_VERT": (string, OMIT),
+}
+
+EFFECTIVE_MAGNETIC = {
+    **MAGNETIC,
+    "ERROR_FIELD_XYZ_T": (triple(number), REQUIRED),
+    "STORED_MESH_COUNTS": (triple(count), REQUIRED),
+    **{f"CONFIG_{coil}": (nonnegative, REQUIRED) for coil in ("TOR", "HEL", "VERT")},
+    **{f"POLARITY_{coil}": (coil_polarity, REQUIRED) for coil in ("TOR", "HEL", "VERT")},
+    "REFERENCE_CURRENT_A_TOR": (reference_current, REQUIRED),
+    "REFERENCE_CURRENT_A_HEL": (reference_current, REQUIRED),
+    "REFERENCE_CURRENT_A_VERT": (reference_current, OMIT),
+    "MULTIPLIER_TOR": (number, REQUIRED),
+    "MULTIPLIER_HEL": (number, REQUIRED),
+    "MULTIPLIER_VERT": (number, REQUIRED),
 }
 
 POINCARE = {

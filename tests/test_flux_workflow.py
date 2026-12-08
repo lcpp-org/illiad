@@ -73,6 +73,24 @@ def profile(tmp_path, name="core", *, product="fields", alpha=1, gradient=None, 
     return resolve_config(path, "flux_profile", tmp_path)
 
 
+@pytest.mark.parametrize("error", [None, [0., 0., 0.], [0., 0., 1e-4], [1e-9, 0., 1e-4]])
+def test_fitted_profile_uses_the_assembled_field_symmetry(parent, tmp_path, error):
+    if error is not None:
+        document = json.loads(parent.manifest.read_text())
+        document["configuration"]["MAGNETIC"].update(ENABLE_ERRFIELD=True, ERROR_FIELD_XYZ_T=error)
+        parent.manifest.write_text(json.dumps(document))
+    config = profile(tmp_path, target_planes=30).configuration
+    # Twelve degrees is absent in the saved 60-degree grid and shares a
+    # magnetic period image with 300. The actual 60-degree plane is preferred.
+    if error and error[0]:
+        with pytest.raises(ValueError, match="target 12 deg"):
+            flux._plane_inputs(config, parent)
+    else:
+        _, _, _, lcfs_indices, _ = flux._plane_inputs(config, parent)
+        assert lcfs_indices[0] == 4
+        assert lcfs_indices[4] == 0
+
+
 @pytest.mark.parametrize("interactive", [True, False], ids=["terminal", "redirected"])
 def test_fields_progress_and_defaults(parent, tmp_path, monkeypatch, capsys, interactive):
     cfg = profile(tmp_path, use_defaults=True)
@@ -143,7 +161,7 @@ def test_installed_reconstruction_and_rerun(parent, tmp_path):
     # Uniform toroidal B on each plane gives an area ratio; planes 2 and 5 were read.
     edge = np.array([0.124, 0.130])
     radii = np.array([edge, edge, [0.054, 0.060], [0, 0]])
-    expected_flux = 0.486 * 0.9448 * np.pi * radii**2  # scaled toroidal basis, in webers
+    expected_flux = 0.486 * np.pi * radii**2  # unity gain with correction disabled, in webers
     np.testing.assert_allclose(np.load(paths.data / result["TOROIDAL_FLUX_FILE"]), expected_flux, atol=1e-12)
     np.testing.assert_allclose(raw, (radii/edge)**2, atol=1e-12)
     np.testing.assert_array_equal(np.load(paths.data / result["RECONSTRUCTION_PHI_FILE"]), [180, 360])

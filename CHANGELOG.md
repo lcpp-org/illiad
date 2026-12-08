@@ -5,8 +5,19 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ## [Unreleased]
 
+### Added
+
+- Load an optional vertical magnetic basis and normalize bases with signed
+  reference currents from JSON sidecars. Bare NPY bases use positive 1000 A.
+- Accept independent unsigned coil gains, polarity switches, and a uniform
+  laboratory-frame Cartesian error vector in tesla.
+
 ### Changed
 
+- Enabling the HIDRA error-field correction supplies the fitted coil gains
+  and error vector as defaults. With correction disabled, omitted gains are
+  unity. Recreate magnetic and profile stages made with the earlier manifest
+  format before running downstream stages.
 - Apply one full Langevin and one full Fokker–Planck update, when enabled,
   between the two magnetic half-rotations of the Boris push. The saved
   velocity also advances the position.
@@ -23,6 +34,8 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Fixed
 
+- Allow exact magnetic-period Poincaré images for zero or purely vertical error
+  fields while continuing to prefer the actual requested plane.
 - Coulomb diffusion approaches a finite isotropic variance rate at zero
   relative speed, including for ions comoving with a flowing Maxwellian bath.
 

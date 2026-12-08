@@ -220,9 +220,6 @@ def build_torch_magnetic_field(magnetic, geometry, device):
         a=geometry["RMINOR_M"],
     )
     load_magnetic_field(magnetic_field, magnetic, periodicity=geometry["MAGNETIC_PERIODICITY"])
-    magnetic_field._sol_error_enabled = bool(
-        magnetic["ENABLE_ERRFIELD"]
-    )
     return magnetic_field
 
 
@@ -371,7 +368,7 @@ def compile_safe_interp_field(magnetic_field, positions):
         ),
         dim=0,
     )
-    if magnetic_field._sol_error_enabled:
+    if magnetic_field.errField:
         vectors = vectors + magnetic_field.err_adder[:, None]
     return vectors
 

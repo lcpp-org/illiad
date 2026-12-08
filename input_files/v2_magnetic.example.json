@@ -5,6 +5,10 @@
   "MAGNETIC": {
     "CURRENT_TOR": 0.486,
     "CURRENT_HEL": 0.900,
+    "CURRENT_VERT": 0.0,
+    "POLARITY_TOR": "default",
+    "POLARITY_HEL": "default",
+    "POLARITY_VERT": "default",
     "ENABLE_ERRFIELD": true
   },
   "SAMPLING": {
