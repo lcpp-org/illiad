@@ -148,6 +148,9 @@ The launch workflow uses `launch_plane_figure` with prepared emitter geometry.
 See the [static figure API](PUBLIC_API.md#static-figures) for figure ownership
 and export.
 
+`illiad.colors` exports `UIUC` and `UIUC_CMAP` for custom Matplotlib figures
+and trajectory visualizations.
+
 The retired static callables are `boris_plotWallPoints`,
 `boris_plotWallPoints3D`, `boris_plotFinalEnergies`, `boris_plotDepoAngles`,
 `boris_plotCombined_Hist` and `boris_plotTracesPoincare`.

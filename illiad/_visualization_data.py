@@ -8,7 +8,7 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from ._wall_display import HidraPort, port_csv_phi_to_repo_phi
+from ._wall_display import PORT_CSV_TO_REPO_ZERO_DEG, HidraPort, port_csv_phi_to_repo_phi
 from .boris_diagnostics import tracked_impact_steps, trajectory_history_lengths
 from .manifest import read_manifest
 from .stages import StagePaths, StageType
@@ -16,9 +16,6 @@ from .utilities.coordtrans import RTP_to_XYZ_many
 from .utilities.physical_constants import JOULES_PER_EV, KG_PER_AMU
 
 DEFAULT_PARTICLES = 64
-PARTICLE_LIMIT = 512
-PATH_LIMIT = 128
-HISTORY_LIMIT = 256
 SCALAR_UNITS = {"speed": "km/s", "energy": "eV"}
 
 
@@ -61,26 +58,30 @@ def _times_valid(times, levels):
             and np.all(times[1:] > times[:-1]))
 
 
-def _select_columns(tracked_ids, particle_ids, limit):
+def _select_columns(tracked_ids, particle_ids, max_particles):
     if particle_ids is None:
         # Even coverage of the tracked columns, independent of the render mode.
-        count = min(DEFAULT_PARTICLES, len(tracked_ids))
+        count = min(DEFAULT_PARTICLES if max_particles is None else max_particles, len(tracked_ids))
         return np.linspace(0, len(tracked_ids) - 1, count, dtype=np.intp)
     try:
         requested = list(particle_ids)
     except TypeError as exc:
         raise ValueError("particle_ids must be a sequence of original integer particle IDs") from exc
-    if not requested or len(requested) > limit:
-        raise ValueError(f"Select between 1 and {limit} original particle IDs for this history mode")
+    if not requested:
+        raise ValueError("particle_ids must contain at least one original particle ID")
     if any(not isinstance(i, Integral) or isinstance(i, (bool, np.bool_)) for i in requested):
         raise ValueError("particle_ids must contain original integer particle IDs")
     if len(set(requested)) != len(requested):
         raise ValueError("particle_ids must be unique")
     index = {particle_id: column for column, particle_id in enumerate(tracked_ids)}
     try:
-        return np.array([index[i] for i in requested], dtype=np.intp)
+        columns = np.array([index[i] for i in requested], dtype=np.intp)
     except KeyError as exc:
         raise ValueError(f"Original particle ID {exc.args[0]} was not tracked in this run") from exc
+    if max_particles is not None and len(columns) > max_particles:
+        raise ValueError(f"Selected {len(columns)} original particle IDs. Increase max_particles "
+                         f"from {max_particles} to at least {len(columns)}.")
+    return columns
 
 
 def _frame_indices(levels, stride):
@@ -101,6 +102,7 @@ class _TraceData:
     velocity_time_s: np.ndarray
     stop_steps: np.ndarray
     history_lengths: np.ndarray
+    population: int
     major_radius: float
     minor_radius: float
     mass_amu: float
@@ -130,8 +132,11 @@ class _TraceData:
     def scalar_range(self):
         lower, upper = np.inf, -np.inf
         stop = int(self.history_lengths.max())
-        for start in range(0, stop, 256):
-            rows = np.arange(start, min(start + 256, stop))[:, None]
+        # Keep both the row count and the number of gathered velocities bounded
+        # (a single saved level is the minimum even for very large selections).
+        chunk = max(1, min(256, (256 * 1024) // len(self.columns)))
+        for start in range(0, stop, chunk):
+            rows = np.arange(start, min(start + chunk, stop))[:, None]
             values = self.scalars(rows)[rows < self.history_lengths]
             if not np.isfinite(values).all():
                 raise ValueError("Selected saved velocities yield nonfinite speed or kinetic energy")
@@ -139,7 +144,7 @@ class _TraceData:
         return float(lower), float(upper)
 
 
-def _load_trace_data(paths, particle_ids, color, limit):
+def _load_trace_data(paths, particle_ids, color, max_particles):
     if not isinstance(paths, StagePaths) or paths.stage != StageType.ION_TRANSPORT:
         raise ValueError("animate_ions requires StagePaths for a completed ion transport run")
     manifest = read_manifest(paths)
@@ -183,7 +188,7 @@ def _load_trace_data(paths, particle_ids, color, limit):
         raise ValueError(f"{positions_path} must contain a floating-point array with shape {shape}")
     if not tracked:
         raise ValueError(f"No tracked particles are available in {paths.directory}")
-    columns = _select_columns(ids, particle_ids, limit)
+    columns = _select_columns(ids, particle_ids, max_particles)
 
     impacts = _product(paths, results, "IMPACTS_FILE")
     hit_ids, hit_steps = _read_product(impacts, "particle_ids", "impact_step")
@@ -209,7 +214,7 @@ def _load_trace_data(paths, particle_ids, color, limit):
             raise ValueError(f"{velocity_path} must contain a floating-point array with shape {shape}")
 
     return _TraceData(positions, velocities, columns, selected, steps, time_s, velocity_time_s,
-                      stop_steps, lengths, major, minor, mass, color)
+                      stop_steps, lengths, population, major, minor, mass, color)
 
 
 def _torus_points(phi, theta, major, minor):
@@ -232,3 +237,32 @@ def _port_outline(port: HidraPort, major, minor):
     phi = port_csv_phi_to_repo_phi(port.phi_csv_deg + 0.5 * port.width_deg * np.cos(angle))
     theta = port.theta_deg + 0.5 * port.height_deg * np.sin(angle)
     return _torus_points(np.radians(phi.astype(np.float64)), np.radians(theta), major, minor)
+
+
+def _port_label_positions(ports, major, minor):
+    """Place a label for the first CSV record matching each landmark."""
+    for label in ("RLP", "HIDRA-MAT"):
+        port = next((p for p in ports if label.lower() in p.component.lower()), None)
+        if port is not None:
+            phi = np.radians(float(port_csv_phi_to_repo_phi(port.phi_csv_deg)))
+            theta = np.radians(port.theta_deg)
+            yield label, _torus_points(phi, theta, major, minor + 0.045)
+
+
+def _compass_rose_lines(minor):
+    """Recover the floor-plane rose with north at the CSV zero meridian."""
+    size = 0.18
+    center = np.array([0.0, 0.0, -minor - 0.015])
+    north_phi = np.radians(PORT_CSV_TO_REPO_ZERO_DEG)
+    north = _torus_points(north_phi, 0.0, 1.0, 0.0)
+    east = _torus_points(north_phi + np.pi / 2, 0.0, 1.0, 0.0)
+    angle = np.linspace(0, 2 * np.pi, 96)[:, None]
+    tip = center + size * north
+    wings = tip - 0.23 * size * north
+    lines = (
+        center + size * (np.cos(angle) * north + np.sin(angle) * east),
+        np.stack((center - 0.78 * size * north, tip)),
+        np.stack((center - 0.70 * size * east, center + 0.70 * size * east)),
+        np.stack((wings + 0.13 * size * east, tip, wings - 0.13 * size * east)),
+    )
+    return [line.astype(np.float32) for line in lines], center + 1.22 * size * north

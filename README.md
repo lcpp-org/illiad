@@ -288,10 +288,22 @@ animate_ions(run, history="path", frame_stride=2, fps=60,
 ```
 
 Use the completed run's actual stage identifiers and, if applicable,
-`output_root`. See the [trajectory visualization API](docs/PUBLIC_API.md#trajectory-visualization)
-for particle selection, speed and energy colors, and selected-frame PNG
-export. The [runnable example](examples/animate_ions.py) is in the source
-distribution.
+`output_root`. The [runnable example](examples/animate_ions.py) is in the
+source distribution. See the [trajectory visualization API](docs/PUBLIC_API.md#trajectory-visualization)
+for scalar colors, particle selection, and selected-frame PNG export.
+
+The source checkout also includes [a research script](misc_scripts/animate_ions.py)
+with UIUC energy coloring over 0–20 eV, up to 30,000 tracked particles,
+and HIDRA orientation labels. Run it with ILLIAD and the viewer extra
+installed.
+
+```bash
+python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID
+python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID --output IonTraceAnim.mp4
+```
+
+The default playback rate is 60 FPS. MP4 export defaults to 3840 × 2160 at
+120 FPS and also requires the export extra. Use `--help` for overrides.
 
 ## Outputs and Reproducibility
 
@@ -303,7 +315,9 @@ groups launch and wall figures in `plots/launch/` and `plots/deposition/`.
 Automated static figures use Matplotlib PNG output and run headlessly with
 `MPLBACKEND=Agg`. Reuse the [static plotting functions](docs/PUBLIC_API.md#static-figures)
 to build figures from numerical products and export PNG, PDF or SVG with
-`Figure.savefig`. New magnetic runs save the plotted field-line lengths in
+`Figure.savefig`. Custom Matplotlib figures can import the
+[historical UIUC palette and colormap](docs/PUBLIC_API.md#uiuc-colors-for-matplotlib).
+New magnetic runs save the plotted field-line lengths in
 `data/connection_lengths.npy`, in metres and launch-surface order.
 Transport publishes under `output/<NAME>/profiles/<PROFILE>/transport/<RUN>/`.
 Read the completed manifest for effective settings, impact counts and product

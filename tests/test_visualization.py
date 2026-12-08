@@ -2,19 +2,29 @@
 
 import json
 import os
+from pathlib import Path
+import runpy
 import subprocess
 import sys
+from types import SimpleNamespace
 
+from matplotlib import colormaps
 import numpy as np
 import pytest
 
+from illiad import visualization
 from illiad._visualization_data import (
-    _frame_indices, _load_trace_data, _port_outline, _select_columns, _torus_points, _vessel_lines,
+    _TraceData, _compass_rose_lines, _frame_indices, _load_trace_data, _port_label_positions, _port_outline,
+    _select_columns, _torus_points, _vessel_lines,
 )
-from illiad._wall_display import HidraPort
+from illiad._wall_display import HidraPort, load_hidra_port_records
+from illiad.colors import UIUC_CMAP
 from illiad.stages import StagePaths
 from illiad.utilities.physical_constants import JOULES_PER_EV, KG_PER_AMU
 from illiad.visualization import animate_ions
+
+SOURCE = Path(__file__).resolve().parents[1]
+PORTS = SOURCE / "input_files/HIDRA_ports.csv"
 
 
 @pytest.fixture
@@ -132,8 +142,8 @@ def test_sparse_selection_and_lazy_velocity_loading(transport_run):
     assert data.history(3, 2)[0].shape == (2, 1, 3)
     with pytest.raises(FileNotFoundError, match="TRACE_VELOCITY_FILE"):
         _load_trace_data(transport_run, [2], "energy", 512)
-    assert len(_select_columns(np.arange(2000), None, 512)) == 64
-    np.testing.assert_array_equal(_select_columns(np.arange(2000), None, 512)[[0, -1]], [0, 1999])
+    default = _select_columns(np.arange(2000), None, None)
+    np.testing.assert_array_equal(default, np.linspace(0, 1999, 64, dtype=np.intp))
 
 
 @pytest.mark.parametrize("tracked", [0, 1])
@@ -192,6 +202,24 @@ def test_product_validation(transport_run, product, replacement, error):
     ({"output": "movie.mp4", "resolution": (1920.5, 1080)}, "width"),
     ({"fps": float("nan")}, "positive"),
     ({"frame_stride": 0}, "frame_stride"),
+    ({"color": "energy", "cmap": "missing"}, "Invalid cmap"),
+    ({"color": "speed", "cmap": 3}, "Invalid cmap"),
+    ({"color": "energy", "color_range": (20, 20)}, "color_range"),
+    ({"color": "speed", "color_range": (-1, 20)}, "color_range"),
+    ({"color": "speed", "color_range": (0, float("inf"))}, "color_range"),
+    ({"color_range": (0, 20)}, "color_range"),
+    ({"marker_size": 0}, "marker_size"),
+    ({"marker_size": float("inf")}, "marker_size"),
+    ({"marker_size": True}, "marker_size"),
+    ({"wire_alpha": -0.1}, "wire_alpha"),
+    ({"wire_alpha": 1.1}, "wire_alpha"),
+    ({"wire_alpha": float("nan")}, "wire_alpha"),
+    ({"max_particles": 0}, "max_particles"),
+    ({"max_history_samples": 0}, "max_history_samples"),
+    ({"particle_ids": [5, 2], "max_particles": 1}, "Increase max_particles"),
+    ({"particle_ids": [5.0]}, "integer particle IDs"),
+    ({"particle_ids": []}, "at least one"),
+    ({"history": "path", "history_length": 1}, "history_length"),
 ])
 def test_public_options_fail_before_rendering(transport_run, tmp_path, options, message):
     if "output" in options:
@@ -224,6 +252,16 @@ def test_vessel_and_port_geometry(transport_run):
     without_offset = _load_trace_data(transport_run, None, "solid", 512)
     np.testing.assert_array_equal(_vessel_lines(major, minor),
                                   _vessel_lines(without_offset.major_radius, without_offset.minor_radius))
+    compass, north_label = _compass_rose_lines(minor)
+    other_compass, other_label = _compass_rose_lines(without_offset.minor_radius)
+    for line, other in zip(compass, other_compass, strict=True):
+        np.testing.assert_array_equal(line, other)
+    np.testing.assert_array_equal(north_label, other_label)
+    actual_ports = load_hidra_port_records(PORTS)
+    for (_, point), (_, other) in zip(_port_label_positions(actual_ports, major, minor),
+                                      _port_label_positions(actual_ports, without_offset.major_radius,
+                                                            without_offset.minor_radius), strict=True):
+        np.testing.assert_array_equal(point, other)
     np.testing.assert_allclose(_torus_points([0, np.pi/2, 2*np.pi], 0, major, minor),
                                [[1.03, 0, 0], [0, -1.03, 0], [1.03, 0, 0]], atol=1e-12)
     for csv_phi, expected in ((216, 306), (72, 90), (162, 0)):
@@ -233,6 +271,272 @@ def test_vessel_and_port_geometry(transport_run):
         xyz = outline[16]  # zero toroidal displacement, upper poloidal extent
         assert np.degrees(-np.arctan2(xyz[1], xyz[0])) % 360 == pytest.approx(expected, abs=1e-5)
         assert xyz[2] == pytest.approx(minor * np.sin(np.radians(32.5)), abs=1e-12)
+
+
+def test_historical_compass_positions():
+    lines, label = _compass_rose_lines(0.19)
+    center = np.array([0, 0, -0.205])
+    north = np.array([-0.9510565163, -0.3090169944, 0.0])  # phi = 162 degrees clockwise
+    east = np.array([-0.3090169944, 0.9510565163, 0.0])
+    tip = 0.18 * north
+    assert [len(line) for line in lines] == [96, 2, 2, 3]
+    np.testing.assert_allclose(lines[0][[0, -1]], [center + tip] * 2, atol=2e-8)
+    np.testing.assert_allclose(np.linalg.norm(lines[0] - center, axis=1), 0.18, atol=2e-8)
+    np.testing.assert_allclose(lines[1] - center, [-0.78 * tip, tip], atol=2e-8)
+    np.testing.assert_allclose(lines[2] - center, [-0.126 * east, 0.126 * east], atol=2e-8)
+    np.testing.assert_allclose(lines[3] - center,
+                               [0.77 * tip + 0.0234 * east, tip, 0.77 * tip - 0.0234 * east], atol=2e-8)
+    np.testing.assert_allclose(label, center + 1.22 * tip, atol=2e-8)
+
+
+def test_label_geometry_uses_actual_landmarks_and_csv_theta():
+    ports = load_hidra_port_records(PORTS)
+    labels = dict(_port_label_positions(ports + ports, 0.72, 0.19))
+    assert len(list(_port_label_positions(ports + ports, 0.72, 0.19))) == 2
+    assert set(labels) == {"RLP", "HIDRA-MAT"}
+    for name, csv_phi, theta, phi in (("RLP", 216, 0, 306), ("HIDRA-MAT", 72, 0, 90)):
+        port = next(port for port in ports if port.component == name)
+        assert (port.phi_csv_deg, port.theta_deg) == (csv_phi, theta)
+        outline = _port_outline(port, 0.72, 0.19)
+        label = labels[name]
+        assert np.degrees(-np.arctan2(label[1], label[0])) % 360 == pytest.approx(phi, abs=1e-12)
+        assert np.degrees(-np.arctan2(outline[16, 1], outline[16, 0])) % 360 == pytest.approx(phi, abs=1e-5)
+        assert label[2] == 0
+        assert np.linalg.norm(label[:2]) == pytest.approx(0.955)
+    above_midplane = HidraPort(216, 30, 14, 5, "RLP", "test")
+    _, label = next(_port_label_positions([above_midplane], 0.72, 0.19))
+    assert label[2] == pytest.approx(0.235 * np.sin(np.pi / 6))
+    assert np.linalg.norm(label[:2]) == pytest.approx(0.72 + 0.235 * np.cos(np.pi / 6))
+
+
+class RecordingSubplot:
+    """Capture persistent graphics without importing the viewer extras."""
+
+    def __init__(self):
+        self.collections = []
+        self.texts = []
+        self.scatters = []
+
+    def add_line_collection(self, lines, **kwargs):
+        self.collections.append((lines, kwargs))
+
+    def add_text(self, text, **kwargs):
+        self.texts.append((text, kwargs))
+
+    def add_scatter(self, data, *, colors, **kwargs):
+        scatter = SimpleNamespace(data=data.copy(), colors=colors.copy(), **kwargs)
+        self.scatters.append(scatter)
+        return scatter
+
+
+@pytest.fixture
+def capture_scene(monkeypatch):
+    def play(trace, frames, fps, size, options, status):
+        subplot = RecordingSubplot()
+        scene = visualization._IonScene({(0, 0): subplot}, trace, options, size)
+        return scene, status
+
+    monkeypatch.setattr(visualization, "_play", play)
+
+
+@pytest.mark.parametrize(("kwargs", "expected", "minimum"), [
+    ({}, colormaps["plasma"], 0.20),
+    ({"cmap": "UIUC"}, UIUC_CMAP, 0),
+    ({"cmap": UIUC_CMAP}, UIUC_CMAP, 0),
+    ({"cmap": "viridis"}, colormaps["viridis"], 0),
+    ({"cmap": colormaps["plasma"]}, colormaps["plasma"], 0),
+])
+def test_fixed_scalar_colors(transport_run, capture_scene, monkeypatch, kwargs, expected, minimum):
+    def unexpected_scan(trace):
+        pytest.fail("Explicit limits should skip scanning velocities")
+
+    monkeypatch.setattr(_TraceData, "scalar_range", unexpected_scan)
+    scene, _ = animate_ions(transport_run, color="energy", color_range=(0.1, 1), history="none", **kwargs)
+    trace = scene.trace
+    for frame in (0, 3, 1, 0):
+        scene.update(frame)
+        norm = np.clip((trace.scalars(frame) - 0.1) / 0.9, 0, 1)
+        np.testing.assert_allclose(scene.colors[:, :3], expected(minimum + (1 - minimum) * norm)[:, :3],
+                                   atol=3e-8, rtol=0)
+        assert f"Energy 0.1–1 eV ({expected.name})" in scene.subplot.title
+
+
+def test_scene_annotations_opacity_and_marker_size(transport_run, capture_scene, monkeypatch):
+    calls = []
+
+    def read_ports(path):
+        calls.append(path)
+        return load_hidra_port_records(path)
+
+    monkeypatch.setattr(visualization, "load_hidra_port_records", read_ports)
+    scene, _ = animate_ions(transport_run, port_file=PORTS, show_compass=True, label_ports=True,
+                            marker_size=6, wire_alpha=0.3)
+    collections = scene.subplot.collections
+    labels = scene.subplot.texts
+    assert calls == [PORTS]
+    assert [text for text, _ in labels] == ["RLP", "HIDRA-MAT", "N"]
+    assert all(options["screen_space"] for _, options in labels)
+    assert len(collections) == 3
+    assert collections[0][1]["colors"] == pytest.approx((113/255, 141/255, 168/255, 0.3))
+    assert collections[1][1]["colors"] == "#8ccdb9"
+    assert collections[2][1]["colors"] == "#f5f7facc"
+    assert [graphic.sizes for graphic in scene.subplot.scatters] == [6, 3]
+    for frame in (3, 0, 2, 1):
+        scene.update(frame)
+    assert calls == [PORTS]
+    assert len(collections) == 3 and len(labels) == 3
+
+    high_res, _ = animate_ions(transport_run, port_file=PORTS, show_compass=True, label_ports=True,
+                               resolution=(3840, 2160))
+    assert [text_options["font_size"] for _, text_options in high_res.subplot.texts] == [48, 48, 54]
+    assert [text_options["offset"] for _, text_options in high_res.subplot.texts] == [
+        text_options["offset"] for _, text_options in labels
+    ]
+
+
+@pytest.mark.parametrize("port_mode", ("disabled", "omitted", "missing"))
+def test_scene_optional_annotations(transport_run, capture_scene, caplog, tmp_path, port_mode):
+    port_file = {"disabled": PORTS, "omitted": None, "missing": tmp_path / "not-found.csv"}[port_mode]
+    scene, _ = animate_ions(transport_run, port_file=port_file, label_ports=port_mode != "disabled")
+    assert not scene.subplot.texts
+    assert len(scene.subplot.collections) == (2 if port_mode == "disabled" else 1)
+    assert ("HIDRA port CSV unavailable" in caplog.text) == (port_mode == "missing")
+    assert scene.markers.sizes == 8
+    assert scene.subplot.collections[0][1]["colors"][-1] == 128/255
+
+
+@pytest.fixture
+def large_run(transport_run):
+    count = 30_000
+    doc = json.loads(transport_run.manifest.read_text())
+    doc["results"].update(N_TRACKED=count, N_PARTICLES=count + 7)
+    transport_run.manifest.write_text(json.dumps(doc))
+    steps = np.array([0, 3, 6, 7])
+    ids = np.arange(count)[::-1]
+    np.savez(transport_run.data / "levels.npz", particle_ids=ids, steps=steps,
+             time_s=steps * 1e-6, velocity_time_s=np.maximum(steps - 0.5, 0) * 1e-6)
+    coordinates = np.zeros((4, count, 3), dtype=np.float32)
+    coordinates[..., 0] = np.linspace(0.6, 1, count)
+    coordinates[:, :, 2] = [[0], [0.1], [0.2], [0.22]]
+    np.save(transport_run.data / "pos.npy", coordinates)
+    np.save(transport_run.data / "vel.npy", coordinates * 6000)
+    return transport_run
+
+
+@pytest.mark.parametrize(("cap", "count"), [(513, 513), (30_000, 30_000), (50_000, 30_000)])
+def test_large_selections_keep_one_scatter_and_impact_timing(large_run, capture_scene, cap, count):
+    scene, status = animate_ions(large_run, max_particles=cap, color="energy", color_range=(0, 20),
+                                 history="none", port_file=None)
+    trace = scene.trace
+    assert f"{count:,} selected / 30,000 tracked / 30,007 simulated" in status
+    assert "History none" in status
+    assert trace.columns.size == count
+    assert isinstance(trace.positions, np.memmap) and isinstance(trace.velocities, np.memmap)
+    assert not hasattr(scene, "history_points") and not hasattr(scene, "history_colors")
+    assert len(scene.subplot.scatters) == 1
+    scene.update(0)
+    assert np.all(scene.markers.colors[:, 3] == 1)
+    scene.update(3)
+    np.testing.assert_array_equal(scene.markers.data, trace.positions[3, trace.columns])
+    np.testing.assert_array_equal(scene.markers.colors[:, 3] == 0, np.isin(trace.particle_ids, [9, 12]))
+
+
+def test_explicit_large_selection_and_history_budget(large_run, capture_scene):
+    ids = list(range(40, 960))
+    scene, _ = animate_ions(large_run, particle_ids=ids, history="none", port_file=None)
+    np.testing.assert_array_equal(scene.trace.particle_ids, ids)
+    with pytest.raises(ValueError, match="require 720,000 history samples.*max_history_samples"):
+        animate_ions(large_run, max_particles=30_000, history="trail")
+    scene, status = animate_ions(large_run, particle_ids=ids, history="trail", port_file=None,
+                                 history_length=300, max_history_samples=300_000)
+    assert scene.history_points.shape == (300, len(ids), 3)
+    assert "276,000 samples" in status
+
+
+def test_automatic_range_chunks_large_scans(large_run, monkeypatch):
+    trace = _load_trace_data(large_run, None, "speed", 30_000)
+    full_range = trace.scalar_range()
+    read_rows = []
+
+    def scalars(rows):
+        read_rows.extend(rows.ravel())
+        assert rows.size * len(trace.columns) <= 256 * 1024
+        return np.broadcast_to(rows, (rows.size, len(trace.columns)))
+
+    monkeypatch.setattr(trace, "scalars", scalars)
+    trace.history_lengths = np.full_like(trace.history_lengths, 23)
+    assert trace.scalar_range() == (0.0, 22.0)
+    np.testing.assert_array_equal(read_rows, np.arange(23))
+    assert 0 < full_range[0] < full_range[1]
+
+
+@pytest.fixture
+def research_script(monkeypatch):
+    calls = []
+    monkeypatch.setattr(visualization, "animate_ions", lambda run, **options: calls.append((run, options)))
+    script = runpy.run_path(str(SOURCE / "misc_scripts/animate_ions.py"))
+    return script["main"], calls
+
+
+@pytest.mark.parametrize(("args", "fps", "resolution", "frame"), [
+    ([], 60, None, None),
+    (["--output", "trace.mp4"], 120, (3840, 2160), None),
+    (["--output", "trace.mp4", "--resolution", "1920", "1080", "--fps", "60"], 60, [1920, 1080], None),
+    (["--output", "preview.png", "--frame", "35"], 60, None, 35),
+])
+def test_research_script_invocation_defaults(research_script, args, fps, resolution, frame):
+    main, calls = research_script
+    main(["test-field", "core", "seeded", *args])
+    (run, options), = calls
+    assert run == StagePaths("test-field", "core", "seeded")
+    assert options == dict(
+        particle_ids=None, color="energy", cmap="UIUC", color_range=(0, 20), max_particles=30000,
+        marker_size=4, history="none", history_length=24, frame_stride=2, fps=fps, resolution=resolution,
+        output=Path(args[1]) if args else None, frame=frame, wire_alpha=0.3, show_compass=True,
+        label_ports=True, port_file=Path("input_files/HIDRA_ports.csv"),
+    )
+
+
+def test_research_script_overrides(research_script, tmp_path):
+    main, calls = research_script
+    ids = ["test-field", "core", "seeded"]
+    main([*ids, "--output-root", str(tmp_path), "--vmin", "1", "--vmax", "100",
+          "--max-particles", "50000", "--ids", "12", "2", "--history", "path", "--history-length", "128",
+          "--marker-size", "3", "--stride", "4", "--wire-alpha", "0.15", "--cmap", "viridis",
+          "--no-compass", "--no-label-ports", "--port-file", "other.csv"])
+    (run, options), = calls
+    assert run == StagePaths(*ids, output_root=tmp_path)
+    assert options == dict(
+        particle_ids=[12, 2], color="energy", cmap="viridis", color_range=(1, 100), max_particles=50000,
+        marker_size=3, history="path", history_length=128, frame_stride=4, fps=60, resolution=None,
+        output=None, frame=None, wire_alpha=0.15, show_compass=False, label_ports=False,
+        port_file=Path("other.csv"),
+    )
+    main([*ids, "--color", "speed", "--no-ports"])
+    _, options = calls[-1]
+    assert options["port_file"] is None and not options["label_ports"]
+    assert options["color"] == "speed" and options["color_range"] is None
+
+
+@pytest.mark.parametrize("args", [
+    ["--output", "preview.png"], ["--output", "trace.mp4", "--frame", "1"],
+    ["--frame", "1"], ["--output", "trace.gif"], ["--no-ports", "--port-file", "p.csv"],
+    ["--color", "solid", "--vmin", "1"], ["--color", "speed", "--vmax", "1"],
+])
+def test_research_script_rejects_incompatible_arguments(research_script, args):
+    main, calls = research_script
+    with pytest.raises(SystemExit, match="^2$"):
+        main(["test-field", "core", "seeded", *args])
+    assert not calls
+
+
+def test_research_script_help(research_script, capsys):
+    main, _ = research_script
+    with pytest.raises(SystemExit, match="^0$"):
+        main(["--help"])
+    help_text = capsys.readouterr().out
+    assert "MAGNETIC_ID PROFILE_ID TRANSPORT_ID" in help_text
+    assert "--compass | --no-compass" in help_text and "--max-particles" in help_text
 
 
 def test_import_and_missing_extras_in_headless_process(transport_run, tmp_path):
@@ -254,8 +558,13 @@ class BlockGraphics(importlib.abc.MetaPathFinder):
 
 blocker = BlockGraphics()
 sys.meta_path.insert(0, blocker)
+from matplotlib import colormaps
+registry = set(colormaps)
+from illiad.colors import UIUC, UIUC_CMAP
 from illiad.visualization import animate_ions
 from illiad.stages import StagePaths
+assert set(colormaps) == registry
+assert UIUC['il_blue'] == '#13294B' and UIUC_CMAP.N == 256
 run = StagePaths('test-field', 'core', 'seeded', output_root=Path(sys.argv[1]))
 blocker.allowed_requests = True
 for operation, extra in (

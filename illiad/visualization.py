@@ -1,6 +1,7 @@
 """Interactive playback and PNG/MP4 exports for completed ion transport runs."""
 
 from contextlib import closing, suppress
+from dataclasses import dataclass
 import logging
 from math import isfinite
 from numbers import Integral, Real
@@ -9,16 +10,21 @@ import subprocess
 from tempfile import NamedTemporaryFile, TemporaryFile
 
 import numpy as np
+from matplotlib import colormaps
+from matplotlib.colors import Colormap, to_rgba
 
 from ._visualization_data import (
-    HISTORY_LIMIT, PARTICLE_LIMIT, PATH_LIMIT, SCALAR_UNITS,
-    _frame_indices, _load_trace_data, _port_outline, _vessel_lines,
+    SCALAR_UNITS, _compass_rose_lines, _frame_indices, _load_trace_data,
+    _port_label_positions, _port_outline, _vessel_lines,
 )
 from ._wall_display import load_hidra_port_records
+from .colors import UIUC_CMAP
 
 __all__ = ["animate_ions"]
 
 _LOG = logging.getLogger(__name__)
+_WIRE_ALPHA = 128 / 255
+_BACKGROUND = "#131d2a"
 
 
 def _integer(value, label, minimum):
@@ -26,6 +32,41 @@ def _integer(value, label, minimum):
             or value < minimum):
         raise ValueError(f"{label} must be an integer >= {minimum}")
     return int(value)
+
+
+def _finite_real(value):
+    return isinstance(value, Real) and not isinstance(value, (bool, np.bool_)) and isfinite(value)
+
+
+def _resolve_cmap(cmap):
+    if isinstance(cmap, Colormap):
+        return cmap
+    if isinstance(cmap, str):
+        if cmap == "UIUC":
+            return UIUC_CMAP
+        if cmap in colormaps:
+            return colormaps[cmap]
+    raise ValueError(f"Invalid cmap {cmap!r}. Use 'UIUC', a registered Matplotlib name, or a Colormap object.")
+
+
+@dataclass(frozen=True)
+class _SceneOptions:
+    history: str
+    length: int
+    port_file: str | Path | None
+    color_range: tuple[float, float] | None
+    cmap: Colormap | None
+    cmap_min: float
+    marker_size: float
+    wire_alpha: float
+    show_compass: bool
+    label_ports: bool
+
+
+def _add_scene_label(subplot, text, position, font_size):
+    subplot.add_text(text, font_size=font_size, face_color="#F5F7FA",
+                     outline_color=_BACKGROUND, outline_thickness=0.15,
+                     screen_space=True, offset=tuple(position), name=text)
 
 
 def _graphics_figure(canvas, size, radius):
@@ -51,31 +92,37 @@ def _graphics_figure(canvas, size, radius):
 class _IonScene:
     """Keep the slider prototype's scatter and benchmark paths in one scene."""
 
-    def __init__(self, figure, trace, history, length, port_file, color_range):
-        from matplotlib import colormaps
-
+    def __init__(self, figure, trace, options, size):
         self.trace = trace
-        self.history = history
-        self.length = length
-        self.normalization = color_range
-        self.cmap = colormaps["plasma"]
+        self.options = options
+        history, length = options.history, options.length
         self.subplot = figure[0, 0]
         subplot = self.subplot
-        subplot.background_color = ("#131d2a",)
+        subplot.background_color = (_BACKGROUND,)
         subplot.toolbar = False
 
         major, minor = trace.major_radius, trace.minor_radius
+        # Keep annotations readable when a high-resolution export is scaled to fit a display.
+        label_scale = max(1.0, min(size[0] / 1280, size[1] / 720))
         wire = [curve.astype(np.float32) for curve in _vessel_lines(major, minor)]
-        subplot.add_line_collection(wire, colors="#718da880", thickness=0.9)
-        if port_file is not None:
+        subplot.add_line_collection(wire, colors=to_rgba("#718da8", options.wire_alpha), thickness=0.9)
+        if options.port_file is not None:
             try:
-                ports = load_hidra_port_records(port_file)
+                ports = load_hidra_port_records(options.port_file)
             except FileNotFoundError:
-                _LOG.warning("HIDRA port CSV unavailable at %s. Showing the vessel without port outlines.", port_file)
+                _LOG.warning("HIDRA port CSV unavailable at %s. Port outlines and labels are omitted.",
+                             options.port_file)
             else:
                 if ports:
                     outlines = [_port_outline(port, major, minor).astype(np.float32) for port in ports]
                     subplot.add_line_collection(outlines, colors="#8ccdb9", thickness=1.3)
+                    if options.label_ports:
+                        for text, position in _port_label_positions(ports, major, minor):
+                            _add_scene_label(subplot, text, position, 16 * label_scale)
+        if options.show_compass:
+            lines, position = _compass_rose_lines(minor)
+            subplot.add_line_collection(lines, colors="#f5f7facc", thickness=2 * label_scale)
+            _add_scene_label(subplot, "N", position, 18 * label_scale)
 
         count = len(trace.columns)
         self.points = np.zeros((count, 3), dtype=np.float32)
@@ -85,7 +132,7 @@ class _IonScene:
         if trace.color == "particle":
             hue = np.remainder(trace.particle_ids * 0.61803398875, 1)
             self.base_colors[:] = colormaps["hsv"](hue)
-        self.markers = subplot.add_scatter(self.points, sizes=8, colors=self.base_colors,
+        self.markers = subplot.add_scatter(self.points, sizes=options.marker_size, colors=self.base_colors,
                                            edge_width=0, mode="simple", name="Active particles")
 
         if history != "none":
@@ -93,7 +140,7 @@ class _IonScene:
             self.history_colors = np.zeros((length, count, 4), dtype=np.float32)
             if history == "trail":
                 self.trail = subplot.add_scatter(
-                    self.history_points.reshape(-1, 3), sizes=4,
+                    self.history_points.reshape(-1, 3), sizes=options.marker_size / 2,
                     colors=self.history_colors.reshape(-1, 4), edge_width=0,
                     mode="simple", name="Fading trails",
                 )
@@ -106,21 +153,22 @@ class _IonScene:
 
     @property
     def scale_label(self):
-        if self.normalization is None:
+        if self.options.color_range is None:
             return ""
-        low, high = self.normalization
+        low, high = self.options.color_range
         unit = SCALAR_UNITS[self.trace.color]
-        return f"{self.trace.color.capitalize()} {low:.4g}–{high:.4g} {unit} (purple to yellow)"
+        return f"{self.trace.color.capitalize()} {low:.4g}–{high:.4g} {unit} ({self.options.cmap.name})"
 
     def _colors_at(self, rows):
-        if self.normalization is None:
+        options = self.options
+        if options.color_range is None:
             return self.base_colors
-        low, high = self.normalization
+        low, high = options.color_range
         values = self.trace.scalars(rows)
         if not np.isfinite(values).all():
             raise ValueError("Selected saved velocities yield nonfinite speed or kinetic energy")
         normalized = np.clip((values - low) / (high - low), 0, 1) if high > low else 0.5
-        return self.cmap(0.20 + 0.80 * normalized)
+        return options.cmap(options.cmap_min + (1 - options.cmap_min) * normalized)
 
     def update(self, frame):
         trace = self.trace
@@ -132,15 +180,16 @@ class _IonScene:
         self.markers.data[:] = self.points
         self.markers.colors[:] = self.colors
 
-        if self.history != "none":
-            points, rows, valid = trace.history(frame, self.length)
+        history, length = self.options.history, self.options.length
+        if history != "none":
+            points, rows, valid = trace.history(frame, length)
             self.history_points[:] = points
             if not np.isfinite(self.history_points).all():
                 raise ValueError(f"Nonfinite selected history at saved frame {frame}")
             self.history_colors[:] = self._colors_at(rows)
-            if self.history == "trail":
+            if history == "trail":
                 # Fade by age in saved levels so a lost particle's trail recedes.
-                fade = np.maximum(0, 1 - (frame - rows) / self.length)
+                fade = np.maximum(0, 1 - (frame - rows) / length)
                 self.history_colors[..., 3] = 0.70 * valid * fade
                 self.trail.data[:] = self.history_points.reshape(-1, 3)
                 self.trail.colors[:] = self.history_colors.reshape(-1, 4)
@@ -152,14 +201,12 @@ class _IonScene:
                     line.colors[:] = rgba
 
         title = f"Frame {frame}/{len(trace.steps)-1}  |  tₓ {trace.time_s[frame]:.4g} s"
-        if self.normalization is not None:
-            title += f"  |  tᵥ {trace.velocity_time_s[frame]:.4g} s"
-            low, high = self.normalization
-            title += f"  |  {low:.3g}–{high:.3g} {SCALAR_UNITS[trace.color]}"
+        if self.options.color_range is not None:
+            title += f"  |  tᵥ {trace.velocity_time_s[frame]:.4g} s  |  {self.scale_label}"
         self.subplot.title = title
 
 
-def _play(trace, frames, fps, size, history, length, port_file, color_range, status):
+def _play(trace, frames, fps, size, options, status):
     try:
         from PySide6 import QtCore, QtWidgets
         from rendercanvas.qt import QRenderWidget
@@ -184,10 +231,10 @@ def _play(trace, frames, fps, size, history, length, port_file, color_range, sta
     timer = QtCore.QTimer(window)
     try:
         figure = _graphics_figure(canvas, size, trace.major_radius + trace.minor_radius)
-        scene = _IonScene(figure, trace, history, length, port_file, color_range)
+        scene = _IonScene(figure, trace, options, size)
         root = QtWidgets.QVBoxLayout(window)
         root.addWidget(canvas, stretch=1)
-        root.addWidget(QtWidgets.QLabel("  |  ".join(filter(None, (status, scene.scale_label)))))
+        root.addWidget(QtWidgets.QLabel(status))
         slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
         slider.setRange(0, len(frames) - 1)
         root.addWidget(slider)
@@ -311,7 +358,7 @@ def _write_movie(encoder, path, size, fps, images):
         raise RuntimeError(f"Decoded MP4 size {metadata['size']} does not match requested {size}")
 
 
-def _export(trace, frames, fps, size, output, history, length, port_file, color_range):
+def _export(trace, frames, fps, size, output, options):
     encoder = _encoder() if output.suffix.lower() == ".mp4" else None
     try:
         from rendercanvas.offscreen import RenderCanvas
@@ -325,7 +372,7 @@ def _export(trace, frames, fps, size, output, history, length, port_file, color_
         canvas = RenderCanvas(size=size, pixel_ratio=1)
         try:
             figure = _graphics_figure(canvas, size, trace.major_radius + trace.minor_radius)
-            scene = _IonScene(figure, trace, history, length, port_file, color_range)
+            scene = _IonScene(figure, trace, options, size)
             if scene.scale_label:
                 _LOG.info("%s", scene.scale_label)
             figure[0, 0].title.font_size = min(max(16, size[1] / 52), max(4, size[0] / 34))
@@ -370,16 +417,24 @@ def _export(trace, frames, fps, size, output, history, length, port_file, color_
 
 def animate_ions(run, *, particle_ids=None, color="solid", history="trail", history_length=24,
                  frame=None, frame_stride=1, fps=30, resolution=None, output=None,
-                 port_file="input_files/HIDRA_ports.csv", color_range=None):
+                 port_file="input_files/HIDRA_ports.csv", color_range=None, cmap="plasma",
+                 marker_size=8, max_particles=None, max_history_samples=131_072,
+                 show_compass=False, label_ports=False, wire_alpha=_WIRE_ALPHA):
     """View a completed transport run or export a PNG/MP4 using fastplotlib.
 
     Select original particle IDs, or display up to 64 evenly sampled tracked
-    columns by default. Explicit selections are capped at 512 (128 with
-    connected paths). History is "trail", "path" or "none". Its length is
-    measured in saved levels, independent of the playback stride.
+    columns by default. Set max_particles to change the automatic count and
+    cap explicit selections. History is "trail", "path" or "none". Its length
+    is measured in saved levels, and its capacity is max_history_samples
+    across all selected particles. Each connected path has its own graphic.
     Use color="solid", "particle", "speed" (km/s) or "energy" (eV). The scalar
-    range is fixed for the session and can be overridden with (low, high).
-    Pass port_file=None to omit the approximate HIDRA port outlines.
+    range is fixed for the session. Values outside (low, high) are clipped.
+    Scalar cmap accepts a Matplotlib name, a Colormap or "UIUC". The default
+    "plasma" name retains its historical 0.20–1.00 portion.
+    marker_size controls current markers in pixels. wire_alpha controls the
+    vessel wireframe. Enable show_compass for the historical HIDRA north
+    marker and label_ports for RLP and HIDRA-MAT. Pass port_file=None to
+    omit the approximate HIDRA port outlines and labels.
 
     frame is a zero-based saved index required for PNG export. Interactive
     playback and MP4 include the final saved level even when frame_stride
@@ -395,11 +450,16 @@ def animate_ions(run, *, particle_ids=None, color="solid", history="trail", hist
         raise ValueError("color must be 'solid', 'particle', 'speed' or 'energy'")
     if history not in ("trail", "path", "none"):
         raise ValueError("history must be 'trail', 'path' or 'none'")
-    length = _integer(history_length, "history_length", 1)
-    if length > HISTORY_LIMIT or (history == "path" and length < 2):
-        raise ValueError(f"history_length must be at most {HISTORY_LIMIT} and at least 2 for paths")
+    length = _integer(history_length, "history_length", 2 if history == "path" else 1)
+    if max_particles is not None:
+        max_particles = _integer(max_particles, "max_particles", 1)
+    max_history_samples = _integer(max_history_samples, "max_history_samples", 1)
+    if not _finite_real(marker_size) or marker_size <= 0:
+        raise ValueError("marker_size must be a finite positive number")
+    if not _finite_real(wire_alpha) or not 0 <= wire_alpha <= 1:
+        raise ValueError("wire_alpha must be a finite number between 0 and 1")
     stride = _integer(frame_stride, "frame_stride", 1)
-    if isinstance(fps, (bool, np.bool_)) or not isinstance(fps, Real) or not isfinite(fps) or fps <= 0:
+    if not _finite_real(fps) or fps <= 0:
         raise ValueError("fps must be a finite positive number")
     fps = float(fps)
     output = Path(output).absolute() if output is not None else None
@@ -420,14 +480,30 @@ def animate_ions(run, *, particle_ids=None, color="solid", history="trail", hist
     if color_range is not None:
         try:
             low, high = color_range
-            if color not in SCALAR_UNITS or not (isfinite(low) and isfinite(high) and 0 <= low < high):
+            if color not in SCALAR_UNITS or not (_finite_real(low) and _finite_real(high) and 0 <= low < high):
                 raise ValueError
             color_range = float(low), float(high)
         except (TypeError, ValueError) as exc:
             raise ValueError("color_range requires speed/energy and finite 0 <= low < high in color units") from exc
 
-    limit = PATH_LIMIT if history == "path" else PARTICLE_LIMIT
-    trace = _load_trace_data(run, particle_ids, color, limit)
+    scalar = color in SCALAR_UNITS
+    color_map = _resolve_cmap(cmap) if scalar else None
+    cmap_min = 0.20 if scalar and isinstance(cmap, str) and cmap == "plasma" else 0.0
+    trace = _load_trace_data(run, particle_ids, color, max_particles)
+    count = len(trace.columns)
+    status = (f"Particles {count:,} selected / {trace.positions.shape[1]:,} tracked / "
+              f"{trace.population:,} simulated  |  History {history}")
+    if history != "none":
+        samples = count * length
+        if samples > max_history_samples:
+            raise ValueError(f"{count:,} particles with history='{history}' and history_length={length} "
+                             f"require {samples:,} history samples. Increase max_history_samples "
+                             f"from {max_history_samples:,} to at least {samples:,}, shorten history, "
+                             "or use history='none'.")
+        status += f" ({samples:,} samples"
+        if history == "path":
+            status += f", {count:,} line graphics"
+        status += ")"
     if frame is not None:
         frame = _integer(frame, "frame", 0)
         if frame >= len(trace.steps):
@@ -435,10 +511,11 @@ def animate_ions(run, *, particle_ids=None, color="solid", history="trail", hist
         frames = (frame,)
     else:
         frames = _frame_indices(len(trace.steps), stride)
-    if color in SCALAR_UNITS and color_range is None:
+    if scalar and color_range is None:
         color_range = trace.scalar_range()
-    status = f"Showing {len(trace.columns)} of {trace.positions.shape[1]} tracked particles"
+    options = _SceneOptions(history, length, port_file, color_range, color_map, cmap_min,
+                            float(marker_size), float(wire_alpha), show_compass, label_ports)
     _LOG.info("%s", status)
     if output is None:
-        return _play(trace, frames, fps, size, history, length, port_file, color_range, status)
-    return _export(trace, frames, fps, size, output, history, length, port_file, color_range)
+        return _play(trace, frames, fps, size, options, status)
+    return _export(trace, frames, fps, size, output, options)
