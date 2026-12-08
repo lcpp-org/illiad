@@ -292,10 +292,17 @@ Use the completed run's actual stage identifiers and, if applicable,
 source distribution. See the [trajectory visualization API](docs/PUBLIC_API.md#trajectory-visualization)
 for scalar colors, particle selection, and selected-frame PNG export.
 
+Pass `show_deposition=True` to retain deposited markers at their stored
+first-outside positions. Energy coloring uses the color for 0 eV as a
+display convention. The pattern shows impacts from the selected tracked
+particles and can differ from the quantitative wall-deposition histogram.
+The Python API defaults to `show_deposition=False`.
+
 The source checkout also includes [a research script](misc_scripts/animate_ions.py)
 with UIUC energy coloring over 0–20 eV, up to 30,000 tracked particles,
-and HIDRA orientation labels. Run it with ILLIAD and the viewer extra
-installed.
+and HIDRA orientation labels. The script enables deposition by default.
+Use `--deposition` to enable it explicitly or `--no-deposition` to hide
+markers after impact. Run it with ILLIAD and the viewer extra installed.
 
 ```bash
 python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID
