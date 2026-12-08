@@ -6,6 +6,9 @@ import os as os
 from illiad.utilities.coordtrans import XYZ_to_RTP2
 import logging
 
+from .._hidra_calibration import FITTED_ERROR_XYZ_T
+from .._magnetic_basis import mesh_multiplier
+
 import torch
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 #device = torch.device('cpu')
@@ -58,14 +61,8 @@ class TorchMesh:
         self.value = None
         self.periodicity: np.int32[:]
 
-        self.errField: np.bool
-        self.err_mag = 0.0 #1.5654e-4 # [Tesla]
-        self.err_dir = 0.0 #271.5 * np.pi/180 # [radians]
-        self.cos_err_dir = 1.0 #np.cos(self.err_dir)
-        self.sin_err_dir = 0.0 #np.sin(self.err_dir)
-        self.xerr_adder = 0.0
-        self.yerr_adder = 0.0
-        self.err_adder = np.array([self.xerr_adder, self.yerr_adder, 0.0], dtype=np.float64).T
+        self.errField = False
+        self.err_adder = torch.zeros(3, dtype=torch.float64, device=device)
 
         self.att_mult = 1.0
 
@@ -91,20 +88,7 @@ class TorchMesh:
         if Bx_.shape != By_.shape or Bx_.shape != Bz_.shape:
             print("INPUT ARRAY DIMENSIONS DO NOT MATCH!!")
         else:
-            # check the attenuation multiplier
-            if att_mult =='default_toroidal':
-                att_mult = 0.9448
-            elif att_mult =='default_poloidal':
-                att_mult = -0.955 * 0.9448
-            elif att_mult =='default_poloidal_rev':
-                att_mult = 0.955 * 0.9448
-            elif isinstance(att_mult, float):
-                att_mult = att_mult
-            else:
-                print(f"{self}: ATT_MULT IS NOT A FLOAT OR DEFAULT VALUE!!")
-                att_mult = 1.0
-
-            total_mult = att_mult * coilCurrent
+            total_mult = mesh_multiplier(att_mult, coilCurrent)
             self.nr, self.ntheta, self.nphi = Bx_.shape
             self.periodicity = period_
             self.B = torch.as_tensor(np.multiply(np.moveaxis(array, 0, -1), total_mult, dtype=np.float64, order="C"),
@@ -164,29 +148,18 @@ class TorchMesh:
         Raises:
             ValueError: If the input array dimensions do not match the mesh field dimensions.
         """
-        array = np.load(file_path, mmap_mode="r")
+        array = file_path if isinstance(file_path, np.ndarray) else np.load(file_path, mmap_mode="r")
         Bx_, By_, Bz_ = array
 
         if Bx_.shape != self.Bx.shape or By_.shape != self.By.shape or Bz_.shape != self.Bz.shape:
             print("INPUT ARRAY DIMENSIONS DO NOT MATCH!!")
         else:
-            # check the attenuation multiplier
-            if att_mult =='default_toroidal':
-                att_mult = 0.9448
-            elif att_mult =='default_helical':
-                att_mult = -0.955 * 0.9448
-            elif att_mult =='default_helical_rev':
-                att_mult = 0.955 * 0.9448
-            elif isinstance(att_mult, float):
-                att_mult = att_mult
-            else:
-                print(f"{self}: ATT_MULT IS NOT A FLOAT OR DEFAULT VALUE!!")
-                att_mult = 1.0
-
-            total_mult = att_mult * coilCurrent
+            total_mult = mesh_multiplier(att_mult, coilCurrent)
 
             self.B += torch.as_tensor(np.multiply(np.moveaxis(array, 0, -1), total_mult, dtype=np.float64, order="C"),
                                         dtype=torch.float64, device=device)
+            if not torch.isfinite(self.B).all():
+                raise FloatingPointError("Nonfinite field after magnetic basis addition")
 
     def loadScalarField(self, file_path, period_=np.array([0, 1, 1], dtype=np.int32), att_mult=1.0):
         """Loads a scalar field from a file and sets mesh properties.
@@ -238,25 +211,10 @@ class TorchMesh:
         self.dtheta = torch.tensor(self.dtheta, dtype=torch.float64).to(device)
         self.dphi = torch.tensor(self.dphi, dtype=torch.float64).to(device)
 
-    def setErrorField(self, err_mag=1.5654e-4, err_dir=271.5*np.pi/180):
-        """Sets the magnitude and direction of the non-periodic error field.
-
-        The direction is measured from phi_c=0 (i.e., 18 degrees clockwise from the South Split).
-        Also computes and stores the cosine and sine of the error direction for efficient interpolation.
-
-        Args:
-            err_mag (float, optional): Magnitude of the error field. Defaults to 1.5654e-4.
-            err_dir (float, optional): Direction of the error field in radians. Defaults to 271.5*np.pi/180.
-        """
-        self.errField = True
-        self.err_mag = err_mag
-        self.err_dir = err_dir
-        self.cos_err_dir = np.cos(err_dir)
-        self.sin_err_dir = np.sin(err_dir)
-        self.xerr_adder = self.err_mag * self.cos_err_dir
-        self.yerr_adder = -1 * self.err_mag * self.sin_err_dir
-        self.err_adder = np.array([self.xerr_adder, self.yerr_adder, 0.0], dtype=np.float64).T
-        self.err_adder = torch.tensor(self.err_adder, dtype=torch.float64).to(device)
+    def setErrorField(self, xyz_t=FITTED_ERROR_XYZ_T):
+        """Set a uniform laboratory-frame Cartesian error vector in tesla."""
+        self.err_adder = torch.tensor(xyz_t, dtype=torch.float64, device=device)
+        self.errField = any(xyz_t)
 
     def rot_vecXYZ_byPHI(self, vec_XYZ, delta_phi):
         """

@@ -170,6 +170,15 @@ The v2 command writes indexed NumPy planes, plots, a log and a manifest to
 launch surfaces and detected LCFS. See the
 [magnetic stage contract](docs/IO_ARCHITECTURE.md#running-and-reading-a-magnetic-stage).
 
+Set operating currents in kA and choose each coil's unsigned gain and polarity
+independently. The vertical basis is optional at zero vertical current. Bare
+NPY bases use the positive 1000 A reference convention. A JSON sidecar can
+declare a different signed reference current in amperes. Enabling
+`ENABLE_ERRFIELD` supplies the measured HIDRA gains and the uniform
+laboratory-frame Cartesian error vector as defaults. A horizontal error
+component breaks the physical field's sector symmetry. The coil bases still
+use the stored sector. [Magnetic inputs and basis metadata](docs/IO_ARCHITECTURE.md#magnetic-analysis)
+
 ### 2. Reconstruct a profile and generate fields
 
 Use the same `ANALYSIS.NAME` as the completed magnetic stage. Give the profile

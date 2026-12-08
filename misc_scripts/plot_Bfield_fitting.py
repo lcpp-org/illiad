@@ -14,6 +14,7 @@ from functools import partial
 from scipy.optimize import curve_fit, least_squares
 
 from pathlib import Path
+from illiad._hidra_calibration import horizontal_error_xyz
 from illiad.mesh import Mesh
 from illiad.utilities.coordtrans import RTP_XYZ_JAC
 
@@ -32,13 +33,11 @@ def main():
     ## DEFINE MESH AND LOAD FIELDS
     # Load Toroidal Field Coils
     b_TCoils = Mesh(R0=0.72, a=0.19)
-    b_TCoils.loadCartesianField('input_files/It486_Ih000_Iv000_1p000_1p000.npy', errField=True, att_mult=1.0)
-    b_TCoils.set_nonPer_errField(err_mag=0.0, err_dir=0.0)
+    b_TCoils.loadCartesianField('input_files/It486_Ih000_Iv000_1p000_1p000.npy', att_mult=1.0)
     b_TCoils.att_mult = 1.0
     # Load Helical Field Coils
     b_HCoils = Mesh(R0=0.72, a=0.19)
-    b_HCoils.loadCartesianField('input_files/It000_Ih900_Iv000_1p000_1p000.npy', errField=True, att_mult=1.0)
-    b_HCoils.set_nonPer_errField(err_mag=0.0, err_dir=0.0)
+    b_HCoils.loadCartesianField('input_files/It000_Ih900_Iv000_1p000_1p000.npy', att_mult=1.0)
     b_HCoils.att_mult = 1.0
 
 
@@ -49,11 +48,9 @@ def main():
         phi_radians = (phi_deg+a_phi)*np.pi/180.
         point = np.array([assumed_rad, assumed_theta, phi_radians])
 
-        b_TCoils.set_nonPer_errField(err_mag=errMag, err_dir=errDir)
-        b_HCoils.set_nonPer_errField(err_mag=errMag, err_dir=errDir)
-
         B_xyz = b_TCoils.interpField(point, Cart=False)[0] * torMult
         B_xyz += b_HCoils.interpField(point, Cart=False)[0] * helMult
+        B_xyz += horizontal_error_xyz(errMag, errDir)
 
         B_rtp = RTP_XYZ_JAC(point, B_xyz) # Br, Bpol, Btor
 
@@ -65,9 +62,7 @@ def main():
         b_norm = np.zeros(N)
 
         # manually add the error field as a Cartesian perturbation to the Bfield at each point, to avoid scaling by torMult & helMult
-        xerr_adder = errMag * np.cos(errDir)
-        yerr_adder = -errMag * np.sin(errDir)
-        err_adder = np.array([xerr_adder, yerr_adder, 0.0]).T
+        err_adder = horizontal_error_xyz(errMag, errDir)
 
         for i in range(N):
             phi = independents[i, 1]

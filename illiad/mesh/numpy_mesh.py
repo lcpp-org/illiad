@@ -4,6 +4,11 @@ import numpy as np
 import os as os
 from illiad.utilities.coordtrans import XYZ_to_RTP
 
+from .._hidra_calibration import (
+    FITTED_ERROR_DIRECTION_DEG, FITTED_ERROR_MAGNITUDE_T, FITTED_ERROR_XYZ_T, horizontal_error_xyz,
+)
+from .._magnetic_basis import mesh_multiplier
+
 
 class Mesh:
     """
@@ -52,18 +57,8 @@ class Mesh:
         self.value: np.float64[:][:][:]
         self.periodicity: np.int32[:]
 
-        self.errField: np.bool
-        # self.err_mag = 2.828427E-4 * 1.2
-        # self.err_dir = 270.* np.pi/180
-        # self.cos_err_dir = np.cos(self.err_dir)
-        # self.sin_err_dir = np.sin(self.err_dir)
-        self.err_mag = 0.0 #1.5654e-4 # [Tesla]
-        self.err_dir = 0.0 #271.5 * np.pi/180 # [radians]
-        self.cos_err_dir = 1.0 #np.cos(self.err_dir)
-        self.sin_err_dir = 0.0 #np.sin(self.err_dir)
-        self.xerr_adder = 0.0
-        self.yerr_adder = 0.0
-        self.err_adder = np.array([self.xerr_adder, self.yerr_adder, 0.0], dtype=np.float64)
+        self.errField = False
+        self.err_adder = np.zeros(3, dtype=np.float64)
 
         self.att_mult = 1.0
 
@@ -83,35 +78,18 @@ class Mesh:
         Raises:
             ValueError: If the input array dimensions do not match.
         """
-        Bx_, By_, Bz_ = np.load(file_path)
+        Bx_, By_, Bz_ = file_path if isinstance(file_path, np.ndarray) else np.load(file_path)
 
         if Bx_.shape != By_.shape or Bx_.shape != Bz_.shape:
             print("INPUT ARRAY DIMENSIONS DO NOT MATCH!!")
         else:
-            # check the attenuation multiplier
-            if att_mult =='default_toroidal':
-                att_mult = 0.9448
-            elif att_mult =='default_poloidal':
-                att_mult = -0.955 * 0.9448
-            elif att_mult =='default_poloidal_rev':
-                att_mult = 0.955 * 0.9448
-            elif att_mult =='ideal_toroidal':
-                att_mult = 1.0
-            elif att_mult =='ideal_poloidal':
-                att_mult = -1.0
-            elif isinstance(att_mult, float):
-                att_mult = att_mult
-            else:
-                print(f"{self}: ATT_MULT IS NOT A FLOAT OR DEFAULT VALUE!!")
-                att_mult = 1.0
-
-            total_mult = att_mult * coilCurrent
+            total_mult = mesh_multiplier(att_mult, coilCurrent)
             self.nr, self.ntheta, self.nphi = Bx_.shape
             self.periodicity = period
             #self.att_mult = att_mult
-            self.Bx = Bx_ * total_mult
-            self.By = By_ * total_mult
-            self.Bz = Bz_ * total_mult
+            self.Bx = np.multiply(Bx_, total_mult, dtype=np.float64)
+            self.By = np.multiply(By_, total_mult, dtype=np.float64)
+            self.Bz = np.multiply(Bz_, total_mult, dtype=np.float64)
             self.errField = errField
 
             # r periodicity
@@ -160,71 +138,25 @@ class Mesh:
         Raises:
             ValueError: If the input array dimensions do not match the mesh field dimensions.
         """
-        Bx_, By_, Bz_ = np.load(file_path)
+        Bx_, By_, Bz_ = file_path if isinstance(file_path, np.ndarray) else np.load(file_path)
 
         if Bx_.shape != self.Bx.shape or By_.shape != self.By.shape or Bz_.shape != self.Bz.shape:
             print("INPUT ARRAY DIMENSIONS DO NOT MATCH!!")
         else:
-            # check the attenuation multiplier
-            if att_mult =='default_toroidal':
-                att_mult = 0.9448
-            elif att_mult =='default_helical':
-                att_mult = -0.955 * 0.9448
-            elif att_mult =='default_helical_rev':
-                att_mult = 0.955 * 0.9448
-            elif att_mult =='ideal_toroidal':
-                att_mult = 1.0
-            elif att_mult =='ideal_poloidal':
-                att_mult = -1.0
-            elif isinstance(att_mult, float):
-                att_mult = att_mult
-            else:
-                print(f"{self}: ATT_MULT IS NOT A FLOAT OR DEFAULT VALUE!!")
-                att_mult = 1.0
+            total_mult = mesh_multiplier(att_mult, coilCurrent)
 
-            total_mult = att_mult * coilCurrent
+            self.Bx += np.multiply(Bx_, total_mult, dtype=np.float64)
+            self.By += np.multiply(By_, total_mult, dtype=np.float64)
+            self.Bz += np.multiply(Bz_, total_mult, dtype=np.float64)
 
-            self.Bx += (Bx_ * total_mult)
-            self.By += (By_ * total_mult)
-            self.Bz += (Bz_ * total_mult)
+    def setErrorField(self, xyz_t=FITTED_ERROR_XYZ_T):
+        """Set a uniform laboratory-frame Cartesian error vector in tesla."""
+        self.err_adder = np.array(xyz_t, dtype=np.float64)
+        self.errField = bool(np.any(self.err_adder))
 
-    def setErrorField(self, mag=1.5654e-4, dir_deg=271.5*np.pi/180):
-        """Sets the magnitude and direction of the non-periodic error field.
-
-        The direction is measured from phi_c=0 (i.e., 18 degrees clockwise from the South Split).
-        Also computes and stores the cosine and sine of the error direction for efficient interpolation.
-
-        Args:
-            err_mag (float, optional): Magnitude of the error field. Defaults to 1.5654e-4.
-            err_dir (float, optional): Direction of the error field in radians. Defaults to 271.5*np.pi/180.
-        """
-        self.err_mag = mag
-        self.err_dir = dir_deg
-        self.cos_err_dir = np.cos(dir_deg)
-        self.sin_err_dir = np.sin(dir_deg)
-        self.xerr_adder = self.err_mag * self.cos_err_dir
-        self.yerr_adder = -1 * self.err_mag * self.sin_err_dir
-        self.err_adder = np.array([self.xerr_adder, self.yerr_adder, 0.0], dtype=np.float64).T
-        #self.err_adder = torch.tensor(self.err_adder, dtype=torch.float64).to(device)
-
-
-    def set_nonPer_errField(self, err_mag=1.5654e-4, err_dir=271.5*np.pi/180):
-        """Sets the magnitude and direction of the non-periodic error field.
-
-        The direction is measured from phi_c=0 (i.e., 18 degrees clockwise from the South Split).
-        Also computes and stores the cosine and sine of the error direction for efficient interpolation.
-
-        Args:
-            err_mag (float, optional): Magnitude of the error field. Defaults to 1.5654e-4.
-            err_dir (float, optional): Direction of the error field in radians. Defaults to 271.5*np.pi/180.
-        """
-        self.err_mag = err_mag
-        self.err_dir = err_dir
-        self.cos_err_dir = np.cos(err_dir)
-        self.sin_err_dir = np.sin(err_dir)
-        self.xerr_adder = self.err_mag * self.cos_err_dir
-        self.yerr_adder = -1 * self.err_mag * self.sin_err_dir
-        self.err_adder = np.array([self.xerr_adder, self.yerr_adder, 0.0], dtype=np.float64)
+    def set_nonPer_errField(self, err_mag=FITTED_ERROR_MAGNITUDE_T, err_dir=FITTED_ERROR_DIRECTION_DEG*np.pi/180):
+        """Set the horizontal error vector from tesla and clockwise radians."""
+        self.err_adder[:] = horizontal_error_xyz(err_mag, err_dir)
 
     def rot_vecXYZ_byPHI(self, vec_XYZ, delta_phi):
         """
@@ -373,8 +305,6 @@ class Mesh:
 
         if self.errField: # non-periodic perturbative error field applied
             #vecXYZ *= self.att_mult
-            # vecXYZ[0] += self.err_mag * self.cos_err_dir
-            # vecXYZ[1] -= self.err_mag * self.sin_err_dir
             vecXYZ += self.err_adder
 
         return vecXYZ, ph_localN

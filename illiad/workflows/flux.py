@@ -73,6 +73,11 @@ def _lcfs_plane_index(source, phi, field_periods):
                      f"for target {phi:g} deg")
 
 
+def _physical_field_periods(config):
+    bx, by, _ = config["MAGNETIC"]["ERROR_FIELD_XYZ_T"]
+    return 1 if bx or by else config["GEOMETRY"]["MAGNETIC_PERIODICITY"][2]
+
+
 def _crossing_info(parent, magnetic, result, source):
     """Look up the forward count and any excluded launch point on a source plane."""
     if not magnetic["INTEGRATION"]["DOUBLE_LINE"]:
@@ -118,7 +123,7 @@ def _plane_inputs(config, parent):
         gradient = config["GRADIENT"]
         target = config["INTERPOLATION"]["PHI_DEG"]
         if "INPUT_FIELD_FILE" not in gradient:
-            periods = 1 if magnetic["MAGNETIC"]["ENABLE_ERRFIELD"] else magnetic["GEOMETRY"]["MAGNETIC_PERIODICITY"][2]
+            periods = _physical_field_periods(magnetic)
             lcfs_indices = [_lcfs_plane_index(source, phi, periods) for phi in target]
             needed.update(lcfs_indices)
             # RBF windows and bracketing 2-D fits use magnetic crossing planes.

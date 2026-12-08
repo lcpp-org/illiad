@@ -19,7 +19,6 @@ from ..plotting import connection_length_figure, poincare_figure
 from ..poincare import Poincare, launch_seeds, pack_plane
 from ..poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
 from ..stages import StageType
-from ..utilities.physical_constants import HELICAL_ATTENUATION, TOROIDAL_ATTENUATION
 
 
 def _save_figure(figure, path):
@@ -77,16 +76,18 @@ def _run_log(resolved, started_at, started):
 
 def _log_settings(log, config, radii):
     magnetic = config["MAGNETIC"]
-    for coil, key, factors in (("Toroidal", "TOR", TOROIDAL_ATTENUATION),
-                               ("Helical", "HEL", HELICAL_ATTENUATION)):
-        setting = magnetic[f"CONFIG_{key}"]
+    for coil, key in (("Toroidal", "TOR"), ("Helical", "HEL"), ("Vertical", "VERT")):
+        if f"FIELD_FILE_{key}" not in magnetic:
+            continue
         print(f"{coil} basis: {magnetic[f'FIELD_FILE_{key}']}\n"
-              f"{coil} current: {magnetic[f'CURRENT_{key}']} kA, attenuation: {setting} "
-              f"(multiplier {factors[setting]:g})", file=log)
+              f"{coil} current: {magnetic[f'CURRENT_{key}']} kA, reference {magnetic[f'REFERENCE_CURRENT_A_{key}']:g} A, "
+              f"gain {magnetic[f'CONFIG_{key}']:g}, polarity {magnetic[f'POLARITY_{key}']} "
+              f"(basis multiplier {magnetic[f'MULTIPLIER_{key}']:g})", file=log)
     geometry = config["GEOMETRY"]
     sampling = config["SAMPLING"]
     integration = config["INTEGRATION"]
     print(f"Error field enabled: {magnetic['ENABLE_ERRFIELD']}\n"
+          f"Laboratory Cartesian error field (T): {magnetic['ERROR_FIELD_XYZ_T']}\n"
           f"Geometry: major radius {geometry['RMAJOR_M']} m, minor radius {geometry['RMINOR_M']} m, "
           f"periodicity (r, theta, phi) {geometry['MAGNETIC_PERIODICITY']}\n"
           f"Launch radii: {radii[0]} to {radii[-1]} m, step {radii[1] - radii[0]:g} m\n"

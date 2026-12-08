@@ -7,6 +7,8 @@ from pathlib import Path, PureWindowsPath
 
 from . import _config_schema as schema
 from ._config_schema import ConfigError
+from ._hidra_calibration import DEFAULT_COIL_SIGNS, FITTED_COIL_GAINS, FITTED_ERROR_XYZ_T
+from ._magnetic_basis import BASIS_LAYOUT, read_basis
 from .manifest import ManifestError, manifest_revision, read_manifest
 from .stages import StagePaths, StageType, _validate_name
 from .utilities import physical_constants as constants
@@ -106,9 +108,57 @@ def _external_file(value, base, key):
 
 
 def _magnetic_files(magnetic, base):
-    for key in ("FIELD_FILE_TOR", "FIELD_FILE_HEL"):
-        magnetic[key] = _external_file(magnetic[key], base, f"MAGNETIC.{key}")
-    return magnetic
+    if "FIELD_FILE_VERT" not in magnetic and magnetic["CURRENT_VERT"] != 0.0:
+        raise ConfigError("MAGNETIC.FIELD_FILE_VERT is required when MAGNETIC.CURRENT_VERT is nonzero")
+    for coil in DEFAULT_COIL_SIGNS:
+        key = f"FIELD_FILE_{coil}"
+        if key in magnetic:
+            magnetic[key] = _external_file(magnetic[key], base, f"MAGNETIC.{key}")
+
+
+def _basis_reference_current(path, geometry, counts):
+    sidecar = path.with_suffix(".json")
+    try:
+        sidecar.lstat()
+    except FileNotFoundError:
+        return 1000.0
+    except OSError as exc:
+        raise ConfigError(f"{sidecar}: {exc}") from exc
+    metadata = _read_input(sidecar)
+    try:
+        reference = schema.reference_current(_member(metadata, "REFERENCE_CURRENT_A", "basis"),
+                                             "REFERENCE_CURRENT_A")
+        expected = {
+            **geometry, **BASIS_LAYOUT, "STORED_MESH_COUNTS": counts,
+            "FULL_MESH_COUNTS": [count * max(1, period) for count, period in
+                                 zip(counts, geometry["MAGNETIC_PERIODICITY"])],
+        }
+        for key, value in expected.items():
+            actual = _member(metadata, key, "basis")
+            if key.endswith("MESH_COUNTS"):
+                actual = schema.triple(schema.count)(actual, key)
+            elif key == "MAGNETIC_PERIODICITY":
+                actual = schema.triple(schema.index)(actual, key)
+            elif key in ("RMAJOR_M", "RMINOR_M"):
+                actual = schema.positive(actual, key)
+            if actual != value:
+                raise ConfigError(f"{key} must match {value!r}")
+    except ConfigError as exc:
+        raise ConfigError(f"{sidecar}: {exc}") from exc
+    return reference
+
+
+def _basis_multiplier(magnetic, coil):
+    current = magnetic[f"CURRENT_{coil}"]
+    gain = magnetic[f"CONFIG_{coil}"]
+    if current == 0.0 or gain == 0.0:
+        return 0.0
+    reference = magnetic[f"REFERENCE_CURRENT_A_{coil}"]
+    normalized_current = current if reference == 1000.0 else 1000.0 * current / reference
+    sign = DEFAULT_COIL_SIGNS[coil]
+    if magnetic[f"POLARITY_{coil}"] == "reversed":
+        sign = -sign
+    return schema.number(sign * gain * normalized_current, f"MAGNETIC.MULTIPLIER_{coil}")
 
 
 def _geometry():
@@ -121,10 +171,39 @@ def _phi_grid(count):
 
 def _magnetic(config, base):
     sampling = config["SAMPLING"]
-    if not sampling["END_RADIUS"] < sampling["START_RADIUS"] <= _geometry()["RMINOR_M"]:
+    geometry = _geometry()
+    if not sampling["END_RADIUS"] < sampling["START_RADIUS"] <= geometry["RMINOR_M"]:
         raise ConfigError("SAMPLING.START_RADIUS must exceed SAMPLING.END_RADIUS and fit inside the vessel")
-    _magnetic_files(config["MAGNETIC"], base)
-    config["GEOMETRY"] = _geometry()
+    magnetic = config["MAGNETIC"]
+    enabled = magnetic["ENABLE_ERRFIELD"]
+    if enabled:
+        magnetic.setdefault("ERROR_FIELD_XYZ_T", list(FITTED_ERROR_XYZ_T))
+    else:
+        if "ERROR_FIELD_XYZ_T" in magnetic:
+            raise ConfigError("MAGNETIC.ERROR_FIELD_XYZ_T is unused when ENABLE_ERRFIELD is false")
+        magnetic["ERROR_FIELD_XYZ_T"] = [0.0, 0.0, 0.0]
+    _magnetic_files(magnetic, base)
+    for coil, fitted in FITTED_COIL_GAINS.items():
+        gain = magnetic.get(f"CONFIG_{coil}", fitted if enabled else 1.0)
+        polarity = "default"
+        if isinstance(gain, str):
+            polarity = "reversed" if gain.startswith("reverse_") else "default"
+            gain = fitted
+        magnetic[f"CONFIG_{coil}"] = gain
+        magnetic.setdefault(f"POLARITY_{coil}", polarity)
+        key = f"FIELD_FILE_{coil}"
+        if key in magnetic:
+            path = Path(magnetic[key])
+            try:
+                counts = list(read_basis(path, key).shape[1:])
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from exc
+            toroidal_counts = magnetic.setdefault("STORED_MESH_COUNTS", counts)
+            if toroidal_counts != counts:
+                raise ConfigError(f"MAGNETIC.{key}: basis shape {counts} differs from toroidal basis {toroidal_counts}")
+            magnetic[f"REFERENCE_CURRENT_A_{coil}"] = _basis_reference_current(path, geometry, counts)
+        magnetic[f"MULTIPLIER_{coil}"] = _basis_multiplier(magnetic, coil)
+    config["GEOMETRY"] = geometry
     sampling["PHI_DEG"] = _phi_grid(sampling["NPLANES"])
 
 
@@ -170,8 +249,19 @@ def _saved_grid(section, name, count_key, validate_count):
 
 def _read_magnetic_metadata(config, paths, selection_key):
     parent, results = _ancestor(paths)
-    magnetic = schema.section(parent.get("MAGNETIC"), schema.MAGNETIC, "MAGNETIC", effective=True)
-    config["MAGNETIC"] = _magnetic_files(magnetic, None)
+    try:
+        magnetic = schema.section(parent.get("MAGNETIC"), schema.EFFECTIVE_MAGNETIC, "MAGNETIC", effective=True)
+        _magnetic_files(magnetic, None)
+        if not magnetic["ENABLE_ERRFIELD"] and any(magnetic["ERROR_FIELD_XYZ_T"]):
+            raise ConfigError("MAGNETIC.ERROR_FIELD_XYZ_T must be zero when ENABLE_ERRFIELD is false")
+        if ("FIELD_FILE_VERT" in magnetic) != ("REFERENCE_CURRENT_A_VERT" in magnetic):
+            raise ConfigError("MAGNETIC.REFERENCE_CURRENT_A_VERT is required exactly when FIELD_FILE_VERT is supplied")
+        for coil in DEFAULT_COIL_SIGNS:
+            if magnetic[f"MULTIPLIER_{coil}"] != _basis_multiplier(magnetic, coil):
+                raise ConfigError(f"MAGNETIC.MULTIPLIER_{coil} conflicts with the recorded coil settings")
+    except ConfigError as exc:
+        raise ConfigError(f"Regenerate the upstream magnetic analysis at {paths.directory}: {exc}") from exc
+    config["MAGNETIC"] = magnetic
     config["GEOMETRY"] = _read_geometry(parent)
     sampling = parent.get("SAMPLING")
     nlines = schema.seed_lines(_member(sampling, "NLINES", "SAMPLING"), "SAMPLING.NLINES")
@@ -258,7 +348,10 @@ def _profile_field(results, key, paths):
 
 def _transport_parent(config, paths, base, available):
     parent, results = _ancestor(paths)
-    magnetic = schema.section(parent.get("MAGNETIC"), schema.MAGNETIC, "MAGNETIC", effective=True)
+    try:
+        magnetic = schema.section(parent.get("MAGNETIC"), schema.EFFECTIVE_MAGNETIC, "MAGNETIC", effective=True)
+    except ConfigError as exc:
+        raise ConfigError(f"Regenerate the upstream flux profile at {paths.directory}: {exc}") from exc
     if magnetic != config["MAGNETIC"] or _read_geometry(parent) != config["GEOMETRY"]:
         raise ConfigError(f"{paths.manifest}: profile MAGNETIC or GEOMETRY conflicts with magnetic ancestor")
     product = schema.flux_product(

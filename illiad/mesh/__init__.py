@@ -1,6 +1,8 @@
 """NumPy- and PyTorch-backed field meshes."""
 
-from ..utilities.physical_constants import HELICAL_ATTENUATION, TOROIDAL_ATTENUATION
+import numpy as np
+
+from .._magnetic_basis import read_basis
 from .numpy_mesh import Mesh
 from .torch_mesh import TorchMesh
 
@@ -8,10 +10,26 @@ __all__ = ["Mesh", "TorchMesh", "load_magnetic_field"]
 
 
 def load_magnetic_field(mesh, magnetic, *, periodicity=(0, 1, 5)):
-    """Load both 1 kA basis files from a resolved MAGNETIC section into a mesh."""
-    mesh.setErrorField()
-    mesh.loadCartesianField(magnetic["FIELD_FILE_TOR"], periodicity, coilCurrent=magnetic["CURRENT_TOR"],
-                            att_mult=TOROIDAL_ATTENUATION[magnetic["CONFIG_TOR"]],
-                            errField=magnetic["ENABLE_ERRFIELD"])
-    mesh.addFieldPerturbation(file_path=magnetic["FIELD_FILE_HEL"], coilCurrent=magnetic["CURRENT_HEL"],
-                              att_mult=HELICAL_ATTENUATION[magnetic["CONFIG_HEL"]])
+    """Load the bases and effective Cartesian error from a resolved MAGNETIC section."""
+    bases = {}
+    counts = tuple(magnetic["STORED_MESH_COUNTS"])
+    for coil in ("TOR", "HEL", "VERT"):
+        key = f"FIELD_FILE_{coil}"
+        if key not in magnetic:
+            continue
+        path = magnetic[key]
+        basis = read_basis(path, key)
+        if basis.shape[1:] != counts:
+            raise ValueError(f"MAGNETIC.{key} ({path}): basis shape {basis.shape[1:]} "
+                             f"differs from recorded mesh counts {counts}")
+        if not all(np.isfinite(component).all() for component in basis):
+            raise ValueError(f"MAGNETIC.{key} ({path}): basis contains nonfinite values")
+        bases[coil] = basis
+
+    with np.errstate(over="raise", invalid="raise"):
+        mesh.loadCartesianField(bases["TOR"], periodicity, att_mult=magnetic["MULTIPLIER_TOR"])
+        for coil in ("HEL", "VERT"):
+            multiplier = magnetic[f"MULTIPLIER_{coil}"]
+            if multiplier:
+                mesh.addFieldPerturbation(bases[coil], att_mult=multiplier)
+    mesh.setErrorField(magnetic["ERROR_FIELD_XYZ_T"])

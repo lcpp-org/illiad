@@ -106,8 +106,8 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     for entry in (
         "Magnetic analysis: torus", f"Input: {magnetic_input}", f"Stage directory: {paths.directory}",
         f"Toroidal basis: {tmp_path / 'tor.npy'}", f"Helical basis: {tmp_path / 'hel.npy'}",
-        "Toroidal current: 0.486 kA, attenuation: default_toroidal (multiplier 0.9448)",
-        "Helical current: 0.9 kA, attenuation: default_helical (multiplier -0.902284)",
+        "Toroidal current: 0.486 kA, reference 1000 A, gain 1, polarity default (basis multiplier 0.486)",
+        "Helical current: 0.9 kA, reference 1000 A, gain 1, polarity default (basis multiplier -0.9)",
         "Error field enabled: False", "major radius 0.72 m, minor radius 0.19 m",
         "periodicity (r, theta, phi) [0, 1, 5]", "Launch radii: 0.18 to 0.08 m, step -0.0333333 m",
         "theta 180.0 deg, phi 9", "Solver: LSODA, rtol 1e-07, atol 1e-08",

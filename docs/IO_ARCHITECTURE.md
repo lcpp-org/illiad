@@ -88,8 +88,9 @@ The saved `ANALYSIS` section contains only the stage identifiers.
 Relative input JSON paths, output roots and user-supplied external filenames
 are anchored to `invocation_dir` (default current working directory). Keep the
 input JSON outside the output root. Magnetic basis files, gradient scalar
-inputs and plasma field overrides must be readable. The resolver opens no
-arrays. It records resolved external paths. A relative plasma field reference
+inputs and plasma field overrides must be readable. The magnetic resolver reads
+basis headers and sidecars. Workflow preflight checks all basis values. The
+resolver records absolute external paths. A relative plasma field reference
 in an effective transport configuration is relative to the profile's `data/`
 directory. Consequently `resolved.paths.ancestors[1].data / field_reference`
 locates either a profile field or an absolute external override after relocation.
@@ -98,8 +99,10 @@ locates either a profile field or an absolute external override after relocation
 
 | Section | Writable fields and defaults |
 | --- | --- |
-| `MAGNETIC` | `CURRENT_TOR=0.486`, `CURRENT_HEL=0.900` in kA, `CONFIG_TOR="default_toroidal"`, `CONFIG_HEL="default_helical"`, `ENABLE_ERRFIELD=true`. |
-| `MAGNETIC` files | `FIELD_FILE_TOR` and `FIELD_FILE_HEL` default to the NumPy mesh's 1 kA basis files, `input_files/It1000_Ih000_Iv000_1p000_1p000_64bit.npy` and `input_files/It000_Ih1000_Iv000_1p000_1p000_64bit.npy`. |
+| `MAGNETIC` currents | Signed `CURRENT_TOR=0.486`, `CURRENT_HEL=0.900`, and `CURRENT_VERT=0.0`, in kA. |
+| `MAGNETIC` gains and polarity | `CONFIG_TOR`, `CONFIG_HEL`, and `CONFIG_VERT` accept finite nonnegative gains. `POLARITY_TOR`, `POLARITY_HEL`, and `POLARITY_VERT` accept `"default"` or `"reversed"` independently. |
+| `MAGNETIC` error field | `ENABLE_ERRFIELD=true`. Optional `ERROR_FIELD_XYZ_T` supplies a finite uniform laboratory-frame Cartesian vector in tesla when enabled. |
+| `MAGNETIC` files | `FIELD_FILE_TOR` and `FIELD_FILE_HEL` default to `input_files/It1000_Ih000_Iv000_1p000_1p000_64bit.npy` and `input_files/It000_Ih1000_Iv000_1p000_1p000_64bit.npy`. `FIELD_FILE_VERT` is required for nonzero `CURRENT_VERT` and checked whenever supplied. |
 | `INTEGRATION` | `SOLVER="LSODA"`, `RTOL=2.49e-12`, `ATOL=1e-8`, `SPINS=600`, `NTHREADS=-1`, `DOUBLE_LINE=false`. The supported solve_ivp methods are LSODA, RK45, RK23, DOP853, Radau and BDF. |
 | `SAMPLING` | `IC_PHI_DEG=306`, `IC_THETA_DEG=180`, `START_RADIUS=0.150`, `END_RADIUS=0.020` in metres, `NLINES=53`, `NPLANES=360`. |
 
@@ -116,17 +119,76 @@ Index-based filenames also support subdegree magnetic sampling.
 
 The fixed HIDRA `GEOMETRY` records `RMAJOR_M=0.72`, `RMINOR_M=0.19` and
 magnetic periodicity `[0,1,5]` in radial, poloidal and toroidal order.
-Each coil accepts two named presets. The manifest retains the selected names.
-At a fixed current, reversing a preset flips the sign of that coil's field.
 
-| Key | Default preset and multiplier | Reverse preset and multiplier |
-| --- | --- | --- |
-| `CONFIG_TOR` | `default_toroidal`, +0.9448 | `reverse_toroidal`, −0.9448 |
-| `CONFIG_HEL` | `default_helical`, −0.955 × 0.9448 | `reverse_helical`, +0.955 × 0.9448 |
+| Coil | Fitted gain | `default` sign | `reversed` sign | Named presets |
+| --- | --- | --- | --- | --- |
+| Toroidal | 0.9448 | +1 | −1 | `default_toroidal`, `reverse_toroidal` |
+| Helical | 0.902284 | −1 | +1 | `default_helical`, `reverse_helical` |
+| Vertical | 1.0 | +1 | −1 | |
 
-The v2 adapter `illiad.mesh.load_magnetic_field(mesh, configuration["MAGNETIC"])`
-passes each basis filename, signed multiplier and current in kA to the mesh loader.
-The standalone Biot–Savart fieldsolver takes coil currents in amperes.
+Enabling `ENABLE_ERRFIELD` selects the fitted gains for omitted `CONFIG_*`
+values and the fitted vector for an omitted `ERROR_FIELD_XYZ_T`. The current
+fit uses 1.5654 × 10⁻⁴ T at 271.5° clockwise from laboratory +X. Update the
+measurement-derived gains, magnitude and direction together in
+[the HIDRA calibration module](../illiad/_hidra_calibration.py). With correction
+disabled, omitted gains are 1.0 and the effective error vector is zero.
+Supplying `ERROR_FIELD_XYZ_T` while disabled is an unused-input error. Explicit
+coil gains and polarity settings apply in either mode. A named preset selects
+the fitted gain and supplies its named polarity when `POLARITY_*` is omitted.
+Replace a negative gain with its magnitude and the appropriate polarity.
+
+Each basis is scaled by `polarity_sign × gain × (1000 × CURRENT / REFERENCE_CURRENT_A)`.
+The sign of the operating current and the sign of the reference current both
+enter this ratio. Bare NPY bases assume a reference current of positive 1000 A
+in the original coil-file convention. Both mesh backends add the effective
+error vector once, after rotating the interpolated coil field into the lab
+frame. The vector is independent of coil scaling and the stored sector.
+Error vectors with zero horizontal components preserve the declared physical
+symmetry. A nonzero horizontal component requires actual Poincaré planes for
+plane matches. Boris continues to use the stored sector count to index
+full-turn electric and density arrays.
+
+The effective `MAGNETIC` section records the absolute basis paths, currents,
+numeric unsigned gains, polarities, `REFERENCE_CURRENT_A_{TOR,HEL,VERT}` for
+the supplied bases, signed `MULTIPLIER_{TOR,HEL,VERT}`, the effective
+`ERROR_FIELD_XYZ_T`, and `STORED_MESH_COUNTS` in `(r, theta, phi)` order.
+Subsequent stages use these recorded values. Regenerate magnetic and profile
+stages made with the earlier manifest contract before starting downstream runs.
+
+#### Basis metadata
+
+An optional JSON sidecar sits next to the resolved basis file and shares its
+filename stem, for example `tor.npy` and `tor.json`. This example shows a basis with positive 1000 A reference current and
+72 stored toroidal nodes for a 360-node full-turn mesh.
+
+```json
+{
+  "REFERENCE_CURRENT_A": 1000.0,
+  "RMAJOR_M": 0.72,
+  "RMINOR_M": 0.19,
+  "MAGNETIC_PERIODICITY": [0, 1, 5],
+  "FULL_MESH_COUNTS": [20, 180, 360],
+  "STORED_MESH_COUNTS": [20, 180, 72],
+  "ANGULAR_GRID": {
+    "UNITS": "rad",
+    "THETA": "outboard_toward_positive_z",
+    "PHI": "clockwise_from_positive_x",
+    "SAMPLING": "positive_step_to_sector_end"
+  },
+  "COMPONENT_ORDER": ["x", "y", "z"],
+  "AXIS_ORDER": ["component", "r", "theta", "phi"],
+  "UNITS": "T"
+}
+```
+
+The reference current is finite and nonzero. The radial grid spans zero
+through the minor radius with uniform spacing. Each
+angular dimension starts at one spacing and includes the sector endpoint.
+Full mesh counts equal the stored counts times the corresponding periodicity
+where periodic. Metadata must match the array and HIDRA grid conventions.
+Resolution rejects a present malformed or incompatible sidecar. Producers may
+include additional top-level provenance fields. The Biot–Savart fieldsolver
+takes its input coil currents in amperes.
 
 #### Running and reading a magnetic stage
 
@@ -137,10 +199,8 @@ illiad-poincare --inputs input_files/v2_magnetic.example.json
 ```
 
 The command also accepts the JSON path positionally. The workflow checks that
-both basis files contain finite real arrays on matching grids with shape
-`(3, nr, ntheta, nphi)` and at least two radial nodes. Supply fields normalized
-to 1 kA in the mesh's component and sector conventions. These physical input
-properties require provenance from the field producer.
+each supplied basis contains a finite real array on the shared grid with shape
+`(3, nr, ntheta, nphi)` and at least two radial nodes.
 
 When stdout and stderr are terminals, the progress bar updates as the parent
 process consumes directional traces in launch order. Solid cells show completed
@@ -244,7 +304,7 @@ discrete Poincaré planes, so their counts must divide the magnetic plane count.
 Source and target angles use clockwise computational degrees from one plane
 spacing through 360° inclusive. Fitted profiles require Poincaré data at every
 target angle. The stage prefers the actual plane and accepts an exact
-magnetic-period image when the nonperiodic error field is disabled. For
+magnetic-period image when the effective error vector has no horizontal component. For
 example, 360 magnetic planes support 20 full reconstructions and 360 target
 planes. Supplied potentials retain their independent target grid.
 Reconstruction-only inputs omit both interpolation and gradient sections.

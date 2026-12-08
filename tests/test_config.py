@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import shutil
 
+import numpy as np
 import pytest
 
 from illiad.cli._config import parse_stage_args
@@ -37,7 +38,7 @@ def workspace(tmp_path):
     directory = tmp_path / "input_files"
     directory.mkdir()
     for basis in ("It1000_Ih000", "It000_Ih1000"):
-        (directory / f"{basis}_Iv000_1p000_1p000_64bit.npy").touch()
+        np.save(directory / f"{basis}_Iv000_1p000_1p000_64bit.npy", np.zeros((3, 2, 3, 3)))
     return tmp_path
 
 
@@ -73,8 +74,12 @@ def test_magnetic_defaults_and_no_writes(workspace, monkeypatch):
     result = resolve_config(input_file, "magnetic", workspace)
     assert result.input_file == workspace / input_file
     assert result.paths == StagePaths("IOTA3", output_root=workspace / "output")
-    assert result.configuration["MAGNETIC"]["CONFIG_TOR"] == "default_toroidal"
-    assert result.configuration["MAGNETIC"]["CONFIG_HEL"] == "default_helical"
+    assert result.configuration["MAGNETIC"]["CONFIG_TOR"] == 0.9448
+    assert result.configuration["MAGNETIC"]["CONFIG_HEL"] == 0.902284
+    assert result.configuration["MAGNETIC"]["POLARITY_HEL"] == "default"
+    assert result.configuration["MAGNETIC"]["ERROR_FIELD_XYZ_T"] == [
+        4.097739488114457e-6, 1.5648635765167372e-4, 0.0,
+    ]
     assert result.configuration["INTEGRATION"] == {
         "SOLVER": "LSODA", "ATOL": 1e-8, "RTOL": 2.49e-12,
         "NTHREADS": -1, "SPINS": 600, "DOUBLE_LINE": False,
@@ -118,7 +123,10 @@ def test_bad_json(tmp_path, contents, key):
     ("magnetic", "MAGNETIC", "CONFIG_TOR", -0.9448),
     ("magnetic", "MAGNETIC", "CONFIG_HEL", "default_helical_rev"),
     ("magnetic", "MAGNETIC", "CONFIG_HEL", "default_toroidal"),
-    ("magnetic", "MAGNETIC", "CONFIG_HEL", 1.0),
+    ("magnetic", "MAGNETIC", "CONFIG_HEL", True),
+    ("magnetic", "MAGNETIC", "POLARITY_VERT", "reverse"),
+    ("magnetic", "MAGNETIC", "ERROR_FIELD_XYZ_T", [1.0, 0.0]),
+    ("magnetic", "MAGNETIC", "ERROR_FIELD_XYZ_T", [1.0, True, 0.0]),
     ("magnetic", "MAGNETIC", "CURRENT_HEL", 10**500),
     ("magnetic", "SAMPLING", "START_RADIUS", 0.01),
     ("magnetic", "ANALYSIS", "NAME", "../escape"),
@@ -162,7 +170,6 @@ def test_required_identity(workspace, stage, analysis, missing):
 @pytest.mark.parametrize("tor,tor_sign", [("default_toroidal", 1), ("reverse_toroidal", -1)])
 @pytest.mark.parametrize("hel,hel_sign", [("default_helical", -1), ("reverse_helical", 1)])
 def test_magnetic_override_loads_requested_basis_in_ka(workspace, monkeypatch, backend, tor, tor_sign, hel, hel_sign):
-    import numpy as np
     import torch
     from illiad.mesh import Mesh, TorchMesh, load_magnetic_field
     from illiad.mesh import torch_mesh
@@ -219,7 +226,9 @@ def test_flux_defaults_and_selective_inheritance(workspace, magnetic):
     assert cfg["GRADIENT"] == {"FILTER_OUTSIDE_LCFS": True, "FILTER_BUFFER_M": 0.005}
     assert cfg["GEOMETRY"] == magnetic.configuration["GEOMETRY"]
     assert cfg["MAGNETIC"]["CURRENT_TOR"] == -0.712
-    assert cfg["MAGNETIC"]["CONFIG_HEL"] == "reverse_helical"
+    assert cfg["MAGNETIC"]["CONFIG_HEL"] == 0.902284
+    assert cfg["MAGNETIC"]["POLARITY_HEL"] == "reversed"
+    assert cfg["MAGNETIC"]["MULTIPLIER_HEL"] == 0.902284 * 0.900
     assert "INTEGRATION" not in cfg and "SAMPLING" not in cfg
     assert resolve(workspace, "flux_profile", FLUX={"LCFS_INDEX": 0}).configuration["FLUX"]["LCFS_INDEX"] == 0
     with pytest.raises(ConfigError, match="FLUX.LCFS_INDEX"):
@@ -440,7 +449,7 @@ def test_required_parent_metadata_is_never_defaulted(workspace, magnetic):
     doc = json.loads(magnetic.paths.manifest.read_text())
     del doc["configuration"]["MAGNETIC"]["CURRENT_HEL"]
     magnetic.paths.manifest.write_text(json.dumps(doc))
-    with pytest.raises(ConfigError, match="MAGNETIC.CURRENT_HEL"):
+    with pytest.raises(ConfigError, match="Regenerate the upstream magnetic analysis.*MAGNETIC.CURRENT_HEL"):
         resolve(workspace, "flux_profile")
 
 

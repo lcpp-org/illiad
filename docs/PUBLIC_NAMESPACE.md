@@ -19,11 +19,18 @@ from illiad import __version__
 from illiad.config import ConfigError, resolve_config
 from illiad.manifest import read_manifest
 from illiad.stages import StagePaths
-from illiad.mesh import Mesh, TorchMesh
+from illiad.mesh import Mesh, TorchMesh, load_magnetic_field
 ```
 
 Pass the magnetic stage's data directory to `illiad.poincare_io.load_plane`
 and `load_plane_coordinates` for indexed Poincaré products.
+
+Pass `load_magnetic_field` a mesh initialized with the resolved major and minor
+radii, the resolved `MAGNETIC` section, and `periodicity` from
+`GEOMETRY.MAGNETIC_PERIODICITY`. It loads the normalized coil contributions
+and sets the effective laboratory Cartesian error vector. Direct mesh calls
+to `setErrorField(xyz_t)` take `[Bx, By, Bz]` in tesla.
+[Magnetic assembly contract](IO_ARCHITECTURE.md#magnetic-analysis)
 
 ## Poincare and Flux Analyses
 
