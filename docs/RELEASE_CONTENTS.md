@@ -67,3 +67,7 @@ A scientific result should retain the ILLIAD version, configuration inputs,
 dependency environment, and provenance for separately distributed data.
 Authoritative attribution and redistribution provenance for the tracked
 `coils.wega_with_VFCoils` geometry are outstanding release-preparation items.
+
+Update the package version from `1.1.0` to `2.0.0` as part of
+[#34](https://github.com/lcpp-org/illiad/issues/34) before tagging and publishing
+the v2.0.0 release.

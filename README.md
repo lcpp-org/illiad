@@ -73,48 +73,44 @@ Release artifact contents are summarized in
 
 ## Requirements and Installation
 
-ILLIAD requires Python 3.11. Current development uses NumPy 2.3.1, SciPy
-1.16.0, Matplotlib 3.10.3, pandas 2.3.1, tqdm 4.67.1, PyTorch 2.7.1, Pillow,
-and torchrbf. Production-size SOL and ion tracing are intended for a
-CUDA-capable GPU, although supported analyses can fall back to CPU.
+Python 3.13 is recommended for new installations. Package metadata permits
+Python 3.11 and later. The dependency investigation verified PyTorch 2.11.0
+with both the CPU and CUDA 12.8 builds on Python 3.13.
 
-From a source checkout:
+Create a virtual environment from a source checkout.
 
 ```bash
-python3 -m venv .venv
+python3.13 -m venv .venv
 source .venv/bin/activate
-pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cu126
-pip install -e .
 ```
 
-Replace `cu126` with the appropriate PyTorch build for the local system.
-On the Campus Cluster, run `module load python/3.11.11` followed by
-`unset PYTHONPATH PYTHONHOME` before creating or activating the environment.
-Set `export PYTHONNOUSERSITE=1` to exclude user-site packages. Use the same
-setup in batch scripts: activating a virtual environment alone does not remove
-inherited `PYTHONPATH` entries such as `scratch/mypython3` or another Python
-version's packages.
-
-The [cluster documentation](https://docs.ncsa.illinois.edu/systems/icc/en/latest/user_guide/software.html#python-on-the-campus-cluster)
-recommends group project space for persistent software installations; scratch
-software may be removed. If package directories remain but files such as
-`matplotlib/pyplot.py` and package `__init__.py` files are missing, create a fresh
-environment and reinstall the dependencies. Preserve the old environment until
-the replacement passes import checks; changing `PYTHONPATH` cannot restore
-missing files.
-
-The numerical commands and automatic static figures work without the optional
-viewer. Install the extras you need from a source checkout.
+Install one PyTorch build for your system.
 
 ```bash
-pip install -e ".[viewer]"        # Qt playback and offscreen PNG
-pip install -e ".[viewer,export]" # add FFmpeg for MP4
-pip install -e ".[fitting]"       # optional fitting routines
+# CPU
+python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
+# CUDA 12.8
+python -m pip install --index-url https://download.pytorch.org/whl/cu128 torch==2.11.0
+```
+
+The prebuilt CUDA runtime requires a compatible NVIDIA driver. Campus Cluster
+installation and compute-node execution still need verification.
+
+Install ILLIAD using the default package index. The core installation covers
+the numerical commands and static figures. The `test` extra installs pytest.
+
+```bash
+python -m pip install .
+python -m pip install ".[viewer]"        # interactive playback and PNG export
+python -m pip install ".[viewer,export]" # playback, PNG and MP4 export
 ```
 
 Fastplotlib requires a usable WGPU adapter. PNG and MP4 use an offscreen
 canvas and can run without a desktop session when the graphics driver
 supports offscreen rendering.
+
+Specialized research scripts under `misc_scripts/` may need separately
+installed dependencies such as pandas or gmsh.
 
 ## Commands
 

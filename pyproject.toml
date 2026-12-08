@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69", "wheel"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,8 @@ dynamic = ["version"]
 description = "Illinois Lagrangian Ion Advection and Deposition modeling tools for HIDRA field-line and impurity-ion transport analysis."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { file = "LICENSE" }
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
 authors = [
     { name = "ILLIAD contributors" },
 ]
@@ -22,51 +23,33 @@ keywords = [
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
     "numpy",
     "scipy",
     "matplotlib",
-    "pandas",
     "tqdm",
-    "torch",
-    "Pillow",
-    "torchrbf",
+    "torch>=2.0",
+    "torchrbf>=1.0.0",
 ]
 
 [project.optional-dependencies]
 test = ["pytest"]
-fitting = [
-    "scikit-learn",
-]
+
 viewer = [
     "fastplotlib>=0.6.1",
     "pygfx",
     "wgpu",
     "rendercanvas",
-    "PySide6",
+    "PySide6-Essentials",
+    "Pillow",
 ]
-export = [
-    "imageio-ffmpeg",
-]
-dev = [
-    "build",
-]
-all = [
-    "pytest",
-    "scikit-learn",
-    "fastplotlib>=0.6.1",
-    "pygfx",
-    "wgpu",
-    "rendercanvas",
-    "PySide6",
-    "imageio-ffmpeg",
-    "build",
-]
+
+export = ["imageio-ffmpeg"]
 
 [project.urls]
 Homepage = "https://github.com/lcpp-org/illiad"
@@ -77,24 +60,6 @@ illiad-fieldsolver = "illiad.cli.fieldsolver:main"
 illiad-poincare = "illiad.cli.poincare:main"
 illiad-flux-profile = "illiad.cli.flux_profile:main"
 illiad-boris = "illiad.cli.boris:main"
-
-[dependency-groups]
-fitting = [
-    "scikit-learn",
-]
-viewer = [
-    "fastplotlib>=0.6.1",
-    "pygfx",
-    "wgpu",
-    "rendercanvas",
-    "PySide6",
-]
-export = [
-    "imageio-ffmpeg",
-]
-dev = [
-    "build",
-]
 
 [tool.setuptools.dynamic]
 version = { attr = "illiad.__version__" }
