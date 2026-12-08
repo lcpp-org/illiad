@@ -7,6 +7,9 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Added
 
+- Load and query the assembled magnetic field from Python using
+  `illiad.mesh.load_field` and `Mesh.evaluate`. Cartesian, cylindrical and
+  geometrical toroidal points all return laboratory Cartesian vectors in tesla.
 - Restore `illiad-fieldsolver` with a standalone v2 JSON schema, production and
   smoke HIDRA inputs, and per-set clockwise toroidal offsets. Generate raw
   NPY reference fields with F5 sidecars and SHA-256 provenance. Existing
@@ -41,6 +44,8 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Fixed
 
+- Use the outermost radial node at the NumPy magnetic mesh endpoint and
+  preserve small minor radii in NumPy Cartesian-to-toroidal transforms.
 - Allow exact magnetic-period Poincaré images for zero or purely vertical error
   fields while continuing to prefer the actual requested plane.
 - Coulomb diffusion approaches a finite isotropic variance rate at zero

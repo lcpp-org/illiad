@@ -147,7 +147,7 @@ inputs. The preferred Python imports include:
 ```python
 from illiad.config import resolve_config
 from illiad.stages import StagePaths
-from illiad.mesh import Mesh, TorchMesh
+from illiad.mesh import Mesh, TorchMesh, load_field
 from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
 from illiad.sol.tracer import trace_connection_length_volume
 ```
@@ -155,6 +155,9 @@ from illiad.sol.tracer import trace_connection_length_volume
 See [`docs/PUBLIC_API.md`](docs/PUBLIC_API.md) for command and configuration
 contracts and [`docs/PUBLIC_NAMESPACE.md`](docs/PUBLIC_NAMESPACE.md) for
 public imports.
+
+To query the assembled magnetic field in Python before running Poincaré
+analysis, see the [field interrogation example](docs/PUBLIC_API.md#magnetic-field-interrogation).
 
 ## Analysis Workflow
 

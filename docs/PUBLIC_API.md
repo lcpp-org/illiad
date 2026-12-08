@@ -35,6 +35,59 @@ effective configuration. Invalid inputs or ancestors raise `ConfigError`.
 The stage schemas and validation boundaries are documented in
 [the I/O contract](IO_ARCHITECTURE.md#nested-stage-inputs).
 
+## Magnetic field interrogation
+
+`illiad.mesh.load_field(resolved.configuration)` returns a NumPy `Mesh`
+assembled with the resolved geometry, magnetic periodicity, coil gains,
+polarity, signed reference-current normalization, and any active vertical
+coil contribution. Evaluation includes the effective error vector in the
+laboratory frame. Loading and evaluation require only the resolved inputs and
+basis files and create no analysis outputs.
+
+From the project directory, after preparing the basis files named in the
+magnetic JSON:
+
+```python
+import numpy as np
+
+from illiad.config import resolve_config
+from illiad.mesh import load_field
+
+resolved = resolve_config("input_files/v2_magnetic.example.json", "magnetic")
+field = load_field(resolved.configuration)
+
+# The same position in each input system for the standard 0.72 m major radius.
+B_xyz = field.evaluate([0.77, 0.0, 0.0])
+B_from_cyl = field.evaluate([0.77, 0.0, 0.0], coordinates="cylindrical")
+B_from_tor = field.evaluate([0.05, 0.0, 0.0], coordinates="toroidal")
+
+points = [[0.05, 0.0, 0.0], [0.10, np.pi / 2, np.pi / 3], [0.15, np.pi, np.pi]]
+B = field.evaluate(points, coordinates="toroidal")
+B_magnitude = np.linalg.norm(B, axis=-1)
+```
+
+| `coordinates` | Input order | Units |
+| --- | --- | --- |
+| `"xyz"` (default) | `(x, y, z)` | metres |
+| `"cylindrical"` | `(R, Z, phi)` | metres, metres, radians |
+| `"toroidal"` | `(rho, theta, phi)` | metres, radians, radians |
+
+Positive `phi` is clockwise from +X viewed from +Z. The geometrical poloidal
+angle `theta` starts outboard and increases toward +Z. Angles can be negative
+or exceed a full turn. At zero minor radius the poloidal angle is undefined
+and evaluation uses zero by convention.
+
+`Mesh.evaluate` accepts lists and NumPy arrays shaped `(3,)` or `(N, 3)`.
+It returns float64 laboratory Cartesian `(Bx, By, Bz)` in tesla with the
+input shape, including an empty `(0, 3)` batch. Each point must be finite and
+satisfy `0 <= rho <= a`, where `a` is the mesh minor radius. The evaluator
+allows float64 roundoff at the outer boundary and uses a common radius for
+queries within roundoff of an interior radial node. Invalid points raise
+`ValueError` for the whole query. Batches loop over the single-point
+interpolator and are intended for moderate-sized queries. To obtain a unit
+direction, divide by the magnitude where it is positive. The field direction
+is undefined at zero magnitude.
+
 ## Installed Commands
 
 | Command | Status | Purpose | Configuration |

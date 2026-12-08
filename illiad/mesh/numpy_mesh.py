@@ -2,7 +2,7 @@
 
 import numpy as np
 import os as os
-from illiad.utilities.coordtrans import XYZ_to_RTP
+from illiad.utilities.coordtrans import XYZ_to_RTP, XYZ_to_RTP_many
 
 from .._hidra_calibration import (
     FITTED_ERROR_DIRECTION_DEG, FITTED_ERROR_MAGNITUDE_T, FITTED_ERROR_XYZ_T, horizontal_error_xyz,
@@ -188,6 +188,71 @@ class Mesh:
         # mismatch in sign between 'Mesh' and 'eshNew' inmplementations?
         return rotated_XYZ
 
+    def evaluate(self, points, coordinates="xyz"):
+        """Return float64 laboratory Cartesian (Bx, By, Bz) in tesla.
+
+        Accept (3,) or (N, 3) points and return the same shape, including
+        (0, 3). Coordinate orders are xyz (x, y, z), cylindrical (R, Z, phi),
+        and geometrical toroidal (rho, theta, phi). Lengths are in metres and
+        angles in radians. Phi increases clockwise from +X viewed from +Z.
+        Theta increases from outboard toward +Z and is set to zero at rho = 0.
+        The domain is 0 <= rho <= a, with roundoff allowed at the outer edge.
+        """
+        if not isinstance(coordinates, str) or coordinates not in ("xyz", "cylindrical", "toroidal"):
+            raise ValueError(f"Unsupported coordinates {coordinates!r}. Use xyz, cylindrical, or toroidal.")
+        if not hasattr(self, "Bx"):
+            raise ValueError("Magnetic mesh is uninitialized. Load a Cartesian field first.")
+        try:
+            points = np.asarray(points)
+            if np.iscomplexobj(points):
+                raise ValueError("Complex coordinates")
+            points = points.astype(np.float64, copy=False)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("points must be a real numeric array of shape (3,) or (N, 3)") from exc
+        if points.ndim not in (1, 2) or points.shape[-1] != 3:
+            raise ValueError("points must have shape (3,) or (N, 3)")
+        if not np.isfinite(points).all():
+            raise ValueError("points must contain only finite coordinates")
+
+        positions = np.atleast_2d(points)
+        if coordinates == "toroidal":
+            if np.any(positions[:, 0] < 0.0):
+                raise ValueError("Toroidal minor radius rho must be nonnegative")
+            rtp = positions.copy()
+            angles = rtp[:, 1:]
+            # Reduce unwrapped angles with the same trigonometric argument
+            # reduction used to construct equivalent Cartesian positions.
+            wrap = (angles < 0.0) | (angles >= 2.0 * np.pi)
+            unwrapped = angles[wrap]
+            angles[wrap] = np.remainder(np.arctan2(np.sin(unwrapped), np.cos(unwrapped)), 2.0 * np.pi)
+        else:
+            if coordinates == "cylindrical":
+                R, Z, phi = positions.T
+                if np.any(R < 0.0):
+                    raise ValueError("Cylindrical radius R must be nonnegative")
+                positions = np.column_stack((R * np.cos(phi), -R * np.sin(phi), Z))
+            with np.errstate(over="ignore"):  # An overflowed radius is outside the mesh.
+                rtp = XYZ_to_RTP_many(positions, self.R0)
+
+        rho = rtp[:, 0]
+        tolerance = 4 * np.finfo(np.float64).eps * max(self.R0, self.r_max)
+        if np.any(rho - self.r_max > tolerance):
+            raise ValueError(f"points outside the magnetic mesh must satisfy 0 <= rho <= {self.r_max:g} m")
+        np.minimum(rho, self.r_max, out=rho)
+        # Coordinate conversion can round to either side of an interior grid
+        # plane. Use the same floating-point node radius in all input systems.
+        node_index = np.rint(rho / self.dr)
+        node_radius = node_index * self.dr
+        on_node = ((node_index > 0) & (node_index < self.nr - 1)
+                   & (np.abs(rho - node_radius) <= tolerance))
+        rho[on_node] = node_radius[on_node]
+        rtp[rho == 0.0, 1] = 0.0
+
+        result = np.empty_like(rtp)
+        for i, point in enumerate(rtp):
+            result[i] = self.interpField(point, Cart=False)[0]
+        return result.reshape(points.shape)
+
     def interpField(self, point_XYZ, Cart=True):
         """
         Returns the interpolated field values at a point defined in Cartesian coordinates.
@@ -236,8 +301,13 @@ class Mesh:
         thindex, th_el = np.divmod(th_local, self.dtheta)
         phindex, ph_el = np.divmod(ph_local, self.dphi)
         rindex, r_el = np.divmod(r_local, self.dr)
-        if r_local >= self.r_max:
+        if r_local > self.r_max:
             rindex = self.nr - 2
+        elif r_local == self.r_max or rindex >= self.nr - 1:
+            # At the wall use the upper node of the last radial cell. Keep
+            # the legacy remainder for ODE trial positions beyond the wall.
+            rindex = self.nr - 2
+            r_el = self.dr
 
         r_low = rindex * self.dr
         th_low = (thindex+1) * self.dtheta
