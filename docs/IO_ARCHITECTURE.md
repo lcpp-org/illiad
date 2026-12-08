@@ -294,6 +294,7 @@ For the example, the stage is `output/EXAMPLE_BFIELD/`. Its products are
 | `data/poincare_0000.npy`, `data/poincare_0001.npy`, … | One float64 array per computational toroidal plane. |
 | `data/poincare_phi_deg.npy` | Angle for each zero-based file index, in degrees. |
 | `data/poincare_forward_counts.npy` | Double-line runs only. An `int64` array of shape `(NLINES, NPLANES)` indexed by launch row and zero-based plane index. |
+| `data/connection_lengths.npy` | Float64 vector `(NLINES,)` in metres, in launch order. Double-line runs sum forward and reverse lengths. |
 | `plots/poincare/poincare_0000.png`, … | Poloidal section for the corresponding data file. |
 | `plots/connectLengths.png` | Connection length in metres versus launch radius, with the detected LCFS marked. |
 | `logs/poincare.log` | Human-readable run record with field and solver settings, timings, integration and wall-event counts, LCFS, and output locations. Failures include a traceback. |
@@ -312,6 +313,10 @@ Index `i` represents `360 * (i + 1) / NPLANES` degrees. The last index is
 is 360°. Each array has shape `(NLINES, 2, max_hits_on_this_plane)`. Channel
 0 is poloidal angle in radians and channel 1 is minor radius in metres. Row
 indices follow launch order from `START_RADIUS` inward to `END_RADIUS`.
+The connection-length vector uses the same launch order. Reconstruct the
+launch radii exactly with `illiad.poincare.launch_seeds(manifest["configuration"]["SAMPLING"])[:, 0]`.
+New manifests reference the vector under `results.CONNECTION_LENGTHS_FILE`.
+Completed older magnetic stages can be used when that reference is absent.
 Each row starts with chronological forward hits, followed by chronological
 reverse hits when enabled. Both channels use trailing NaNs up to the largest
 row count on that plane. A surface with zero hits has an empty or all-NaN row.
@@ -364,7 +369,7 @@ Readers should require the completed manifest before opening numerical files.
 | --- | --- |
 | `FLUX` | `PRODUCT="fields"` resolves reconstruction, the scalar grid and the electric gradient. Set `PRODUCT="reconstruction"` for integrated surfaces alone. `LCFS_INDEX=null` (the default) uses `results.DETECTED_LCFS_INDEX` from the completed magnetic manifest. An explicit integer selects an available surface. `NPHI=20`, `NTHETA=180`, `MAX_SUBSETS=4`, `FOURIER_MODES=24`, `FOURIER_REGULARIZATION=1e-6`, `FOURIER_MAX_GAP_DEG=90`, `INTEGRATE_EPSABS=0.01`, `INTEGRATE_EPSREL=0.01`, `PLOT_ALL=true`, `BIG_MESH=true`. |
 | `INTERPOLATION` grid | `NPHI=360` supplies the full-torus scalar and gradient grid. Radial and poloidal dimensions come from the loaded magnetic mesh. Periodic gradient differences need at least three angles. |
-| `INTERPOLATION` profile | `MODE="3d"` (also `"2d"`), `ALPHA=1.0`, `GUESS_PHI_INDEX=-1` (select the highest-ranked reconstruction plane by summed inward flux), `INV_SURF_INDICES=[]`, `DEBUG=false` (set true to display the chosen profile plot). |
+| `INTERPOLATION` profile | `MODE="3d"` (also `"2d"`), `ALPHA=1.0`, `GUESS_PHI_INDEX=-1` (select the highest-ranked reconstruction plane by summed inward flux), `INV_SURF_INDICES=[]`, `DEBUG=false` (set true to log the saved profile diagnostic path). |
 | `INTERPOLATION` RBF | `RBF_KERNEL="multiquadric"`, `RBF_NEIGHBORS=96` (null uses all points), `RBF_SMOOTHING=0.01`, `RBF_EPSILON=100.0`, `RBF_QUERY_BATCH_SIZE=512`. Other supported kernels are linear, thin_plate_spline, cubic, quintic, inverse_multiquadric, inverse_quadratic and gaussian. |
 | `INTERPOLATION` 3-D fit only | `RBF_PHI_HALF_WINDOW=2`, `RBF_PHI_SCALE=0.72` m per radian, `RBF_POINTS_PER_SURFACE_PER_PHI=720`. The full window must fit the available magnetic source planes. |
 | `GRADIENT` | `FILTER_OUTSIDE_LCFS=true`. When enabled, `FILTER_BUFFER_M` defaults to 0.005 m. Optional `INPUT_FIELD_FILE` supplies an existing scalar array for the gradient and skips the fit. Only the interpolation grid count applies in that case. `INPUT_FIELD_UNITS` accepts `"normalized"` (default) or `"volts"` for a supplied potential. |
@@ -457,7 +462,11 @@ Routine progress is independent of `INTERPOLATION.DEBUG`.
 `FLUX.PLOT_ALL` enables the per-plane reconstruction diagnostics and, for
 `PRODUCT="fields"`, the per-plane field diagnostics. The flux-by-surface
 figure is always saved. The selected-profile figure is saved when fitting a
-profile from reconstructed flux.
+profile from reconstructed flux. It shows clipped outward flux labels on the
+chosen reconstruction plane and identifies the surface indices eligible for
+sample selection. Field panels close the poloidal seam for display. Potential
+and field units are V and V/m for a supplied voltage and dimensionless and
+m⁻¹ for a normalized potential.
 
 ```text
 plots/
@@ -705,9 +714,44 @@ in spatially varying fields.
 Wall crossings are resolved to an update. The impact velocity is the same
 stored velocity used to advance to the first outside sample. Empty impact
 products retain their usual dimensions.
-The trajectory and survival figures are saved directly in `plots/`.
-The angle and energy maps require at least one hit. Wall plots include the
-port overlay when `input_files/HIDRA_ports.csv` is available at invocation.
+The survival figure uses the full population and reports the restricted
+integral and any extrapolated tail contribution. The trajectory figure uses
+saved particle IDs and steps, with a lost particle's path ending at its first
+stored terminal sample. The final saved sample remains valid for survivors.
+Both figures are saved directly in `plots/` when their respective products
+are available. The wall histogram is available for empty runs. Its
+nonempty color values are probability densities per square degree.
+The angle and energy maps require at least one hit. Their scatter points
+represent individual impacts, and their marginals count impacts in the
+labeled range. Toroidal incidence is the angle to the positive toroidal
+unit vector, from 0° to 180°.
+
+#### HIDRA plotting coordinates
+
+Computational phi increases clockwise. The stated HIDRA reference places
+computational zero 18° clockwise from the south-side split. The historical
+display formulas use computational phi in degrees and wrap modulo 360°.
+The histogram uses `198° − phi`, the scatter maps use `18° − phi`, and the
+Poincaré annotation uses `phi + 198°`. The histogram assigns exactly +180°
+to the last poloidal bin. The impact maps wrap that seam to −180°.
+`PHI_OFFSET_DEG` rotates coil filaments before magnetic field calculation.
+Coil offsets and the display origins are independent.
+
+Static deposition overlays read `input_files/HIDRA_ports.csv` when
+available at invocation. They first map CSV toroidal angles to computational
+phi with `(162° − phi_csv) mod 360°`, as in the experimental 3D viewer.
+Each plot then applies its own historical display transform to both the
+ports and the impacts. The RLP at CSV 216° maps to computational 306°,
+histogram 252°, and scatter 72°. HIDRA-MAT at CSV 72° maps to computational
+90°, histogram 108°, and scatter 288°. Their physical positions are 36°
+and 252° counterclockwise from the south split, respectively. Both are at
+the outboard poloidal midplane, consistent with the CSV convention of
+zero outboard and positive angles toward the top of the vessel.
+See [Gula et al., Fig. 1](https://doi.org/10.1088/1741-4326/aea4c5).
+Port outlines retain the historical elliptical approximation. Their full
+angular widths and heights use the arcsine of diameter divided by the CSV
+major and minor radii, respectively. Outlines that cross a display seam
+are drawn on both sides.
 
 ```text
 plots/

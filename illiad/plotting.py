@@ -1,759 +1,457 @@
-"""Plotting helpers used by the Poincare and Boris workflows."""
+"""Matplotlib figures for magnetic, profile and ion transport diagnostics."""
 
+import logging
 import os
 from pathlib import Path
 
-import matplotlib.pyplot as plt
+import matplotlib as mpl
 import matplotlib.animation as animation
-from matplotlib import patches, colors, colormaps
-import copy
+import matplotlib.pyplot as plt
+from matplotlib import colormaps, colors, patches
+from matplotlib.ticker import MaxNLocator
 import numpy as np
-import logging
 from PIL import Image
 from tqdm import tqdm
-from illiad.utilities.coordtrans import XYZ_to_RTP2
-from .boris_diagnostics import deposition_histogram, residence_time
+
+from ._plot_style import SCIENTIFIC_STYLE, save_figure
+from ._wall_display import (
+    HIDRA_OPPOSITE_SPLIT_OFFSET_DEG, HIDRA_SPLIT_OFFSET_DEG,
+    histogram_phi_deg, histogram_theta_deg, load_hidra_port_records,
+    poincare_device_phi_deg, port_csv_phi_to_repo_phi, scatter_wall_angles_deg,
+)
+from .boris_diagnostics import (
+    deposition_histogram, residence_time, tracked_impact_steps, trajectory_history_lengths,
+)
 from .utilities.physical_constants import JOULES_PER_EV, KG_PER_AMU
 
-# UIUC branding color palette
-UIUC = {
-    'il_blue': '#13294B',
-    'il_orange': '#FF5F05',
-    'il_storm': '#707372',
-    'il_stormdark1': '#4A4C4B',
-    'il_stormdark2': '#252525',
-    'il_stormlight1': '#8D8F8E',
-    }
+BLUE = "#1b4965"
+ORANGE = "#bd581c"
 
-## PORT PLOTTING CONVENIENCE FUNCTION
-def global_plotPorts(ax_, port_file="input_files/HIDRA_ports.csv", *, logger=None):
-    """Plots the ports on the given axis."""
-    # Import data on HIDRA port size/locations for plotting
+
+def _finish(fig, plot_dir, filename, logger):
+    """Retain explicit directory-based saving for established Boris callers."""
+    if plot_dir is None:
+        return fig
+    save_figure(fig, Path(plot_dir) / filename, logger=logger)
+
+
+def _cross_section(ax, minor_radius_cm):
+    ax.add_patch(patches.Circle((0, 0), minor_radius_cm, fill=False,
+                                edgecolor="0.35", linewidth=1.25, label="Vessel wall"))
+    limit = 1.08 * minor_radius_cm
+    ax.set(xlim=(-limit, limit), ylim=(-limit, limit), aspect="equal",
+           xlabel=r"$R-R_0$ [cm]", ylabel=r"$Z$ [cm]")
+    ax.xaxis.set_major_locator(MaxNLocator(6, symmetric=True))
+    ax.yaxis.set_major_locator(MaxNLocator(6, symmetric=True))
+    ax.grid()
+
+
+def _section_xy(theta, radius_m):
+    return 100 * radius_m * np.cos(theta), 100 * radius_m * np.sin(theta)
+
+
+def global_plotPorts(ax_, port_file="input_files/HIDRA_ports.csv", *, display="csv", logger=None):
+    """Overlay HIDRA ports in histogram, scatter, or raw CSV coordinates."""
+    if display not in ("histogram", "scatter", "csv"):
+        raise ValueError("Port display must be 'histogram', 'scatter', or 'csv'")
     try:
-        phi, theta, major, minor, diameter_mm = np.loadtxt(
-            port_file, delimiter=",", skiprows=1, usecols=(2, 3, 4, 5, 6), ndmin=2).T
-        diameter = diameter_mm / 1000
-        ports = np.array([phi, theta, np.degrees(np.arcsin(diameter / major)),
-                          np.degrees(np.arcsin(diameter / minor))])
+        ports = load_hidra_port_records(port_file)
     except FileNotFoundError:
         (logger or logging.getLogger(__name__)).info("Port overlay omitted (%s unavailable)", port_file)
         return
-    for port in ports.T:
-        port_plot = patches.Ellipse((port[0], port[1]), port[2], port[3],
-                                    fill=True, alpha=0.2, facecolor='black', edgecolor='black', linewidth=0.0)
-        ax_.add_patch(port_plot)
-
-def boris_plotWallHist(wallPtArray, *, plot_dir, launch_temp_eV, logger=None, histogram=None):
-    """Plot the legacy wall-hit distribution, normalized over impacts."""
-    log = logger or logging.getLogger(__name__)
-    if histogram is None:
-        histogram = deposition_histogram(wallPtArray)
-    counts, phi_edges, theta_edges = histogram
-    H = counts / (max(1, counts.sum()) * np.diff(theta_edges)[:, None] * np.diff(phi_edges))
-
-    ## PLOT HISTOGRAM
-    plt.rcParams.update({'font.size': 8})
-    w, h = plt.figaspect(0.40)
-    fig = plt.figure(figsize=(w, h))
-    ax = fig.add_subplot(polar=False, aspect=0.2)
-
-    plt.grid(which='both', linewidth=0.5)
-    global_plotPorts(ax, logger=logger)
-
-    plt.imshow( H, interpolation='nearest', origin='lower',
-                extent=[phi_edges[0], phi_edges[-1], theta_edges[0], theta_edges[-1]],
-                cmap=plt.get_cmap('Blues', 6), norm=colors.LogNorm(vmin=1E-6, vmax=1E-3),
-                aspect=0.2 )
-
-    #cbar = plt.colorbar(boundaries=levels, location='top', shrink=0.6)
-    cbar = plt.colorbar(location='top', shrink=0.6)
-    cbar.ax.tick_params(labelsize=12)
-    cbar.set_label(r'Wall-hit probability density (deg$^{-2}$)', fontsize=12)
-
-    ax.set_xlabel(r'Wall histogram angle ($198^\circ - \phi_\mathrm{comp}$, degrees)', fontsize=14)
-    ax.set_ylabel('Poloidal Location', fontsize=14)
-    ax.set_xlim(0, 360)
-    ax.set_ylim(-180, 180)
-
-    phi_spacing = 18. # degrees
-    xticks = np.arange(phi_spacing, 361-phi_spacing, phi_spacing)
-    ax.set_xticks(xticks)
-    ax.set_xticklabels([rf'{int(tick)}$\degree$' if i % 2 != 0 else '' for i, tick in enumerate(xticks)])
-    ax.xaxis.set_tick_params(labelsize=12)
-
-    ax.set_yticks(np.linspace(-180, 180, 5))
-    ax.set_yticklabels(['', 'Bottom', 'Outer', 'Top', ''])
-    ax.yaxis.set_tick_params(labelsize=12, labelrotation=0)
-
-    ax.text(0.9945, 0.974, rf'$\mathbf{{T_{{\mathrm{{launch}}}} = {launch_temp_eV}\,eV}}$',
-    transform=ax.transAxes,
-    ha='right', va='top',
-    fontsize=14,
-    bbox=dict(boxstyle='square,pad=0.3', facecolor='white', edgecolor='black', linewidth=0.9))
+    for port in ports:
+        phi, theta = port.phi_csv_deg, port.theta_deg
+        if display != "csv":
+            phi = float(port_csv_phi_to_repo_phi(phi))
+            theta_rad = np.radians(theta)
+            if display == "histogram":
+                phi, theta = histogram_phi_deg(phi), histogram_theta_deg(theta_rad)
+            else:
+                phi, theta = scatter_wall_angles_deg(np.radians(phi), theta_rad)
+        # Draw the portions of the same outline on both sides of a display seam.
+        for dphi in (0, -360, 360):
+            x = phi + dphi
+            if x + port.width_deg / 2 < 0 or x - port.width_deg / 2 > 360:
+                continue
+            for dtheta in (0, -360, 360):
+                y = theta + dtheta
+                if y + port.height_deg / 2 < -180 or y - port.height_deg / 2 > 180:
+                    continue
+                ax_.add_patch(patches.Ellipse(
+                    (x, y), port.width_deg, port.height_deg,
+                    facecolor="none", edgecolor="0.35", linewidth=0.65, alpha=0.6,
+                ))
 
 
+def _wall_axes(ax, offset_deg, name, launch_temperature):
+    ax.set(xlim=(0, 360), ylim=(-180, 180),
+           xlabel=rf"{name} toroidal angle (${offset_deg:g}^\circ - \phi_{{\mathrm{{comp}}}}$) [deg]",
+           ylabel="Poloidal angle [deg]")
+    ax.set_xticks(np.arange(0, 361, 60))
+    ax.set_yticks([-180, -90, 0, 90, 180])
+    ax.grid()
+    if launch_temperature is not None:
+        ax.set_title(f"Launch temperature {launch_temperature:g} eV", loc="left")
 
-    plt.tight_layout()
-    plotname = 'Wall_Histogram.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=600)
-    log.info('OUTPUT PLOT: {}'.format(plotname))
-    plt.close()
 
-def boris_plotWallPoints(phi_plot_deg, theta_plot_deg, color_data=None, colorRange=None, colorLabel=None, runString='default', *, plot_dir, logger=None):
-    """Plots the discrete wall intersection points from the simulation."""
-    log = logger or logging.getLogger(__name__)
-    #log = logging.getLogger()
-    plt.rcParams.update({'font.size': 6})
-    #plt.rcParams.update({'figure.autolayout':True})
-    fig = plt.figure()
-    ax = fig.add_subplot(polar=False, aspect=0.2)
-    global_plotPorts(ax, logger=logger)
-
-    # plot wall event locations
-    #plt.scatter(phi_plot_deg, theta_plot_deg, s=0.25, c='k', linewidths=0.0)
-    # plot wall event locations
-    if color_data is not None:
-        if colorRange is None:
-            sc = plt.scatter(phi_plot_deg, theta_plot_deg, linewidths=0.0, s=0.05, c=color_data, cmap='viridis', vmin=0., vmax=2*np.mean(color_data))
-        else:
-            sc = plt.scatter(phi_plot_deg, theta_plot_deg, linewidths=0.0, s=0.05, c=color_data, cmap='viridis', vmin=colorRange[0], vmax=colorRange[1])
-        if colorLabel is None:
-            plt.colorbar(sc, ax=ax, label='Color Data', shrink=0.6)
-        else:
-            plt.colorbar(sc, ax=ax, label=colorLabel, shrink=0.6)
-
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def boris_plotWallHist(wallPtArray=None, *, plot_dir=None, launch_temp_eV=None, logger=None, histogram=None):
+    """Draw angular probability density from saved (theta, phi) impact counts."""
+    counts, phi_edges, theta_edges = deposition_histogram(wallPtArray) if histogram is None else histogram
+    area = np.diff(theta_edges)[:, None] * np.diff(phi_edges)
+    density = counts / (max(1, counts.sum()) * area)
+    fig, ax = plt.subplots(figsize=(9, 3.7), layout="constrained")
+    image = ax.pcolormesh(phi_edges, theta_edges, density, cmap="Blues",
+                         vmin=0, vmax=density.max() or 1, rasterized=True)
+    global_plotPorts(ax, display="histogram", logger=logger)
+    _wall_axes(ax, HIDRA_OPPOSITE_SPLIT_OFFSET_DEG, "Histogram", launch_temp_eV)
+    ax.set_aspect(0.42)
+    if counts.sum():
+        fig.colorbar(image, ax=ax, label=r"Angular probability density [deg$^{-2}$]")
     else:
-        plt.scatter(phi_plot_deg, theta_plot_deg, s=0.25, c='k', linewidths=0.0)
+        ax.text(0.5, 0.5, "No wall impacts", transform=ax.transAxes, ha="center", va="center",
+                bbox={"facecolor": "white", "edgecolor": "none"})
+    return _finish(fig, plot_dir, "Wall_Histogram.png", logger)
 
-    ax.grid(linewidth = 0.25, linestyle=':', c='grey')
 
-    ax.set_xlabel(r'Toroidal Angle, $\phi$, $[\degree]$')
-    ax.set_xlim(0, 360)
-    ax.set_xticks(np.linspace(9, 360, 40))
-    ax.xaxis.set_tick_params(labelsize=3.5)
-
-    ax.set_ylabel('Poloidal Location')
-    ax.set_ylim(-180, 180)
-    ax.set_yticks(np.linspace(-180, 180, 5))
-    ax.set_yticklabels(['Inner Midplane', 'Bottom', 'Outer Midplane', 'Top', 'Inner Midplane'])
-    ax.yaxis.set_tick_params(labelsize=5)
-
-    ax.set_title('Distribution of Field Line Intersections with HIDRA Wall\n' + runString )
-    plt.tight_layout()
-    plotname = 'Wallpoints_BorisPts.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=700)
-    log.info('OUTPUT PLOT: {}'.format(plotname))
-    plt.close()
-
-def boris_plotWallPoints3D(phi_plot_deg, theta_plot_deg, b_hidra, runString, *, plot_dir, logger=None):
-    """Plots the discrete wall intersection points in 3D."""
-    log = logger or logging.getLogger(__name__)
-    #log = logging.getLogger()
-    ntheta = int(360*1 + 1)
-    nphi = int(360*2 + 1)
-
-    fig = plt.figure()
-    #ax2 = fig.add_subplot(projection='3d', computed_zorder=True)
-    ax2 = fig.add_subplot(projection='3d')
-    ## PLOT VACUUM VESSEL TORUS
-    ptheta = np.linspace(-np.pi, np.pi, ntheta)
-    #pphi = np.linspace(0, 2.*np.pi, nphi)
-    pphi = np.linspace(0, np.pi, int(np.ceil(nphi/2)) ) # only plot half the torus, since it is symmetric
-
-    ptheta, pphi = np.meshgrid(ptheta, pphi)
-
-    px = (b_hidra.R0 + b_hidra.a*np.cos(ptheta)) * np.cos(pphi)
-    py = (b_hidra.R0 + b_hidra.a*np.cos(ptheta)) * np.sin(pphi)
-    pz = b_hidra.a * np.sin(ptheta)
-
-    ## CREATE HISTOGRAM 2
-    phi_edges = np.linspace(0, 360, nphi)
-    theta_edges = np.linspace(-180, 180, ntheta)
-    H_2, phi_edges, theta_edges = np.histogram2d(phi_plot_deg, theta_plot_deg, bins=[phi_edges, theta_edges], density=True) #density=False
-
-    ## Set up histogram output as colormap data
-    color_dimension = H_2
-    minn = 2.5E-7 #3E-7 #6 #1E-8
-    maxx = 3E-3
-    norm = colors.LogNorm(vmin=minn, vmax=maxx)
-
-    #my_cmap = copy.copy(colormaps['Blues'])
-    #my_cmap = copy.copy(colormaps['bone'])
-    my_cmap = copy.copy(plt.get_cmap('Greys_r'))
-    my_cmap.set_bad(my_cmap(39)) #33
-
-    m = plt.cm.ScalarMappable(norm=norm, cmap=my_cmap)
-    m.set_array([])
-    fcolors = m.to_rgba(color_dimension)
-
-    ## PLOT WALL POINTS 3D SURFACE WITH HISTOGRAM FACECOLORS
-    ax2.plot_surface(px, py, pz, rstride=1, cstride=1,
-                     vmin=minn, vmax=maxx,
-                     facecolors=fcolors,
-                     edgecolor='grey', linewidth=0.05,
-                     alpha=1.0, shade=False)
-
-    # set a camera projection with prescribed FOV
-    my_fov = 85 # degrees
-    focal_length = 1 / np.tan(np.radians(my_fov) / 2)
-    ax2.set_proj_type('persp', focal_length=focal_length)
-
-    #ax2.set_xlim3d(0.53,  0.94)
-    ax2.set_xlim3d(-0.94, -0.53)
-    ax2.set_ylim3d(-0.03,  0.03)
-    ax2.set_zlim3d(-0.20, 0.16)
-    ax2.set_axis_off()
-    ax2.elev = 2 #2
-    ax2.azim = -94
-    #plt.tight_layout()
-    plt.title('Distribution of Field Line Intersections with HIDRA Wall\n' + runString)
-
-    plotname = 'WallHist3D.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=600)
-    log.info('OUTPUT PLOT: {}'.format(plotname))
-    plt.close()
-    #plt.show()
-
-def boris_plotInitEnergies(init_file, mass, *, plot_dir, logger=None):
-    """Plots the initial energy distribution of particles to validate Maxwellian profile and ion temperature."""
-    log = logger or logging.getLogger(__name__)
-
-    if isinstance(init_file, (str, os.PathLike)):
-        init_conds = np.load(init_file, allow_pickle=False)
-    else:
-        init_conds = np.asarray(init_file)
-
-    # extract initial velocities, calculate initial energies in eV
-    v0s = init_conds[:,0:3].T
-    E0s = 0.5 * mass * KG_PER_AMU * (v0s[0]**2 + v0s[1]**2 + v0s[2]**2) / JOULES_PER_EV
-
-    ## create a 1d histogram of initial energies using numpy hist
-    counts, bin_edges= np.histogram(E0s, bins=500, density=False)
-    bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
-
-    # Fit the populated high-energy tail when a declining slope can be measured.
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def boris_plotInitEnergies(init_file, mass, *, plot_dir=None, logger=None, launch_temp_eV=None):
+    """Draw counts by initial kinetic energy and the historical tail fit."""
+    initial = np.load(init_file, allow_pickle=False) if isinstance(init_file, (str, os.PathLike)) else np.asarray(init_file)
+    vx, vy, vz = initial[:, :3].T
+    energy = 0.5 * mass * KG_PER_AMU * (vx**2 + vy**2 + vz**2) / JOULES_PER_EV
+    counts, edges = np.histogram(energy, bins=500)
+    centers = (edges[:-1] + edges[1:]) / 2
     tail = (np.arange(len(counts)) >= np.argmax(counts) + 100) & (counts > 0)
-    Te_calc = None
+    estimate = None
     if np.count_nonzero(tail) >= 2:
-        slope = np.polyfit(bin_centers[tail], np.log(counts[tail]), 1)[0]
+        slope = np.polyfit(centers[tail], np.log(counts[tail]), 1)[0]
         if slope < 0:
-            Te_calc = -1 / slope
+            estimate = -1 / slope
 
-    plt.figure()
-    plt.grid(which='both', zorder=0)
-    plt.hist(E0s, bins=500, density=False, color=UIUC['il_orange'], edgecolor=UIUC['il_blue'], zorder=2)  # histtype='step',
-    plt.xlabel('Initial Energy (eV)', fontsize=12)
-    plt.ylabel('# of Particles', fontsize=12)
-    plt.xlim(left=0, right=min(Te_calc*6, 5000) if Te_calc else None)
-    plt.xticks(fontsize=12)  # Increase x-tick label size
-    ax = plt.gca()
-    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f'{int(x/1000)}k' if x >= 1000 else f'{int(x)}'))
-    plt.yticks(fontsize=12)
-    #plt.yscale('log')
+    fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
+    ax.stairs(counts, edges, color=BLUE, fill=True, alpha=0.7)
+    ax.set(xlabel="Initial kinetic energy [eV]", ylabel="Particle count", title="Launch energy distribution")
+    ax.set_xlim(left=0, right=min(estimate * 6, 5000) if estimate else None)
+    ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+    notes = []
+    if launch_temp_eV is not None:
+        notes.append(f"Configured ion temperature {launch_temp_eV:g} eV")
+    if estimate is not None:
+        notes.append(f"High-energy tail estimate {estimate:.2f} eV")
+    if notes:
+        ax.text(0.98, 0.97, "\n".join(notes), transform=ax.transAxes, ha="right", va="top")
+    ax.grid()
+    return _finish(fig, plot_dir, "E0_Dist.png", logger)
 
-    plt.title('Initial Energy Distribution' if Te_calc is None else
-              'Initial Energy Distribution, $T_{{launch,est}}$ = {:.2f} eV'.format(Te_calc))
-    plt.tight_layout()
 
-    plotname = 'E0_Dist.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=300)
-    log.info('OUTPUT PLOT: {}'.format(plotname))
-    plt.close()
-
-def boris_plotInitVelocities(init_conds, initial_normals, Rmajor=0.72, *, plot_dir, logger=None):
-    """Plot local initial-velocity components and emission angle from the launch normal."""
-    log = logger or logging.getLogger(__name__)
-    init_conds = np.asarray(init_conds)
-    initial_normals = np.asarray(initial_normals)
-    velocities = init_conds[:, 0:3]
-    positions = init_conds[:, 3:6]
-
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def boris_plotInitVelocities(init_conds, initial_normals, Rmajor=0.72, *, plot_dir=None, logger=None):
+    """Draw local toroidal velocity components and angle from the launch normal."""
+    init_conds, initial_normals = np.asarray(init_conds), np.asarray(initial_normals)
+    velocities, positions = init_conds[:, :3], init_conds[:, 3:6]
     if velocities.shape != initial_normals.shape:
-        raise ValueError(
-            "Initial velocities and normals must have matching (N_particles, 3) shapes; "
-            f"got {velocities.shape} and {initial_normals.shape}"
-        )
+        raise ValueError("Initial velocities and normals must have matching (N_particles, 3) shapes")
 
     speeds = np.linalg.norm(velocities, axis=1)
     normal_magnitudes = np.linalg.norm(initial_normals, axis=1)
-    valid = (
-        np.all(np.isfinite(velocities), axis=1)
-        & np.all(np.isfinite(positions), axis=1)
-        & np.all(np.isfinite(initial_normals), axis=1)
-        & (speeds > 0)
-        & (normal_magnitudes > 0)
-    )
+    valid = (np.isfinite(velocities).all(axis=1) & np.isfinite(positions).all(axis=1)
+             & np.isfinite(initial_normals).all(axis=1) & (speeds > 0) & (normal_magnitudes > 0))
     if not np.any(valid):
         raise ValueError("No finite, nonzero initial velocities and normals are available to plot")
-
     velocities = velocities[valid]
-    positions = positions[valid]
     normals = initial_normals[valid] / normal_magnitudes[valid, None]
     unit_velocities = velocities / speeds[valid, None]
 
-    # Resolve each Cartesian velocity into the local toroidal (rho, theta, phi) basis.
-    x_pos, y_pos, z_pos = positions.T
-    major_radius = np.sqrt(x_pos**2 + y_pos**2)
-    theta = np.arctan2(z_pos, major_radius - Rmajor)
-    phi = -np.arctan2(y_pos, x_pos)
-    cos_theta, sin_theta = np.cos(theta), np.sin(theta)
-    cos_phi, sin_phi = np.cos(phi), np.sin(phi)
+    x, y, z = positions[valid].T
+    theta = np.arctan2(z, np.sqrt(x**2 + y**2) - Rmajor)
+    phi = -np.arctan2(y, x)
+    ct, st, cp, sp = np.cos(theta), np.sin(theta), np.cos(phi), np.sin(phi)
     vx, vy, vz = velocities.T
-    velocity_rtp = np.column_stack((
-        cos_theta*cos_phi*vx - cos_theta*sin_phi*vy + sin_theta*vz,
-        -sin_theta*cos_phi*vx + sin_theta*sin_phi*vy + cos_theta*vz,
-        -sin_phi*vx - cos_phi*vy,
-    ))
-
-    cos_emission_angle = np.einsum('ij,ij->i', unit_velocities, normals)
-    emission_angles_deg = np.degrees(np.arccos(np.clip(cos_emission_angle, -1.0, 1.0)))
-
-    fig, axes = plt.subplots(2, 2, figsize=(10, 8))
-    component_names = (r'$v_\rho$', r'$v_\theta$', r'$v_\phi$')
-    for ax, values, component_name in zip(axes.flat[:3], velocity_rtp.T / 1000, component_names):
-        ax.hist(values, bins=100, color=UIUC['il_orange'], edgecolor=UIUC['il_blue'])
-        ax.set_xlabel(f'{component_name} (km/s)')
-        ax.set_ylabel('# of Particles')
-        ax.grid(which='both', zorder=0, alpha=0.4)
-
-    angle_ax = axes.flat[3]
-    angle_ax.hist(
-        emission_angles_deg, bins=90, range=(0, 90), density=True,
-        color=UIUC['il_orange'], edgecolor=UIUC['il_blue'], label='Sampled',
+    components = (
+        ct*cp*vx - ct*sp*vy + st*vz,
+        -st*cp*vx + st*sp*vy + ct*vz,
+        -sp*vx - cp*vy,
     )
-    angle_grid_deg = np.linspace(0, 90, 361)
-    angle_grid_rad = np.radians(angle_grid_deg)
-    cosine_pdf_per_degree = np.sin(2*angle_grid_rad) * np.pi / 180
-    angle_ax.plot(angle_grid_deg, cosine_pdf_per_degree, color=UIUC['il_blue'],
-                  linewidth=2, label='Cosine-weighted expectation')
-    angle_ax.set_xlim(0, 90)
-    angle_ax.set_xlabel('Angle from Launch Normal (degrees)')
-    angle_ax.set_ylabel('Probability Density (1/degree)')
-    angle_ax.grid(which='both', zorder=0, alpha=0.4)
-    angle_ax.legend()
+    cos_angle = np.einsum("ij,ij->i", unit_velocities, normals)
+    angles = np.degrees(np.arccos(np.clip(cos_angle, -1, 1)))
 
-    fig.suptitle('Initial Velocity Distribution')
-    fig.tight_layout()
+    fig, axes = plt.subplots(2, 2, figsize=(8, 6), layout="constrained")
+    for ax, values, name in zip(axes.flat, components, (r"$v_\rho$", r"$v_\theta$", r"$v_\phi$")):
+        ax.hist(values / 1000, bins=100, color=BLUE, histtype="stepfilled", alpha=0.7)
+        ax.set(xlabel=f"{name} [km/s]", ylabel="Particle count")
+        ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+        ax.grid()
 
-    plotname = 'V0_Dist.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=300)
-    log.info('OUTPUT PLOT: {}'.format(plotname))
-    plt.close(fig)
-
-def boris_plotFinalEnergies(energy_array, mass, *, plot_dir, logger=None):
-    """Plots the final energy distribution of particles."""
-    log = logger or logging.getLogger(__name__)
-    ## create a 1d histogram of initial energies using numpy hist
-    counts, bin_edges= np.histogram(energy_array, bins=500, range=(0., 4000.), density=False)
-    bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
-
-    startfit_i = np.where(counts == np.max(counts))[0][0]
-    # find the first index where counts is less than 1
-     # if there are no values less than 1, we stop at the end of the distribution
-    if np.any(counts < 1):
-        stopfit_i = np.where(counts < 1)[0][0]
-    else:
-        stopfit_i = len(counts) - 1
-
-    # take log of only positive values to avoid log(0)
-    lnE = np.log(counts, out=np.zeros_like(counts, dtype=np.float64), where=(counts > 0))
-
-    if stopfit_i > startfit_i:
-        slope, intercept = np.polyfit(bin_centers[startfit_i:stopfit_i], lnE[startfit_i:stopfit_i], 1)
-    else:
-        slope, intercept = np.polyfit(bin_centers, lnE, 1)
-
-    Te_calc = -1/slope
-
-    plt.figure()
-    plt.grid(which='both', zorder=0)
-    plt.hist(energy_array, bins=500, range=(0., 4000.), density=False, color=UIUC['il_orange'], edgecolor=UIUC['il_blue'], linewidth=0.3, zorder=2)
-    plt.xlabel('Deposition Energy (eV)')
-    plt.ylabel('Number of Particles')
-    if not np.isnan(Te_calc) and not np.isinf(Te_calc):
-        plt.xlim(0, Te_calc*4)
-    else:
-        plt.xlim(0, 4000)
-    #plt.yscale('log')
-
-    plt.title('Final Energy Distribution, $T_{{est}}$ = {:.2f} eV'.format(Te_calc))
-    plt.tight_layout()
-
-    plotname = 'Ef_Dist.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=300)
-    log.info('OUTPUT PLOT: {}'.format(plotname))
-    plt.close()
-
-def boris_plotDepoAngles(angle_array, *, plot_dir, logger=None):
-    """Plots the distribution of deposition angles from the simulation."""
-    log = logger or logging.getLogger(__name__)
-    plt.figure()
-    plt.grid(which='both', zorder=0)
-    plt.hist(angle_array, bins=90, density=False, color=UIUC['il_blue'], edgecolor=UIUC['il_orange'], linewidth=0.3, zorder=2)
-
-    plt.xlabel('Deposition Angle (degrees from normal)')
-    plt.ylabel('Number of Particles')
-    plt.xlim(0, 90)
-
-    plt.title('Ion Angle Distribution (degrees from normal)')
-    plt.tight_layout()
-
-    plotname = 'Angle_Dist.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=300)
-    log.info('OUTPUT PLOT: {}'.format(plotname))
-    plt.close()
-
-def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colorLabel=None, myColormap='viridis', runString='default', *, plot_dir, launch_temp_eV, logger=None):
-    """Plots the combined 2D histogram and 1D statistical distribution of the given data."""
-    log = logger or logging.getLogger(__name__)
-    plt.rcParams.update({'font.size': 6})
-    #plt.rcParams.update({'figure.autolayout':True})
+    ax = axes[1, 1]
+    if np.any((angles >= 0) & (angles <= 90)):
+        ax.hist(angles, bins=90, range=(0, 90), density=True, color=BLUE,
+                histtype="stepfilled", alpha=0.7, label="Sampled")
+    grid = np.linspace(0, 90, 361)
+    ax.plot(grid, np.sin(2*np.radians(grid)) * np.pi / 180, color=ORANGE, label="Cosine-weighted reference")
+    ax.set(xlim=(0, 90), xlabel="Angle from launch normal [deg]", ylabel=r"Probability density [deg$^{-1}$]")
+    ax.grid()
+    ax.legend()
+    fig.suptitle("Launch velocity distributions")
+    return _finish(fig, plot_dir, "V0_Dist.png", logger)
 
 
-    height = 0.75
-
-    width_left = 5/6 * height #fig_height / aspect_left
-    width_right = 1/6 * height  # or choose a different one
-    h_buffer = 0.01  # horizontal buffer between left and right plots
-
-    # Total width for the figure
-    total_width = width_left + width_right + h_buffer
-    left_start = (1 - total_width) / 2
-    bottom_start = (1 - total_width) * 2 / 3
-    right_start = left_start + width_left + h_buffer
-
-    fig = plt.figure(figsize=(24, 4))
-    #fig = plt.figure(figsize=(20, 4))
-
-    axWall = fig.add_axes([left_start, bottom_start, width_left, height])
-    axWall.set_aspect(0.2)  # height/width
-
-    axDist = fig.add_axes([right_start, bottom_start, width_right, height])
-    global_plotPorts(axWall, logger=logger)
-
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colorLabel=None,
+                       myColormap="viridis", runString="default", *, plot_dir=None,
+                       launch_temp_eV=None, logger=None, midpoint=None):
+    """Draw each impact and its count marginal over the specified display range."""
+    values = np.asarray(data)
+    finite = values[np.isfinite(values)]
     if colorRange is None:
-        colorRange = np.array([0, 3*np.mean(data)])  # default color range if not provided
-        axDist.set_xlim(colorRange)
-    else:
-        axDist.set_xlim(colorRange)
-        nxticks = 5
-        lower_xtick = colorRange[0] + (colorRange[1] - colorRange[0]) / (nxticks+1)
-        upper_xtick = colorRange[1] - (colorRange[1] - colorRange[0]) / (nxticks+1)
-        axDist.set_xticks(np.linspace(lower_xtick, upper_xtick, nxticks))
+        upper = 3 * np.mean(finite) if finite.size else 0
+        colorRange = (0, upper if upper > 0 else 1)
+    low, high = colorRange
+    label = colorLabel or "Impact value"
+    norm = (colors.Normalize(low, high) if midpoint is None
+            else colors.TwoSlopeNorm(vmin=low, vcenter=midpoint, vmax=high))
+    cmap = colormaps[myColormap].with_extremes(bad="0.55")
+    fig, (ax, marginal) = plt.subplots(1, 2, figsize=(11, 3.9), layout="constrained",
+                                      gridspec_kw={"width_ratios": (3, 1.25)})
+    global_plotPorts(ax, display="scatter", logger=logger)
+    scatter = ax.scatter(phi_plot_deg, theta_plot_deg, c=values, cmap=cmap, norm=norm,
+                         s=6, linewidths=0, rasterized=True, plotnonfinite=True)
+    _wall_axes(ax, HIDRA_SPLIT_OFFSET_DEG, "Impact map", launch_temp_eV)
+    bar = fig.colorbar(scatter, ax=ax, location="bottom", label=label,
+                       extend="max" if np.any(finite > high) else "neither")
+    bar.ax.tick_params(labelsize=9)
 
-    sc = axWall.scatter(phi_plot_deg, theta_plot_deg, linewidths=0.0, s=0.05, c=data, cmap=myColormap, vmin=colorRange[0], vmax=colorRange[1])
-    norm = colors.Normalize(vmin=colorRange[0], vmax=colorRange[1])
+    _, edges, bars = marginal.hist(finite, range=(low, high), bins=90, linewidth=0)
+    for left, patch in zip(edges[:-1], bars):
+        patch.set_facecolor(cmap(norm(left)))
+    marginal.set(xlim=(low, high), xlabel=label, ylabel="Impact count",
+                 title=f"Marginal range {low:.3g}–{high:.3g}")
+    marginal.yaxis.set_major_locator(MaxNLocator(integer=True))
+    marginal.grid()
+    return _finish(fig, plot_dir, f"WallPts_{runString}.png", logger)
 
 
-    axWall.grid(linewidth = 0.5)#, linestyle=':', c='grey')
-
-    #axWall.set_xlabel('$\phi$ (+CCW from South-Side Split)', fontsize=12)
-    axWall.set_xlabel('$\\phi~\\mathit{(\\degree CCW~from~South\\text{-}Split)}$', fontsize=20)
-    axWall.set_xlim(0, 360)
-    phi_spacing = 18. # degrees
-    xticks = np.arange(phi_spacing, 361-phi_spacing, phi_spacing)
-    axWall.set_xticks(xticks)
-    #axWall.set_xticklabels([f'{int(tick)}' if i % 2 != 0 else '' for i, tick in enumerate(xticks)])
-    axWall.set_xticklabels([rf'{int(tick)}$\degree$' if i % 2 != 0 else '' for i, tick in enumerate(xticks)])
-    axWall.xaxis.set_tick_params(labelsize=16)
-
-    axWall.set_ylabel('Poloidal Location', fontsize=18)
-    axWall.set_ylim(-180, 180)
-    axWall.set_yticks(np.linspace(-180, 180, 5))
-    axWall.set_yticklabels(['', 'Bottom', 'Outer', 'Top', ''])
-    #axWall.yaxis.set_tick_params(labelsize=8, labelrotation=45)
-    axWall.yaxis.set_tick_params(labelsize=16, labelrotation=0)
-
-    axWall.text(0.9945, 0.974, rf'$\mathbf{{T_{{\mathrm{{launch}}}} = {launch_temp_eV}\,eV}}$',
-    transform=axWall.transAxes,
-    ha='right', va='top',
-    fontsize=18,
-    bbox=dict(boxstyle='square,pad=0.3', facecolor='white', edgecolor='black', linewidth=0.9))
-
-    n, bins, patches = axDist.hist(data, bins=90, range=colorRange, density=False, linewidth=0.3, zorder=2)
-    # Color each bar
-    cmap = colormaps[myColormap]
-    for bin_left, patch in zip(bins[:-1], patches):
-        color = cmap(norm(bin_left))  # or use bin center: (bin_left + bin_right)/2
-        patch.set_facecolor(color)
-
-    axDist.grid(which='both', zorder=0)
-    axDist.set_xlabel(colorLabel, fontsize=20)
-    axDist.xaxis.set_tick_params(labelsize=16)
-    axDist.set_yticklabels([])
-    axDist.yaxis.set_tick_params(color='white')
-
-    # Remove all padding between subplots
-    #plt.subplots_adjust(wspace=0, hspace=0)
-    plotname = 'WallPts_' + runString +  '.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=400)
-    log.info('OUTPUT PLOT: {}'.format(plotname))
-    plt.close()
-
-def boris_plotParticlesOverTime(maxN_array, tot_particles, tmax, dt, *, plot_dir, logger=None, survival_data=None):
-    """Plot survival and its finite-window integral, with a tail estimate when measurable."""
-    log = logger or logging.getLogger(__name__)
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def boris_plotParticlesOverTime(maxN_array=None, tot_particles=None, tmax=None, dt=None, *,
+                               plot_dir=None, logger=None, survival_data=None):
+    """Draw full-population survival and report restricted and estimated residence."""
     if survival_data is None:
-        time_steps = np.arange(0, tmax, dt)
-        sorted_maxTime = np.sort(maxN_array) * dt
-        particles_running = len(sorted_maxTime) - np.searchsorted(sorted_maxTime, time_steps, side='right')
-        frac_running = (particles_running - particles_running[0]) / tot_particles + 1
-        tau_res, tau_res_corr, slope = residence_time(frac_running, dt)
+        time = np.arange(0, tmax, dt)
+        end = np.sort(maxN_array) * dt
+        active = len(end) - np.searchsorted(end, time, side="right")
+        fraction = (active - active[0]) / tot_particles + 1
+        restricted, tail, slope = residence_time(fraction, dt)
     else:
-        time_steps, frac_running, tau_res, tau_res_corr, slope = survival_data
-    time_ms = time_steps * 1000
-    tau_res_est = tau_res + tau_res_corr
-    frac_at_tau_res = frac_running[np.argmin(np.abs(time_steps - tau_res_est))]
+        time, fraction, restricted, tail, slope = survival_data
 
-    # Plot the number of particles running over time
-    plt.figure(figsize=(8, 5))
-
-    plt.plot(time_ms, frac_running, color=UIUC['il_blue'], label='Particles Running', linewidth=1.5)
-
-    plt.fill_between(time_ms, frac_running, color=UIUC['il_blue'], alpha=0.3)
-
-    plt.plot(tau_res_est*1000, frac_at_tau_res, 'ro', label='Estimated Residence Time Point')
-
-    plt.axvline(tau_res_est*1000, 0.0, frac_at_tau_res,
-                 color='k', linestyle='--', label='Estimated Residence Time', zorder=0)
-
-    plt.xlabel('$t~[ms]$', fontsize=12)
-    plt.ylabel('$\\dfrac{N_{active}}{N_{total}}$', fontsize=12, rotation=0, labelpad=22)
-    plt.title('Estimated Residence Time = {:.3f}$\\mathit{{(+{:.3f}ms~correction) }}$'
-              .format(tau_res_est*1000, tau_res_corr*1000), fontsize=12)
-
-    plt.xlim(0, max(time_ms[-1], dt*1000))
-    plt.ylim(0, 1.05)
-    plt.xticks(np.arange(0, time_ms[-1]+0.1, 0.1), fontsize=12)
-    plt.yticks(fontsize=12)
-    plt.grid(which='both')#, linestyle=':', linewidth=0.5)
-    #plt.tight_layout()
-
-    plotname = 'IonsVtime.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=300)
-    log.info('OUTPUT PLOT: {}, residence time = {:.3f}ms, corr = {:.3f}ms, slope = {:.3f}'
-                   .format(plotname, tau_res*1000, tau_res_corr*1000, slope))
-    plt.close()
-
-def boris_plotCombined_Hist(wallPtArray, maxN_array, tot_particles, tmax, dt, runString, *, plot_dir, logger=None):
-    """Plots a combined histogram of wall intersection points and the percent of particles running over time."""
-    log = logger or logging.getLogger(__name__)
-    log.info('Plotting Combined Histogram...')
-
-    ## CREATE HISTOGRAM
-    # extract theta and phi
-    theta_plot = wallPtArray[1]
-    # convert to phi= +CCW (as if viewing from outside the vaccum vessel)
-    phi_plot = wallPtArray[2]*(-1) + 2*np.pi
-
-    # shift theta domain to -180 to 180
-    # for i in range(len(theta_plot)):
-    #     if theta_plot[i]>np.pi: theta_plot[i] -= 2*np.pi
-    theta_plot[theta_plot>np.pi] -= 2*np.pi #shift so that (theta=0) is centered in the plot
-
-    # convert to degrees
-    # shift to physical phi=0 at at the South-side split
-    a_phi = 18 #positive for consitency w/ histogram func! -18. # degrees, phi_comp is 18 CW from south-side split
-    phi_plot_deg = (phi_plot*(180/np.pi) + 180. + a_phi) % 360.
-    theta_plot_deg = theta_plot*(180/np.pi)
-
-    # define bin edges for 2d histogram
-    phi_edges = np.linspace(0, 360, 361)
-    theta_edges = np.linspace(-180, 180, 181)
-
-    H, phi_edges, theta_edges = np.histogram2d(phi_plot_deg, theta_plot_deg, bins=[phi_edges, theta_edges], density=True)
-    H = H.T # histogram reverse axes for some reason; transpose
+    fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
+    time_ms = 1000 * time
+    ax.plot(time_ms, fraction, color=BLUE, label="Observed active fraction", marker="." if len(time) == 1 else None)
+    ax.fill_between(time_ms, fraction, color=BLUE, alpha=0.17,
+                    label=f"Restricted integral {1000*restricted:.3g} ms")
+    if tail > 0:
+        ax.plot([], [], linestyle="none", label=f"Extrapolated tail contribution {1000*tail:.3g} ms")
+    ax.set(xlabel="Time [ms]", ylabel="Active fraction", ylim=(0, 1.05),
+           xlim=(0, time_ms[-1] if time_ms[-1] > 0 else (dt or 0.001) * 1000),
+           title=f"Estimated residence time {1000*(restricted + tail):.3g} ms")
+    ax.grid()
+    ax.legend(loc="lower left")
+    if logger is not None:
+        logger.info("Residence restricted %.6g s, tail %.6g s, tail slope %.6g 1/s", restricted, tail, slope)
+    return _finish(fig, plot_dir, "IonsVtime.png", logger)
 
 
-    ## CREATE %PARTICLES V TIME
-    # calculate the number of particles running over time (efficiently)
-    time_steps = np.arange(0, tmax, dt)
-    maxTime_array = maxN_array * dt
-    # sort maxTime_array once
-    sorted_maxTime = np.sort(maxTime_array)
-    # use searchsorted to find how many particles have maxTime > t for each t
-    particles_running = len(maxTime_array) - np.searchsorted(sorted_maxTime, time_steps, side='right')
-    pct_running = 100 * particles_running / tot_particles
-    pct_running += 100 - pct_running[0]
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def boris_plotTraces(ion_traces, b_hidra, *, plot_dir=None, logger=None,
+                     saved_steps=None, particle_ids=None, impact_ids=None, impact_steps=None):
+    """Draw saved Cartesian histories through the first available terminal sample.
 
+    Supply all four sampling/event arrays from v2 trace products to truncate
+    each impacted history by particle ID. With positions alone, draw every row.
+    """
+    metadata = (saved_steps, particle_ids, impact_ids, impact_steps)
+    if all(item is not None for item in metadata):
+        if ion_traces.shape[:2] != (len(saved_steps), len(particle_ids)):
+            raise ValueError("Trace shape must match saved steps and particle IDs")
+        stops = tracked_impact_steps(particle_ids, impact_ids, impact_steps)
+        lengths = trajectory_history_lengths(saved_steps, stops)
+    elif any(item is not None for item in metadata):
+        raise ValueError("Supply saved steps, particle IDs, impact IDs and impact steps together")
+    else:
+        lengths = np.full(ion_traces.shape[1], len(ion_traces), dtype=int)
 
-    ## PLOT HISTOGRAM
-    plt.rcParams.update({'font.size': 8})
-    #plt.rcParams.update({'figure.autolayout':True})
-
-    tot_scale = 0.8
-    width_left = 5/6 * tot_scale #fig_height / aspect_left
-    width_right = 1/6 * tot_scale  # or choose a different one
-    h_buffer = 0.01  # horizontal buffer between left and right plots
-
-    # Total width for the figure
-    total_width = (width_left + width_right)
-    left_start = (1 - total_width) / 2
-    bottom_start = (1 - total_width) * 2 / 3
-    right_start = left_start + width_left + h_buffer
-
-    fig = plt.figure(figsize=(24, 4))
-    axWall = fig.add_axes([left_start, bottom_start, width_left, tot_scale])
-    axWall.set_aspect(0.2)  # height/width
-    global_plotPorts(axWall, logger=logger)
-    # axRight = fig.add_axes([right_start, bottom_start, width_right, tot_scale])
-
-    axWall.imshow( H, interpolation='nearest', origin='lower',
-                extent=[phi_edges[0], phi_edges[-1], theta_edges[0], theta_edges[-1]],
-                cmap='Blues', norm=colors.LogNorm(vmin=1E-6, vmax=1E-3),
-                aspect=0.2 )
-
-    # axWall.colorbar(location='bottom', shrink=0.6)
-    axWall.grid(linewidth = 0.25, linestyle=':', c='grey')
-    axWall.set_xlabel(r'Toroidal Angle, $\phi$, $[\degree]$', fontsize=16)
-    axWall.set_xlim(0, 360)
-    xticks = np.linspace(9, 351, 39)
-    axWall.set_xticks(xticks)
-    axWall.set_xticklabels([f'{int(tick)}' if i % 2 == 0 else '' for i, tick in enumerate(xticks)])
-    axWall.xaxis.set_tick_params(labelsize=14)
-
-    axWall.set_ylabel('Poloidal Location', fontsize=14)
-    axWall.set_ylim(-180, 180)
-    axWall.set_yticks(np.linspace(-90, 90, 3))
-    axWall.set_yticklabels(['Bottom', 'Outer\nMidplane', 'Top'])
-    axWall.yaxis.set_tick_params(labelsize=12)
-
-
-    ## PLOT %PARTICLES V TIME
-    axRight = fig.add_axes([right_start, bottom_start, width_right, tot_scale])
-    # Convert time_steps from seconds to milliseconds for plotting
-    axRight.plot(time_steps*1000, pct_running, 'k')#, label='Particles Running')
-    #axRight.plot(time_steps, pct_running, 'k')#, label='Particles Running')
-
-    axRight.set_xlabel('Simulation Time (ms)', fontsize=12)
-    ## Set major ticks every 0.0001 and minor ticks every 0.00005 on the x-axis
-    axRight.set_xticks(np.linspace(0.0, 1.0, 11))
-    #axRight.set_xticks(np.linspace(0.0, 0.001, 11))
-    axRight.set_xlim(0, 1.0)
-    axRight.xaxis.set_tick_params(labelsize=12)
-
-    axRight.set_ylabel('% of Particles Running', fontsize=12)
-
-    axRight.set_yticks(np.linspace(10, 100, 10))
-    axRight.yaxis.set_label_position("right")
-    axRight.yaxis.tick_right()
-    axRight.set_ylim(0, 100)
-    #axRight.yaxis.set_tick_params(color='white')
-
-    # Set minor tick gridlines to be dashed and smaller width
-    axRight.grid(which='minor', linestyle=':', linewidth=0.5)
-    axRight.grid(which='major', linestyle='-', linewidth=1)
-
-    plotname = 'CombinedHistogram.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=400)
-    log.info('OUTPUT PLOT: {}'.format(plotname))
-    plt.close()
-
-def boris_plotTraces(ion_traces, b_hidra, *, plot_dir, logger=None):
-    """Plots the ion traces in 3D."""
-    log = logger or logging.getLogger(__name__)
-    fig = plt.figure()
-    ax = fig.add_subplot(111, projection='3d')
-    ax.set_title('Ion Traces')
-
-    ## PLOT VACUUM VESSEL BOTTOM-HALF TORUS
-    nphi = ntheta = 180
-    ptheta = np.linspace(-np.pi, 0, int(np.ceil(ntheta/2)) )
-    pphi = np.linspace(0, 2.*np.pi, nphi)
-    ptheta, pphi = np.meshgrid(ptheta, pphi)
-    px = (b_hidra.R0 + b_hidra.a*np.cos(ptheta)) * np.cos(pphi)
-    py = (b_hidra.R0 + b_hidra.a*np.cos(ptheta)) * np.sin(pphi)
-    pz = b_hidra.a * np.sin(ptheta)
-    ax.plot_surface(px, py, pz, rstride=9, cstride=9,
-                     facecolor='lightgrey',
-                     edgecolor='k', linewidth=0.1,
-                     alpha=1.0, shade=True, zorder=1)
-
-    for i in range(ion_traces.shape[1]):  # Loop over particles
-        this_ion = ion_traces[:, i, :]
-        # filter rows containing all zeros
-        this_ion = this_ion[~np.all(this_ion == 0, axis=1)]
-
-        this_X = this_ion[:,0] #ion_traces[:, i, 0]
-        this_Y = this_ion[:,1] #ion_traces[:, i, 1]
-        this_Z = this_ion[:,2] #ion_traces[:, i, 2]
-        #ax.plot(ion_traces[:, i, 0], ion_traces[:, i, 1], ion_traces[:, i, 2])
-
-        ax.plot(this_X, this_Y, this_Z, linewidth=0.5, zorder=5)
+    fig, ax = plt.subplots(figsize=(7, 5.6), subplot_kw={"projection": "3d"}, layout="constrained")
+    theta, phi = np.meshgrid(np.linspace(-np.pi, 0, 25), np.linspace(0, 2*np.pi, 73))
+    radius = b_hidra.R0 + b_hidra.a * np.cos(theta)
+    ax.plot_surface(radius * np.cos(phi), -radius * np.sin(phi), b_hidra.a * np.sin(theta),
+                    color="0.8", linewidth=0, alpha=0.32, rasterized=True)
+    for column, length in enumerate(lengths):
+        points = ion_traces[:length, column]
+        if len(points):
+            line, = ax.plot(*points.T, linewidth=1)
+            # A marker makes both single-sample and stationary tracks visible.
+            ax.plot(*points[:1].T, linestyle="none", marker=".", color=line.get_color())
 
     limit = b_hidra.R0 + b_hidra.a
-    ax.set_xlim([-limit, limit])
-    ax.set_ylim([-limit, limit])
-    ax.set_zlim([-b_hidra.a, b_hidra.a])
-    ax.set_xlabel('X')
-    ax.set_ylabel('Y')
-    ax.set_zlabel('Z')
-    ax.set_axis_off()  # Remove bounding box and grid
-    plt.tight_layout()
+    ax.set(xlim=(-limit, limit), ylim=(-limit, limit), zlim=(-b_hidra.a, b_hidra.a),
+           xlabel="X [m]", ylabel="Y [m]", zlabel="Z [m]", title="Tracked ion trajectories")
+    ax.set_box_aspect((limit, limit, b_hidra.a))
+    ax.zaxis.set_major_locator(MaxNLocator(3))
+    return _finish(fig, plot_dir, "IonTraces.png", logger)
 
-    plotname = 'IonTraces.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=600)
-    log.info('OUTPUT PLOT: {}'.format(plotname))
-    plt.close()
 
-def boris_plotTracesPoincare(ion_traces, b_hidra, *, plot_dir, logger=None):
-    """Plots the ion traces in polar coordinates (Poincare plot)."""
-    log = logger or logging.getLogger(__name__)
-    print('ion_traces shape:', ion_traces.shape)
-    fig = plt.figure()
-    ax = fig.add_subplot(111, projection='polar')
-    ax.set_title('Ion Traces')
-
-    for i in range(ion_traces.shape[1]):  # Loop over particles
-        this_ion = ion_traces[:, i, :]
-        # filter rows containing all zeros
-        this_ion = this_ion[~np.all(this_ion == 0, axis=1)]
-
-        this_ion_rtp = XYZ_to_RTP2(this_ion, b_hidra.R0).cpu().numpy()
-        this_r = this_ion_rtp[:,0] #ion_traces[:, i, 0]
-        this_theta = this_ion_rtp[:,1] #ion_traces[:, i, 1]
-
-        skip_indices = [1] #[0,1,3,5,6,7,8,10]
-        if i not in skip_indices:
-            ax.plot(this_theta, this_r, linewidth=0.5, zorder=5)
-
-    ax.set_rlim([0., b_hidra.a])#[-1, 1])
-    ax.set_rgrids([0.025, 0.05, 0.075, 0.1, 0.125, 0.15, 0.175],
-                labels=['', '', '', '', '', '', ''], angle=0, fontsize=4)
-    ax.set_thetagrids([0, 45, 90, 135, 180, 225, 270, 315],
-                #labels=['Low\nField', '', '', '', 'High\nField', '', '', ''], fontsize=12)
-                labels=['', '', '', '', '', '', '', ''], fontsize=12)
-
-    plotname = 'IonTracesPoin.png'
-    plt.savefig(Path(plot_dir) / plotname, dpi=300)
-    log.info('OUTPUT PLOT: {}'.format(plotname))
-    plt.close()
-    #plt.show()
-
+@mpl.rc_context(SCIENTIFIC_STYLE)
 def poincare_figure(radtheta_pts, phi_deg, minor_radius):
-    """Draw one padded Poincaré section in the computational poloidal coordinates."""
-    fig, ax = plt.subplots(figsize=(6, 6), subplot_kw={"projection": "polar"})
-    for theta, radius in radtheta_pts:
-        ax.scatter(theta, radius, marker=".", s=1, c="k", linewidths=0)
-    ax.set_rmax(minor_radius)
-    ax.grid(linewidth=0.25, linestyle=":", c="k")
-    ax.set_rgrids(np.arange(0.025, 0.18, 0.025), labels=[""] * 7, angle=0, fontsize=4)
-    ax.set_thetagrids(range(0, 360, 45), labels=[""] * 8, fontsize=12)
-    phi_phys_deg = (phi_deg + 198.0) % 360.0
-    ax.set_title(rf"$\phi_{{phy}}$={phi_phys_deg:g}° CW from North Split" + "\n"
-                 + rf"$\phi_c$={phi_deg:g}°", loc="left")
-    fig.tight_layout()
+    """Draw one section from (surface, theta/r, hit) crossing arrays."""
+    fig, ax = plt.subplots(figsize=(6, 6), layout="constrained")
+    palette = colormaps["viridis"]
+    hits = sum(np.count_nonzero(np.isfinite(theta)) for theta, _ in radtheta_pts)
+    size = 8 if hits < 400 else 2
+    for index, (theta, radius) in enumerate(radtheta_pts):
+        color = palette(0.12 + 0.73 * index / max(1, len(radtheta_pts) - 1))
+        ax.scatter(*_section_xy(theta, radius), color=color, s=size, linewidths=0, rasterized=True)
+    _cross_section(ax, 100 * minor_radius)
+    ax.set_title(f"Poincaré section · computational φ {phi_deg:g}°\n"
+                 f"Historical HIDRA plane angle {poincare_device_phi_deg(phi_deg):g}°")
+    ax.legend(loc="upper right")
     return fig
 
 
+@mpl.rc_context(SCIENTIFIC_STYLE)
 def connection_length_figure(radii, lengths, detected, launch_phi_deg):
-    """Mark the detected launch surface on the connection-length diagnostic."""
-    fig, ax = plt.subplots()
-    ax.plot(radii, lengths, "-o", color="black")
-    ax.plot(radii[detected], lengths[detected], "^", color="blue")
-    ax.set(title=f"Connection length at launch φ = {launch_phi_deg:g}°",
+    """Mark the detected LCFS on the connection-length diagnostic."""
+    fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
+    ax.plot(radii, lengths, "-o", color=BLUE)
+    ax.plot(radii[detected], lengths[detected], "^", color=ORANGE, markersize=7,
+            label=f"Detected LCFS index {detected}")
+    ax.set(title=f"Connection lengths · launch φ {launch_phi_deg:g}°",
            xlabel="Launch minor radius [m]", ylabel="Connection length [m]", yscale="log")
     ax.grid(True, which="both")
+    ax.legend()
+    return fig
+
+
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def launch_plane_figure(crossings, fitted_contour, shells, normal_rtp, minor_radius,
+                        phi_deg, surface_index, normal_offset=None):
+    """Draw prepared (theta, radius) geometry and local unit-basis normal components."""
+    fig, ax = plt.subplots(figsize=(6, 6), layout="constrained")
+    ax.scatter(*_section_xy(*crossings), s=4, color="0.5", linewidths=0,
+               rasterized=True, label="Poincaré crossings")
+    ax.plot(*_section_xy(*fitted_contour), color=BLUE, label="Fourier fit")
+    for i, shell in enumerate(shells):
+        ax.scatter(*_section_xy(*shell.T), color=ORANGE, s=9, linewidths=0,
+                   label="Emitters" if i == 0 else None, rasterized=True)
+    if normal_rtp is not None:
+        theta, radius = shells[-1].T
+        radial, poloidal = normal_rtp[:, :2].T
+        # Convert orthonormal local components into cross-section Cartesian arrows.
+        u = radial*np.cos(theta) - poloidal*np.sin(theta)
+        v = radial*np.sin(theta) + poloidal*np.cos(theta)
+        valid = np.hypot(u, v) > 1e-12
+        label = "Projected normals (final shell)"
+        if normal_offset is not None:
+            label = f"Projected normals, shell Δr {normal_offset:g} m"
+        ax.quiver(*_section_xy(theta[valid], radius[valid]), u[valid], v[valid],
+                  angles="xy", scale_units="xy", scale=1 / (7 * minor_radius),
+                  color=BLUE, width=0.003, label=label)
+    _cross_section(ax, 100 * minor_radius)
+    ax.set_title(f"Launch surface {surface_index} · computational φ {phi_deg:g}°")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncols=2)
+    return fig
+
+
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def flux_by_surface_figure(toroidal_flux, normalized_flux, phi_deg, *, outward=True, lcfs_index=None):
+    """Draw saved plane-by-plane toroidal flux and prepared normalized values."""
+    fig, (absolute, normalized) = plt.subplots(2, 1, figsize=(7, 5.4), sharex=True, layout="constrained")
+    palette = colormaps["viridis"]
+    for i, phi in enumerate(phi_deg):
+        color = palette(0.12 + 0.73 * i / max(1, len(phi_deg) - 1))
+        absolute.plot(toroidal_flux[:, i], color=color, label=f"{phi:g}°")
+        normalized.plot(normalized_flux[:, i], color=color)
+    if len(phi_deg) <= 9:
+        absolute.legend(title="Computational φ", ncols=3)
+    else:
+        used_colors = colors.ListedColormap(palette(np.linspace(0.12, 0.85, len(phi_deg))))
+        scale = mpl.cm.ScalarMappable(norm=colors.Normalize(0, len(phi_deg) - 1), cmap=used_colors)
+        ticks = np.linspace(0, len(phi_deg) - 1, 5, dtype=int)
+        fig.colorbar(scale, ax=[absolute, normalized], ticks=ticks, format=lambda i, _: f"{phi_deg[int(i)]:g}°",
+                     label="Computational φ")
+    if lcfs_index is not None:
+        for ax in (absolute, normalized):
+            ax.axvline(lcfs_index, color="0.4", linestyle="--")
+        absolute.set_title(f"Clipped flux by launch surface · selected LCFS index {lcfs_index}")
+    absolute.set_ylabel("Toroidal flux [Wb]")
+    ylabel = r"Outward normalized flux" if outward else r"Inward complement ($1-\psi_\mathrm{norm}$)"
+    normalized.set(xlabel="Launch surface index", ylabel=ylabel)
+    normalized.xaxis.set_major_locator(MaxNLocator(integer=True))
+    for ax in (absolute, normalized):
+        ax.grid()
+    return fig
+
+
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def selected_flux_profile_figure(values, fit_mask, phi_deg, plane_index):
+    """Draw clipped outward values and identify labels eligible for fitting."""
+    fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
+    indices = np.arange(len(values))
+    ax.bar(indices[~fit_mask], values[~fit_mask], color="0.7", label="Displayed only")
+    ax.bar(indices[fit_mask], values[fit_mask], color=BLUE, label="Eligible for profile fit")
+    missing = ~np.isfinite(values)
+    if np.any(missing):
+        ax.scatter(indices[missing], np.zeros(np.count_nonzero(missing)), marker="x",
+                   color="0.3", label="Undefined")
+    ax.set(xlabel="Launch surface index", ylabel="Clipped outward normalized flux",
+           title=f"Selected reconstruction plane {plane_index} · computational φ {phi_deg:g}°")
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+    ax.grid()
+    ax.legend()
+    return fig
+
+
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def profile_field_figure(gradient, scalar, index, phi_deg, units):
+    """Draw potential and the prepared orthonormal components of its negative gradient."""
+    fig, axes = plt.subplots(1, 5, subplot_kw={"projection": "polar"},
+                             figsize=(13.5, 4.1), layout="constrained")
+    phi_unit, e_unit = ("V", "V/m") if units == "volts" else ("dimensionless", "m⁻¹")
+    panels = [(scalar, "Potential", phi_unit),
+              (gradient.flux_grad_magnitude[index], r"$|E|$", e_unit),
+              (gradient.flux_grad_radial[index], r"$E_\rho$", e_unit),
+              (gradient.flux_grad_poloidal[index], r"$E_\theta$", e_unit),
+              (gradient.flux_grad_toroidal[index], r"$E_\phi$", e_unit)]
+    theta = np.r_[0.0, gradient.thetas]
+    undefined_color = "#62676e"
+    has_undefined = False
+    for i, (ax, (array, label, unit)) in enumerate(zip(axes, panels)):
+        values = np.ma.masked_invalid(array)
+        values = np.ma.concatenate((values[-1:], values), axis=0).T
+        undefined = np.any(np.ma.getmaskarray(values))
+        has_undefined |= undefined
+        all_zero = values.count() and np.all(values.compressed() == 0)
+        if i >= 2:
+            extent = float(np.ma.max(np.ma.abs(values))) if values.count() else 0
+            norm = colors.CenteredNorm(halfrange=extent or 1)
+            cmap = colormaps["coolwarm"]
+        else:
+            norm = colors.Normalize()
+            cmap = colormaps["viridis"]
+        ax.set_facecolor(undefined_color if undefined else "white")
+        mesh = ax.pcolormesh(theta, 100 * gradient.rads, values, shading="gouraud", norm=norm,
+                             cmap=cmap.with_extremes(bad=undefined_color), rasterized=True)
+        ax.set(title=label, rlim=(0, 100 * gradient.rads[-1]))
+        ax.set_thetagrids([0, 90, 180, 270])
+        ax.yaxis.set_major_locator(MaxNLocator(3))
+        ax.tick_params(labelsize=8, pad=1)
+        bar = fig.colorbar(mesh, ax=ax, location="bottom", label=unit, pad=0.12)
+        if all_zero:
+            bar.set_ticks([0])
+        else:
+            bar.locator = MaxNLocator(4)
+            bar.update_ticks()
+    title = f"Potential and electric field · computational φ {phi_deg:g}° · radius [cm]"
+    fig.suptitle(title + (" · gray marks undefined values" if has_undefined else ""))
     return fig
 
 
@@ -1473,22 +1171,3 @@ def boris_plotTraceAnim(ion_traces, b_hidra, runString='default', *, plot_dir, l
         log.info('OUTPUT PLOT: {} (serial GIF, steps_per_frame={}, fps={})'.format(
             plotname_gif, steps_per_frame, fps))
     plt.close()
-
-
-def profile_field_figure(gradient, scalar, index, phi_deg, units):
-    """Prepared potential and its negative gradient on one target cross-section."""
-    fig, axes = plt.subplots(1, 5, subplot_kw={"projection": "polar"},
-                             figsize=(15, 3.7), layout="constrained")
-    phi_unit, e_unit = ("V", "V/m") if units == "volts" else ("normalized", "1/m")
-    panels = [(scalar, f"Potential [{phi_unit}]"),
-              (gradient.flux_grad_magnitude[index], f"|E| [{e_unit}]"),
-              (gradient.flux_grad_radial[index], f"$E_r$ [{e_unit}]"),
-              (gradient.flux_grad_poloidal[index], rf"$E_\theta$ [{e_unit}]"),
-              (gradient.flux_grad_toroidal[index], rf"$E_\phi$ [{e_unit}]")]
-    theta = np.r_[0.0, gradient.thetas]
-    for ax, (values, label) in zip(axes, panels):
-        mesh = ax.pcolormesh(theta, gradient.rads, np.vstack((values[-1], values)).T, shading="gouraud")
-        ax.set(title=label, yticks=[])
-        fig.colorbar(mesh, ax=ax, location="bottom")
-    fig.suptitle(f"Computational toroidal angle {phi_deg:g}°")
-    return fig

@@ -273,6 +273,11 @@ Summary figures are saved directly in `plots/`. The magnetic stage groups
 plane figures in `plots/poincare/`. Flux profile diagnostics go in
 `plots/reconstruction/` and `plots/fields/` when enabled, and transport
 groups launch and wall figures in `plots/launch/` and `plots/deposition/`.
+Automated static figures use Matplotlib PNG output and run headlessly with
+`MPLBACKEND=Agg`. Reuse the [static plotting functions](docs/PUBLIC_API.md#static-figures)
+to build figures from numerical products and export PNG, PDF or SVG with
+`Figure.savefig`. New magnetic runs save the plotted field-line lengths in
+`data/connection_lengths.npy`, in metres and launch-surface order.
 Transport publishes under `output/<NAME>/profiles/<PROFILE>/transport/<RUN>/`.
 Read the completed manifest for effective settings, impact counts and product
 filenames. Use `--rerun` to archive and replace an existing leaf stage.

@@ -7,23 +7,12 @@ from scipy.optimize import linear_sum_assignment
 from scipy.integrate import dblquad
 import matplotlib as mpl
 import matplotlib.pyplot as plt
-import matplotlib.gridspec as gridspec
+from matplotlib.ticker import MaxNLocator, MultipleLocator
 from illiad.mesh import Mesh
 from illiad.utilities.coordtrans import axisShift
 from .._config_schema import PROFILE
+from .._plot_style import SCIENTIFIC_STYLE, save_figure
 from .fourier import fit_fourier_contour
-
-np.set_printoptions(threshold=np.inf)
-mpl.rcParams.update({
-    # --- fonts & text (publication, ~8–12 pt at final size) ---
-    "font.family": "serif",
-    "font.serif": ["Times New Roman", "Times", "Nimbus Roman", "DejaVu Serif"],
-    "mathtext.fontset": "dejavuserif",
-    "axes.titlesize": 10,
-    "axes.labelsize": 9,
-    "xtick.labelsize": 8,
-    "ytick.labelsize": 8,
-})
 
 class FluxCalculator:
     """Calculate toroidal flux. Optional crossing_info(row, source_phi_deg) returns
@@ -85,9 +74,10 @@ class FluxCalculator:
                     plot_dir.mkdir(exist_ok=True)
                     self.finalize_plotting(fig, *axes, phi_deg,
                                            plot_dir / f"splines_{phi_index:04d}.png")
-            finally:
+            except BaseException:
                 if fig is not None:
                     plt.close(fig)
+                raise
 
             del flux_surfaces
             if phi_index % 5 == 0:
@@ -118,22 +108,11 @@ class FluxCalculator:
 
     def flux_figure(self, *, outward=False):
         """Plot plane-by-plane flux and the requested normalization against launch index."""
-        fig_post = plt.figure()
-        ax_psi = fig_post.add_subplot(211, ylabel="Toroidal flux [Wb]")
-        ax_norm = fig_post.add_subplot(212, xlabel="Surface index",
-                                       ylabel="Normalized toroidal flux" if outward else "Inward profile")
-        normalized = self.psi_norm if outward else self.total_flux_norm
-        for i, phi in enumerate(self.phi_gens):
-            ax_psi.plot(self.tot_flux_array[:, i], label=f"{phi:g}", linewidth=1)
-            ax_norm.plot(normalized[:, i], linewidth=1)
-        ax_psi.set_title("Toroidal angles [deg]", loc="right", fontsize=8)
-        ax_psi.set_ylim(0, 1.1*np.nanmax(self.tot_flux_array))
-        ax_psi.grid(which='both', linestyle=':', linewidth=0.5)
-        ax_psi.legend(loc='upper right', fontsize=5,ncols=3)
-        ax_norm.set_ylim(0, 1.1)
-        ax_norm.grid(which='both', linestyle=':', linewidth=0.5)
+        from ..plotting import flux_by_surface_figure
 
-        return fig_post
+        normalized = self.psi_norm if outward else self.total_flux_norm
+        return flux_by_surface_figure(self.tot_flux_array, normalized, self.phi_gens,
+                                      outward=outward, lcfs_index=self.lcfs_index)
 
 
     def init_output_arrays(self):
@@ -255,13 +234,17 @@ class FluxCalculator:
         unique_indices = np.unique(points_tr_magAxis[:, 0], return_index=True)[1]
         points_tr_magAxis = points_tr_magAxis[unique_indices]
         points_tr_magAxis = points_tr_magAxis[np.argsort(points_tr_magAxis[:, 0])]
-        # Plot thera-r Poincare points
-        ax_rect.scatter(points_tr_magAxis.T[0]*180.0/np.pi, points_tr_magAxis.T[1], color='k', s=0.25, linewidths=0.0)
+        has_fit = np.isfinite(points_mag).any()
+        point_color = "0.4" if has_fit else "tab:red"
+        ax_rect.scatter(np.degrees(points_tr_magAxis[:, 0]), 100 * points_tr_magAxis[:, 1],
+                        color=point_color, s=2, linewidths=0, rasterized=True)
 
-        # Overlay the Fourier fit used for integration.
-        if self.valid_surfs[surf_index][phi_index]:
-            for i in range(0, num_subsets[surf_index]):
-                ax_rect.scatter(points_mag[i].T[0]*180.0/np.pi, points_mag[i].T[1], s=0.5, linewidths=0.05)
+        # Overlay the contours used for integration, including fits excluded by LCFS containment.
+        if has_fit:
+            for theta, radius in points_mag.transpose(0, 2, 1):
+                ax_rect.scatter(np.degrees(theta), 100 * radius, color="tab:blue",
+                                s=1.5, linewidths=0, rasterized=True,
+                                alpha=0.85 if surface_inside_lcfs else 0.35)
 
 
         if np.isfinite(iota_values[surf_index]):
@@ -291,41 +274,35 @@ class FluxCalculator:
         else:
             surface_centers_geoAxis = self.centers_array[surf_index][phi_index][0].T
 
-        ax_polar.scatter(surface_thetas, surface_radii, s=0.3, linewidths=0.0)
+        ax_polar.scatter(surface_thetas, 100 * surface_radii, s=2, linewidths=0, rasterized=True)
         if surface_centers_geoAxis.shape[-1] > 1:
-            ax_polar.scatter(surface_centers_geoAxis[0], surface_centers_geoAxis[1], s=15, color='k', marker='x',  linewidths=0.5)
+            ax_polar.scatter(surface_centers_geoAxis[0], 100 * surface_centers_geoAxis[1],
+                             s=18, color="k", marker="x", linewidths=0.8)
 
 
     def finalize_plotting(self, fig, ax_rect, ax_hist, ax_polar, phi_deg, path):
-        """Format and save the plot for one toroidal angle."""
-        fig.suptitle(r'Toroidal Angle $\phi={}\degree$'.format(int(phi_deg)), fontsize=12, x=0.18, y=0.98)
-        # rectangular plot
-        ax_rect.set_ylim(0, 0.19)
-        ax_rect.set_xlim(0, 360)
-        ax_rect.tick_params(axis='both', which='major', labelsize=6)
-        ax_rect.set_xticks(np.arange(0, 361, 90))
-        ax_rect.set_xticklabels([])
-        ax_rect.set_yticks(np.arange(0.0, 0.19, 0.025))
-        ax_rect.set_yticklabels(['', '2.5', '5', '7.5', '10', '12.5', '15', '17.5'])
-        ax_rect.grid(linewidth=0.5, linestyle=':', c='grey')
-        ax_rect.set_ylabel('[cm]', fontsize=8)
-        # iota profile
-        ax_hist.set_xlim(self.lcfs_index - 1, self.nsurfaces)
-        ax_hist.tick_params(axis='both', which='major', labelsize=6)
-        ax_hist.grid(linewidth=0.5, linestyle=':', c='grey')
-        ax_hist.set_xlabel('Surface index', fontsize=8)
-        ax_hist.set_ylabel('Rotational transform $\\iota$', fontsize=8)
-        ax_hist.set_title('Orange: matched low-order rational', color='tab:orange', fontsize=7)
-        # polar plot
-        ax_polar.set_rlim(0, 0.19)
-        ax_polar.tick_params(axis='both', which='major', labelsize=8) #,pad=10)
-        ax_polar.grid(linewidth=0.5, linestyle=':', c='grey')
-        ax_polar.set_thetagrids([0, 45, 90, 135, 180, 225, 270, 315],
-                            labels=['Low\nField', '', '', '', 'High\nField', '', '', ''], fontsize=8)
-        ax_polar.set_rgrids([0.025, 0.05, 0.075, 0.1, 0.125, 0.15, 0.175],
-                        labels=['', '5cm', '', '10cm', '', '15cm', ''], angle=0, fontsize=4)
-
-        fig.savefig(path, dpi=300)
+        """Format and save the reconstruction evidence for one source angle."""
+        fig.suptitle(f"Flux reconstruction · computational φ {phi_deg:g}° · selected LCFS {self.lcfs_index}")
+        ax_rect.set(xlim=(0, 360), ylim=(0, max(100 * self.field.a, ax_rect.get_ylim()[1])),
+                    xlabel="Magnetic-axis-relative θ [deg]", ylabel="Radius [cm]",
+                    title="Crossings and Fourier fits")
+        ax_rect.xaxis.set_major_locator(MultipleLocator(90))
+        ax_rect.grid()
+        ax_rect.scatter([], [], color="0.4", s=7, label="Crossings")
+        ax_rect.scatter([], [], color="tab:blue", s=7, label="Fourier fit")
+        ax_rect.scatter([], [], color="tab:red", s=7, label="No fit")
+        ax_rect.legend(loc="lower center", ncols=3)
+        ax_hist.set(xlim=(self.lcfs_index - 0.5, self.nsurfaces - 0.5),
+                    xlabel="Launch surface index", ylabel=r"Rotational transform $\iota$",
+                    title="Orange bars mark matched rationals")
+        ax_hist.xaxis.set_major_locator(MaxNLocator(integer=True))
+        ax_hist.grid()
+        ax_polar.set(rlim=(0, 100 * self.field.a), title="Geometrical-axis contours [cm]")
+        ax_polar.set_thetagrids([0, 90, 180, 270])
+        ax_polar.yaxis.set_major_locator(MaxNLocator(4))
+        ax_polar.scatter([], [], s=18, color="k", marker="x", label="Island center")
+        ax_polar.legend(loc="lower center", bbox_to_anchor=(0.5, -0.22))
+        save_figure(fig, path)
 
 
     def find_axis(self, theta_vals: np.ndarray, r_vals: np.ndarray, field: Mesh) -> np.ndarray:
@@ -451,20 +428,14 @@ class FluxCalculator:
         return reference[order]
 
 
+    @mpl.rc_context(SCIENTIFIC_STYLE)
     def init_plotting(self):
-        """Initialize the plotting for the flux calculations."""
-        width_in = 15 / 2.54 # 15 cm in inches
-        height_in = width_in * (9/16)  # Maintain 16:9 aspect ratio
-        fig = plt.figure(figsize=(width_in, height_in))
-
-        gs = gridspec.GridSpec(2, 2, width_ratios=[1.3, 1], wspace=0.35, hspace=0.0)
-        ax_polar = fig.add_subplot(gs[:,0], polar=True)
-        ax_rect = fig.add_subplot(gs[0,1], polar=False)
-        ax_hist = fig.add_subplot(gs[1,1], polar=False)
-
-        # Reduce margins around the entire figure
-        plt.subplots_adjust(left=0.08, right=0.97, top=0.92, bottom=0.12)
-
+        """Create the three axes for producer-time flux reconstruction diagnostics."""
+        fig = plt.figure(figsize=(9, 5.5), layout="constrained")
+        grid = fig.add_gridspec(2, 2, width_ratios=(1, 1.3))
+        ax_polar = fig.add_subplot(grid[:, 0], projection="polar")
+        ax_rect = fig.add_subplot(grid[0, 1])
+        ax_hist = fig.add_subplot(grid[1, 1])
         return fig, ax_rect, ax_hist, ax_polar
 
 

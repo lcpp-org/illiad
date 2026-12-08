@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from ._wall_display import histogram_phi_deg, histogram_theta_deg
 from .utilities.coordtrans import XYZ_to_RTP_many, RTP_XYZ_JAC
 from .utilities.physical_constants import JOULES_PER_EV
 
@@ -24,11 +25,30 @@ def impact_diagnostics(wall_xyz, wall_velocity, last_inside_step, mass_kg, major
 
 def deposition_histogram(wall):
     """Return raw (theta, phi) impact counts and the historical histogram bin edges."""
-    phi = (198.0 - np.degrees(wall[2])) % 360.0
-    theta = np.degrees(np.where(wall[1] > np.pi, wall[1] - 2*np.pi, wall[1]))
+    phi = histogram_phi_deg(np.degrees(wall[2]))
+    theta = histogram_theta_deg(wall[1])
     counts, phi_edges, theta_edges = np.histogram2d(
         phi, theta, bins=(np.arange(361), np.arange(-180, 181, 2)))
     return counts.T.astype(np.int64), phi_edges, theta_edges
+
+
+def tracked_impact_steps(particle_ids, impact_ids, impact_steps):
+    """Align impact steps to trace columns by particle ID.
+
+    A saved marker is active while its saved step is less than the returned
+    value. Survivors use the maximum int64 value so final samples stay active.
+    """
+    stops = np.full(np.shape(particle_ids), np.iinfo(np.int64).max, dtype=np.int64)
+    hits = dict(zip(impact_ids, impact_steps, strict=True))
+    for column, particle_id in enumerate(particle_ids):
+        if particle_id in hits:
+            stops[column] = hits[particle_id]
+    return stops
+
+
+def trajectory_history_lengths(saved_steps, stop_steps):
+    """Include the first terminal sample, including when a stride spans the impact."""
+    return np.minimum(np.searchsorted(saved_steps, stop_steps, side="left") + 1, len(saved_steps))
 
 
 def residence_time(fraction, dt):

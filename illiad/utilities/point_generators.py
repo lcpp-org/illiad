@@ -1,11 +1,7 @@
 import logging
 import numpy as np
-from scipy.interpolate import interp1d
-import matplotlib.pyplot as plt
-
-plt.rcParams.update({'font.size': 10})
-#plt.rcParams.update({'figure.autolayout':True})
-
+from illiad._plot_style import save_figure
+from illiad.plotting import launch_plane_figure
 from illiad.flux.fourier import fit_fourier_contour
 from illiad.particle import Ion
 from .coordtrans import RTP_to_XYZ, RTP_XYZ_JAC, axisShift, align_z_to_vector
@@ -106,22 +102,11 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, Bfield, genNormals
             nzu,
         ], axis=1)
 
-        ## START FIGURE FOR PLOTTING
-        fig = plt.figure()
-        ax = fig.add_subplot(111, polar=True)
-
-        ## PLOTTING THE FOURIER FIT
-        thetaPlot = np.linspace(0., 2*np.pi, 5000)
-        rPlot = contour(thetaPlot)
-        geoCenterCoords = axisShift(thetaPlot, rPlot, center_theta + np.pi, center_r)
-        ax.plot(th_in, r_in, '.', color='0.6', markersize=1.5)
-        ax.plot(*geoCenterCoords, '-k', linewidth=0.8)
-
         output_ind     = np.zeros((Ntheta, 3))
         output_ind_geo = np.zeros((Ntheta, 3))
         output_ind_XYZ = np.zeros((Ntheta, 3))
         output_ind_normal = np.zeros((Ntheta, 3))
-        plot_norm_rtp = np.zeros((Ntheta, 3))
+        shells = []
         outData = []
         outNormals = []
         n_invalid_normals = 0
@@ -157,8 +142,7 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, Bfield, genNormals
                 n_geom_fallback += np.count_nonzero(use_geom)
                 n_default_fallback += np.count_nonzero(~(valid | use_geom))
 
-            ## PLOTTING THE SEED POINTS
-            ax.plot(*output_ind_geo.T[:2], '--ok', linewidth=0.25, markersize=2)
+            shells.append(output_ind_geo[:, :2].copy())
             outData.extend(np.copy(output_ind_XYZ))
             if genNormals:
                 outNormals.extend(np.copy(output_ind_normal))
@@ -169,65 +153,19 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, Bfield, genNormals
                     f"Launch surface {lcfs_index}: {n_invalid_normals}/{Ntheta*len(drList)} seed-point normals were zero/invalid at phi={phi_deg} deg; "
                     f"using geometry fallback for {n_geom_fallback} and default [0,0,1] for {n_default_fallback}"
                 )
-            # CONVERT NORMAL VECTORS TO RTP FOR PLOTTING
-            for i in range(len(output_ind_normal)):
-                plot_norm_rtp[i] = RTP_XYZ_JAC(output_ind_geo[i], output_ind_normal[i], form='xyz2rtp')
+        normal_rtp = None
+        if genNormals and shells:
+            # output_ind and output_ind_normal both describe the final shell.
+            # The Jacobian takes the already reordered (rho, theta, phi) points.
+            normal_rtp = np.array([RTP_XYZ_JAC(point, normal, form="xyz2rtp")
+                                   for point, normal in zip(output_ind, output_ind_normal, strict=True)])
 
-
-
-            # Plot semicircles with normal as pole
-            semicircle_radius = 0.009  # Adjust size as needed
-            n_circle_points = 12       # Number of points for smooth semicircle
-
-            for i in range(len(output_ind_geo)):
-                center_theta, center_r = output_ind_geo[i][:2]
-                normal_theta_component, normal_r_component = plot_norm_rtp[i][:2]
-
-                # Calculate normal direction angle in polar coordinates
-                normal_direction = np.arctan2(normal_r_component, normal_theta_component)
-
-                # Create semicircle oriented ±90° to the normal
-                perp_angle = normal_direction #+ np.pi/2
-                start_angle = perp_angle - np.pi/2
-                end_angle = perp_angle + np.pi/2
-                angle_range = np.linspace(start_angle, end_angle, n_circle_points)
-
-                # Calculate semicircle points in Cartesian coordinates, then convert back
-                x_circle = center_r * np.cos(center_theta) + semicircle_radius * np.cos(angle_range)
-                y_circle = center_r * np.sin(center_theta) + semicircle_radius * np.sin(angle_range)
-
-                # Convert back to polar
-                r_circle = np.sqrt(x_circle**2 + y_circle**2)
-                theta_circle = np.arctan2(y_circle, x_circle)
-                theta_circle = theta_circle % (2 * np.pi) # Ensure positive theta values
-
-                lcfsfit = interp1d(geoCenterCoords[0], geoCenterCoords[1], fill_value="extrapolate")
-                r_lower = lcfsfit(theta_circle)
-
-                # Filter out points outside the domain
-                valid_points = (r_circle <= Bfield.a) & (r_circle >= 0)
-
-                if np.any(valid_points):
-                    ax.plot(theta_circle[valid_points], r_circle[valid_points], ':',
-                            color='blue', linewidth=0.8, alpha=0.8)
-                    ax.fill_between(theta_circle[valid_points], r_circle[valid_points], r_lower[valid_points], color='lightblue', alpha=0.8)
-
-            ## PLOT NORMAL VECTORS
-            ax.quiver(*output_ind_geo.T[:2], *plot_norm_rtp.T[:2],  color='blue', scale=18, width=0.004, angles='uv')
-
-
-        ax.set_rmax(Bfield.a)
-        ax.grid(linewidth = 0.25, linestyle=':', c='k')
-        ax.set_thetagrids([0, 45, 90, 135, 180, 225, 270, 315],
-                            labels=['Low\nField', '', '', '', 'High\nField', '', '', ''], fontsize=14)
-        ax.tick_params(pad=10)
-        ax.set_rgrids([0.025, 0.05, 0.075, 0.1, 0.125, 0.15, 0.175],
-                        labels=[], angle=0, fontsize=4)
-        #plt.title(r'$\phi$={:02.0f}$\degree$'.format(phi_deg), loc='left')
-        plt.tight_layout()
+        theta_plot = np.linspace(0, 2*np.pi, 5000)
+        fitted = axisShift(theta_plot, contour(theta_plot), center_theta + np.pi, center_r)
         plot_dir.mkdir(exist_ok=True)
-        fig.savefig(plot_dir / f"launch_plane_{index:04d}.png", dpi=300)
-        plt.close(fig)
+        figure = launch_plane_figure((th_in, r_in), fitted, shells, normal_rtp, Bfield.a,
+                                     phi_deg, lcfs_index, dr if shells else None)
+        save_figure(figure, plot_dir / f"launch_plane_{index:04d}.png")
 
         seed_list.extend(outData)
         normals_list.extend(outNormals)

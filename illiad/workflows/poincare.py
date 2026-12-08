@@ -8,33 +8,24 @@ import sys
 from time import perf_counter
 import traceback
 
-import matplotlib.pyplot as plt
 import numpy as np
 from tqdm import tqdm
 
+from .._plot_style import save_figure
 from ..config import ResolvedConfig
 from ..manifest import start_stage
 from ._magnetic import load_field
 from ..plotting import connection_length_figure, poincare_figure
 from ..poincare import Poincare, launch_seeds, pack_plane
-from ..poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
+from ..poincare_io import CONNECTION_LENGTHS_FILENAME, FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
 from ..stages import StageType
-
-
-def _save_figure(figure, path):
-    try:
-        figure.savefig(path, dpi=300)
-        if path.stat().st_size == 0:
-            raise OSError(f"Empty Poincaré figure: {path}")
-    finally:
-        plt.close(figure)
 
 
 def _write_plane(index, phi_deg, crossings, *, paths, plot_dir, major_radius, minor_radius):
     plane = pack_plane(crossings, major_radius)
     path = plane_path(paths.data, index)
     np.save(path, plane, allow_pickle=False)
-    _save_figure(poincare_figure(plane, phi_deg, minor_radius), plot_dir / path.with_suffix(".png").name)
+    save_figure(poincare_figure(plane, phi_deg, minor_radius), plot_dir / path.with_suffix(".png").name)
 
 
 def _write_products(paths, result, field, radii, launch_phi_deg, phi_deg, output_workers):
@@ -51,9 +42,10 @@ def _write_products(paths, result, field, radii, launch_phi_deg, phi_deg, output
         with ProcessPoolExecutor(max_workers=output_workers) as pool:
             list(pool.map(write, indices, phi_deg, planes))
     np.save(paths.data / PHI_FILENAME, phi_deg, allow_pickle=False)
+    np.save(paths.data / CONNECTION_LENGTHS_FILENAME, result.connection_lengths, allow_pickle=False)
     figure = connection_length_figure(radii, result.connection_lengths,
                                       result.detected_lcfs_index, launch_phi_deg)
-    _save_figure(figure, paths.plots / "connectLengths.png")
+    save_figure(figure, paths.plots / "connectLengths.png")
 
 
 @contextmanager
@@ -194,6 +186,7 @@ def run_poincare(resolved: ResolvedConfig, *, rerun=False):
             "AVAILABLE_SURFACE_INDICES": result.available_surface_indices,
             "NPLANES": len(phi_deg),
             "PHI_DEG_FILE": PHI_FILENAME,
+            "CONNECTION_LENGTHS_FILE": CONNECTION_LENGTHS_FILENAME,
             "TRACE_WORKERS": trace_workers,
             "OUTPUT_WORKERS": output_workers,
         }

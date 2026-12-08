@@ -5,7 +5,6 @@ import logging
 import gc
 import torch
 import numpy as np
-import matplotlib.pyplot as plt
 from torchrbf import RBFInterpolator
 
 from .._config_schema import FIT, FIT_3D
@@ -212,12 +211,12 @@ class FluxInterpolator:
 
     def selected_profile_figure(self):
         """Plot the selected plane's surface labels in launch order."""
-        fig, ax = plt.subplots()
-        ax.bar(range(len(self.linear_flux_array)), self.linear_flux_array)
-        ax.set(xlabel="Launch surface index", ylabel="Normalized flux",
-               title=self.profile_select_str)
-        ax.grid(True)
-        return fig
+        from ..plotting import selected_flux_profile_figure
+
+        return selected_flux_profile_figure(
+            self.linear_flux_array, self.valid_surface,
+            self.profile_phi_gens[self.best_phi_index], self.best_phi_index,
+        )
 
 
     def perform_interpolation(self, *, on_plane=None):
