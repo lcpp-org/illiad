@@ -10,6 +10,11 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 - Add `illiad.visualization.animate_ions` for interactive ion trajectory
   playback, selected-frame PNGs and exact-resolution H.264 MP4 export from
   completed transport runs using fastplotlib.
+- Restore the historical UIUC palette and Matplotlib colormap in
+  `illiad.colors`. Add viewer controls for scalar colormaps, marker size,
+  large particle selections, vessel wireframe opacity, and optional HIDRA
+  compass and port labels. Add the source-checkout research script
+  `misc_scripts/animate_ions.py`.
 - Save the exact magnetic connection-length vector used by the summary figure
   as `data/connection_lengths.npy`, referenced by `CONNECTION_LENGTHS_FILE`.
 - Load and query the assembled magnetic field from Python using

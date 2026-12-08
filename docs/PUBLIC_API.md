@@ -222,6 +222,22 @@ history through the first stored terminal position. Supplying positions
 alone draws every supplied sample. See the [transport output contract](IO_ARCHITECTURE.md#ion-transport)
 for angle conventions and wall-map units.
 
+### UIUC colors for Matplotlib
+
+`illiad.colors` exposes the historical Illinois palette and its Matplotlib
+colormap. The colormap is available as a reusable object with no global
+registration. It uses 256 linearly interpolated lookup entries. The color
+stops at 0, 0.01, 0.05, 0.50, 0.75 and 1 are storm gray, dark storm gray,
+Illinois blue, Illinois blue, Illinois orange and Illinois orange.
+
+```python
+from illiad.colors import UIUC, UIUC_CMAP
+
+ax.plot(x, y, color=UIUC["il_blue"])
+scatter = ax.scatter(x, y, c=energy_ev, cmap=UIUC_CMAP, vmin=0, vmax=20)
+ax.figure.colorbar(scatter, ax=ax, label="Energy (eV)")
+```
+
 ## Trajectory visualization
 
 `illiad.visualization.animate_ions` uses fastplotlib for interactive 3D ion
@@ -240,28 +256,38 @@ animate_ions(run, history="path", frame_stride=2, fps=60, output="IonTraceAnim.m
 ```
 
 - Use original simulated IDs from `trace_sampling.npz["particle_ids"]`.
-  The default displays up to 64 evenly spaced tracked columns. Explicit
-  selections allow up to 512 particles, or 128 with connected paths. The
-  window and the viewer's INFO log report the displayed and tracked counts.
+  With no explicit IDs or limit, the default displays up to 64 evenly
+  spaced tracked columns. Set `max_particles` to change the automatic
+  count or set a limit on explicit IDs. Explicit IDs are displayed in the
+  order supplied. The window and the INFO log report the selected, tracked,
+  and simulated counts along with the history mode.
 - Seek with the slider, step in either direction or jump to the ends. Drag
   to orbit and scroll to zoom. Play, pause, loop and adjust playback FPS
   in the window. In a script the call returns `None` when the window
   closes. Within an existing Qt application it returns a `QWidget` to retain.
 - Use `history="trail"` for fading points, `history="path"` for connected
-  paths or `history="none"` for current markers alone. `history_length`
-  defaults to 24 and is capped at 256 saved levels. Paths require at least
-  two levels of buffer capacity and can still display a run with one saved
-  level through its markers. Active markers disappear at the first saved
-  level at or after impact. Histories include the first stored terminal
-  point, which is the first outside integration state. Paths keep the
-  terminal segment visible, and trails fade with age in saved levels.
+  paths or `history="none"` for current markers alone. The default
+  `history_length=24` is measured in saved levels. The viewer reports
+  `selected particles × history_length` when history is enabled and raises
+  an error if that exceeds `max_history_samples=131_072`. Each connected
+  path uses a separate line graphic and requires a history length of at
+  least two. Use marker-only mode for large populations. Active markers
+  disappear at the first saved level at or after impact. Histories include
+  the first stored terminal point. Paths retain the terminal segment and
+  trails fade with age in saved levels.
 - `color="solid"` is the default. Use `"particle"` for colors tied to
-  original particle IDs, or `"speed"` (km/s) or `"energy"` (eV) for
-  colors from the stored velocity and resolved mass. Zero speed and energy
-  are valid. The purple-to-yellow scalar range stays fixed and defaults to
-  the minimum and maximum across selected valid saved samples, including
-  the first terminal sample. Supply `color_range=(low, high)` in the
-  corresponding units to compare different runs using the same scale.
+  original particle IDs, or `"speed"` (km/s) or `"energy"` (eV) for scalar
+  colors from the stored velocity and resolved mass. Scalar `cmap` accepts
+  registered Matplotlib names, colormap objects, and the alias `"UIUC"`.
+  The default `"plasma"` string uses the O3 0.20–1.00 colormap segment.
+  Other names and all colormap objects use their full range. The scalar
+  limits stay fixed across frames. The automatic limits are the minimum
+  and maximum across the selected valid saved samples, including the
+  first terminal sample. Pass `color_range=(low, high)` with finite
+  `0 <= low < high` in the corresponding units to skip that scan. Values
+  outside the limits use the nearest end color.
+- `marker_size=8` controls the current markers in pixels. Fading trail
+  points are half that size.
 - A PNG requires a zero-based saved `frame` index. `frame_stride`
   selects saved levels for playback and MP4, including the final saved
   level. The readout uses saved position time (`tₓ`) and, with
@@ -273,9 +299,52 @@ animate_ions(run, history="path", frame_stride=2, fps=60, output="IonTraceAnim.m
   `(width, height)` in pixels and defaults to `(1920, 1080)` for export.
   H.264 MP4 uses YUV420p and requires even dimensions. Frames stream to
   FFmpeg using the same scene and initial camera as interactive playback.
-- The wireframe uses the resolved vessel radii. Approximate port outlines
-  are read from `input_files/HIDRA_ports.csv` relative to the current
-  directory. Supply another `port_file` or pass `None` to omit them.
+- The full vessel wireframe uses the resolved radii, with axes hidden.
+  `wire_alpha` is between 0 and 1 and defaults to 128/255.
+  Port outlines use `input_files/HIDRA_ports.csv` relative to the working
+  directory. Enable `label_ports=True` for RLP and HIDRA-MAT. Both labels
+  use the CSV poloidal angle and sit 0.045 m outside the torus surface.
+  The shared registration `phi_comp = (162° − phi_csv) mod 360°` places
+  RLP at 306° and HIDRA-MAT at 90°. Supply another `port_file` or pass
+  `None` to omit both outlines and labels.
+- Enable `show_compass=True` for the 0.18 m compass rose in the laboratory
+  XY plane at `z = -RMINOR_M - 0.015 m`. The historical HIDRA north is
+  the CSV zero meridian, 162° clockwise from +X viewed from +Z.
+  The compass and ports use laboratory coordinates independently of coil
+  rotation and static wall-display offsets.
+
+### Research script
+
+Use the [source-checkout script](../misc_scripts/animate_ions.py) with
+ILLIAD installed. Run it directly with Python and supply the actual
+magnetic, profile and transport identifiers. Use `--output-root` if the
+run is outside the default `output/` directory.
+
+```bash
+python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID
+python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID --output IonTraceAnim.mp4
+python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID --frame 35 --output preview.png
+```
+
+The script defaults to UIUC energy colors from 0 to 20 eV, up to 30,000
+tracked particles, 4 px markers, no history, a saved-level stride of 2,
+and a full wireframe at 0.3 opacity. If enabled, history defaults to 24
+saved levels. It displays the port outlines, RLP and HIDRA-MAT labels, and
+the compass rose. The default playback rate is 60 FPS. MP4 defaults to
+3840 × 2160 at 120 FPS and includes the final saved level. Use
+`--resolution WIDTH HEIGHT`, `--fps`, and `--help` for overrides.
+
+The equivalent large-population export using the Python API is
+
+```python
+animate_ions(
+    run,
+    max_particles=30_000, color="energy", cmap="UIUC", color_range=(0, 20),
+    marker_size=4, history="none", show_compass=True, label_ports=True,
+    wire_alpha=0.3, frame_stride=2, fps=120, resolution=(3840, 2160),
+    output="IonTraceAnim.mp4",
+)
+```
 
 Install `.[viewer]` for graphics and `.[viewer,export]` for MP4. Offscreen
 export requires a usable WGPU adapter. When running an export environment
