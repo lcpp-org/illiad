@@ -146,12 +146,17 @@ PROFILE = {
 }
 
 TRANSPORT = {
-    "ION": {"ION_MASS": (positive, 6.941), "ION_TEMP": (positive, 2.0), "CHARGE_NUM": (count, 1)},
+    "ION": {
+        "SPECIES": (choices(*SPECIES_MASS_AMU), "Li"), "CHARGE_NUM": (count, 1),
+        "INITIAL_TEMP_EV": (positive, 2.0), "MASS_AMU": (positive, OMIT),
+    },
     "PLASMA": {
         "BACKGROUND_GAS_SPECIES": (choices(*SPECIES_MASS_AMU), "He"),
+        "BACKGROUND_MASS_AMU": (positive, OMIT), "BACKGROUND_ION_CHARGE_NUM": (count, 1),
+        "BACKGROUND_ION_TEMP_EV": (positive, 2.0),
         "ELECTRON_TEMP_EV": (positive, 50.0), "ION_ELECTRON_SAT_CURRENT_RATIO": (positive, 0.5),
         "PLASMA_POTENTIAL": (number, OMIT), "NEUTRAL_GAS_TEMP_EV": (nonnegative, 0.025),
-        "NEUTRAL_GAS_DENSITY": (nonnegative, 3e18), "PLASMA_DENSITY": (nonnegative, 5e18),
+        "NEUTRAL_GAS_DENSITY": (nonnegative, 3e18), "ELECTRON_DENSITY": (nonnegative, 5e18),
         "FIELD_FILE_ELECTRIC": (string, OMIT), "FIELD_FILE_DENSITY": (string, OMIT),
     },
     "COLLISIONS": {

@@ -9,6 +9,7 @@ plt.rcParams.update({'font.size': 10})
 from illiad.flux.fourier import fit_fourier_contour
 from illiad.particle import Ion
 from .coordtrans import RTP_to_XYZ, RTP_XYZ_JAC, axisShift, align_z_to_vector
+from .physical_constants import JOULES_PER_EV, KG_PER_AMU
 
 import torch
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -255,8 +256,6 @@ def generate_MB_velocities(N_particles, normals_list, ion_temp, ion_mass, nparti
     """
     log = logger or logging.getLogger(__name__)
     log.info(f'GENERATING INITIAL VELOCITIES (MAXWELLIAN DIST., T={ion_temp}eV):')
-    kg_per_amu = 1.660_539_068E-27
-    kboltz = 1.602_176_634E-19 # Joules/eV
 
     # Cosine-weighted hemispherical emission: p(mu) = 2*mu for
     # mu = cos(angle from the outward normal), so mu = sqrt(U).
@@ -270,7 +269,7 @@ def generate_MB_velocities(N_particles, normals_list, ion_temp, ion_mass, nparti
 
     # GENERATE NORMAL DISTRIBUTION OF SPEEDS
     # Calculate the root mean square velocities
-    v_rms1d = np.sqrt( kboltz*ion_temp / (ion_mass*kg_per_amu) )
+    v_rms1d = np.sqrt(JOULES_PER_EV * ion_temp / (ion_mass * KG_PER_AMU))
     initSpeeds = v_rms1d * np.sqrt(np.random.chisquare(df=3, size=N_particles))
 
     # APPLY INIT SPEEDS TO THE RANDOM UNIT VECTORS

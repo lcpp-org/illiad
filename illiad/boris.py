@@ -7,7 +7,8 @@ import numpy as np
 import torch
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
-from .collisions import Collisions, kg_per_amu, kboltz
+from .collisions import Collisions, coulomb_factors
+from .utilities.physical_constants import ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU, get_species_mass_amu
 
 
 @dataclass
@@ -43,7 +44,9 @@ class Boris(Collisions):
     def __init__(self, *, logger=None):
         self.log = logger or logging.getLogger(__name__)
 
-    def setConditions(self, ion_list, *, dt=1e-8, tmax=1e-3, T_gas_eV=0.025, Ti_eV=2.0, n_gas=3e18, m_gas_amu=4.002603, max_time_levels=None):
+    def setConditions(self, ion_list, *, dt=1e-8, tmax=1e-3, T_gas_eV=0.025,
+                      T_b_eV=2.0, n_gas=3e18, m_gas_amu=get_species_mass_amu("He"),
+                      Z_b=1, max_time_levels=None):
         """Set prepared ions, time levels and background collision parameters.
 
         Args:
@@ -51,7 +54,9 @@ class Boris(Collisions):
             dt (float, optional): Time step for the simulation. Defaults to 1e-8.
             tmax (float, optional): Maximum time for the simulation. Defaults to 1e-3.
             n_gas (float, optional): Neutral gas density for neutral collision models.
-            m_gas_amu (float, optional): Mass of the background gas species in atomic mass units.
+            m_gas_amu (float, optional): Shared background neutral and ion mass in amu.
+            T_b_eV (float, optional): Background ion temperature in eV.
+            Z_b (int, optional): Background ion charge state.
 
         Returns:
             None
@@ -63,16 +68,18 @@ class Boris(Collisions):
 
         self.T_gas_eV = T_gas_eV # eV, room temperature
         self.m_gas_amu = m_gas_amu #amu, background gas mass
-        self.Ti_eV = Ti_eV # eV, ion temperature for ion-ion collision model
+        self.T_b_eV = T_b_eV
+        self.Z_b = Z_b
         self.n_gas = n_gas
 
-    def integrate(self, ions, Bfield, Efield=None, nfield=None, trace_IDs=(), trace_stride=1,
+    def integrate(self, ions, Bfield, Efield=None, ion_density=None, trace_IDs=(), trace_stride=1,
                   ion_neutral_collisions=None, ion_ion_collisions=None, *,
                   max_saved_levels=None, save_velocities=True):
         """Advance prepared ions and retain only requested particle histories on the mesh device.
 
         Position samples are at integer steps. The launch velocity is at time zero.
         Subsequent velocities are the staggered velocities used for that position update.
+        ion_density is a mesh or scalar background ion number density in m^-3.
         """
         try:
             trace_stride = int(trace_stride)
@@ -97,9 +104,15 @@ class Boris(Collisions):
 
         t_startInd = perf_counter()
         Nparticles = len(ions)
-        if ion_ion_collisions and nfield is None:
-            raise ValueError("Ion-ion collisions require a density field")
-        density_mesh = hasattr(nfield, "return_scalars")
+        if ion_ion_collisions:
+            if ion_density is None:
+                raise ValueError("Ion-ion collisions require background ion density")
+            mass, charge = ions[0].mass, ions[0].charge
+            if any(ion.mass != mass or ion.charge != charge for ion in ions):
+                raise ValueError("Ion-ion collisions require test ions with the same mass and charge")
+            factors = coulomb_factors(T_b_eV=self.T_b_eV, Z_a=charge / ELEMENTARY_CHARGE,
+                                      Z_b=self.Z_b, m_a_kg=mass, m_b_kg=self.m_gas_amu * KG_PER_AMU)
+        density_mesh = hasattr(ion_density, "return_scalars")
         if max_saved_levels is None:
             max_saved_levels = 1 + (self.nsteps - 1 + trace_stride - 1) // trace_stride
         tracked = torch.as_tensor(trace_IDs, dtype=torch.long, device=device)
@@ -110,8 +123,8 @@ class Boris(Collisions):
         with torch.no_grad():
             maxStep = torch.zeros(Nparticles, dtype=torch.int, device=device)
             qdt2m = torch.tensor([ion.charge_mass_ratio * self.dt / 2 for ion in ions], dtype=torch.float64, device=device)
-            kbTgasqMi = ((kboltz * self.T_gas_eV) / (self.m_gas_amu * kg_per_amu)
-                         if ion_neutral_collisions else None)
+            neutral_variance = (JOULES_PER_EV * self.T_gas_eV / (self.m_gas_amu * KG_PER_AMU)
+                                if ion_neutral_collisions else None)
 
             v_k = torch.as_tensor(np.array([ion.vel0_XYZ for ion in ions]), dtype=torch.float64, device=device)
 
@@ -158,8 +171,8 @@ class Boris(Collisions):
                         Evec_active = 0.0
 
                     if ion_ion_collisions:
-                        ne_active = (nfield.return_scalars(actv_weights, full_phi_corner_indices)
-                                     if density_mesh else nfield)
+                        n_b = (ion_density.return_scalars(actv_weights, full_phi_corner_indices)
+                               if density_mesh else ion_density)
 
                     t, s = _magnetic_rotation(b_vecs_active.T, rotation_fraction * qdt2m_active)
                     v_k_active = _rotate_velocity(v_k_active + Evec_active, t, s)
@@ -168,10 +181,11 @@ class Boris(Collisions):
                     if collisions_enabled:
                         if ion_neutral_collisions:
                             v_k_active = self.langevin(
-                                v_k_active, dt=self.dt, n_gas=self.n_gas, kbTgasqMi=kbTgasqMi,
+                                v_k_active, dt=self.dt, n_gas=self.n_gas,
+                                neutral_velocity_variance=neutral_variance,
                             )
                         if ion_ion_collisions:
-                            v_k_active = self.fokker_planck(v_k_active, ne_active, Ti_ev=self.Ti_eV, dt=self.dt)
+                            v_k_active = self.fokker_planck(v_k_active, n_b, dt=self.dt, factors=factors)
                         v_k_active = _rotate_velocity(v_k_active, t, s)
 
                     v_k_active = v_k_active + Evec_active

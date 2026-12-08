@@ -13,6 +13,7 @@ from PIL import Image
 from tqdm import tqdm
 from illiad.utilities.coordtrans import XYZ_to_RTP2
 from .boris_diagnostics import deposition_histogram, residence_time
+from .utilities.physical_constants import JOULES_PER_EV, KG_PER_AMU
 
 # UIUC branding color palette
 UIUC = {
@@ -42,7 +43,7 @@ def global_plotPorts(ax_, port_file="input_files/HIDRA_ports.csv", *, logger=Non
                                     fill=True, alpha=0.2, facecolor='black', edgecolor='black', linewidth=0.0)
         ax_.add_patch(port_plot)
 
-def boris_plotWallHist(wallPtArray, *, plot_dir, ion_temp_eV, logger=None, histogram=None):
+def boris_plotWallHist(wallPtArray, *, plot_dir, launch_temp_eV, logger=None, histogram=None):
     """Plot the legacy wall-hit distribution, normalized over impacts."""
     log = logger or logging.getLogger(__name__)
     if histogram is None:
@@ -84,9 +85,7 @@ def boris_plotWallHist(wallPtArray, *, plot_dir, ion_temp_eV, logger=None, histo
     ax.set_yticklabels(['', 'Bottom', 'Outer', 'Top', ''])
     ax.yaxis.set_tick_params(labelsize=12, labelrotation=0)
 
-    #ax.text(0.995, 0.975, f'$\\mathrm{{{ion_temp_eV}eV, {electric_field_V}V, Z{charge_num_Z}}}$',
-    #ax.text(0.9955, 0.9755, f'$\\mathbf{{ T_i = {ion_temp_eV}eV}}$',
-    ax.text(0.9945, 0.974, f'$\\mathbf{{ T_i = {ion_temp_eV}eV}}$',
+    ax.text(0.9945, 0.974, rf'$\mathbf{{T_{{\mathrm{{launch}}}} = {launch_temp_eV}\,eV}}$',
     transform=ax.transAxes,
     ha='right', va='top',
     fontsize=14,
@@ -218,9 +217,6 @@ def boris_plotWallPoints3D(phi_plot_deg, theta_plot_deg, b_hidra, runString, *, 
 def boris_plotInitEnergies(init_file, mass, *, plot_dir, logger=None):
     """Plots the initial energy distribution of particles to validate Maxwellian profile and ion temperature."""
     log = logger or logging.getLogger(__name__)
-    ## SOME PHYSICAL CONSTANTS
-    kg_per_amu = 1.66054E-27
-    kboltz = 1.602E-19 # Joules/eV
 
     if isinstance(init_file, (str, os.PathLike)):
         init_conds = np.load(init_file, allow_pickle=False)
@@ -229,7 +225,7 @@ def boris_plotInitEnergies(init_file, mass, *, plot_dir, logger=None):
 
     # extract initial velocities, calculate initial energies in eV
     v0s = init_conds[:,0:3].T
-    E0s = 0.5 * mass * kg_per_amu * (v0s[0]**2 + v0s[1]**2 + v0s[2]**2) / kboltz #eV
+    E0s = 0.5 * mass * KG_PER_AMU * (v0s[0]**2 + v0s[1]**2 + v0s[2]**2) / JOULES_PER_EV
 
     ## create a 1d histogram of initial energies using numpy hist
     counts, bin_edges= np.histogram(E0s, bins=500, density=False)
@@ -256,7 +252,7 @@ def boris_plotInitEnergies(init_file, mass, *, plot_dir, logger=None):
     #plt.yscale('log')
 
     plt.title('Initial Energy Distribution' if Te_calc is None else
-              'Initial Energy Distribution, $T_{{est}}$ = {:.2f} eV'.format(Te_calc))
+              'Initial Energy Distribution, $T_{{launch,est}}$ = {:.2f} eV'.format(Te_calc))
     plt.tight_layout()
 
     plotname = 'E0_Dist.png'
@@ -407,7 +403,7 @@ def boris_plotDepoAngles(angle_array, *, plot_dir, logger=None):
     log.info('OUTPUT PLOT: {}'.format(plotname))
     plt.close()
 
-def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colorLabel=None, myColormap='viridis', runString='default', *, plot_dir, ion_temp_eV, logger=None):
+def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colorLabel=None, myColormap='viridis', runString='default', *, plot_dir, launch_temp_eV, logger=None):
     """Plots the combined 2D histogram and 1D statistical distribution of the given data."""
     log = logger or logging.getLogger(__name__)
     plt.rcParams.update({'font.size': 6})
@@ -468,7 +464,7 @@ def boris_plotCombined(phi_plot_deg, theta_plot_deg, data, colorRange=None, colo
     #axWall.yaxis.set_tick_params(labelsize=8, labelrotation=45)
     axWall.yaxis.set_tick_params(labelsize=16, labelrotation=0)
 
-    axWall.text(0.9945, 0.974, f'$\\mathbf{{ T_i = {ion_temp_eV}eV}}$',
+    axWall.text(0.9945, 0.974, rf'$\mathbf{{T_{{\mathrm{{launch}}}} = {launch_temp_eV}\,eV}}$',
     transform=axWall.transAxes,
     ha='right', va='top',
     fontsize=18,

@@ -288,7 +288,10 @@ def test_transport_handoff_and_time_convention(workspace, profile):
     assert cfg["INTEGRATION"]["MAX_TIME_LEVELS"] == 10
     assert cfg["TRACKING"]["MAX_SAVED_LEVELS"] == 4  # 0, 4, 8, 9
     assert cfg["PLASMA"]["FIELD_FILE_DENSITY"] == "scalar.npy"
-    assert cfg["PLASMA"]["M_GAS_AMU"] == 4.002603
+    assert cfg["PLASMA"]["BACKGROUND_MASS_AMU"] == 4.002603
+    assert cfg["PLASMA"]["ELECTRON_DENSITY"] == 5e18
+    assert cfg["PLASMA"]["BACKGROUND_ION_CHARGE_NUM"] == 1
+    assert cfg["PLASMA"]["BACKGROUND_ION_TEMP_EV"] == 2.0
     assert cfg["PLASMA"]["PLASMA_POTENTIAL"] == pytest.approx(
         25 * math.log(2 * 4.002603 * 1.660539068e-27 / (2 * math.pi * 9.109383701e-31)))
     assert json.loads(json.dumps(cfg, allow_nan=False)) == cfg
@@ -299,13 +302,42 @@ def test_transport_handoff_and_time_convention(workspace, profile):
 
 def test_transport_baseline(workspace, profile):
     cfg = resolve(workspace, "ion_transport").configuration
-    assert cfg["ION"] == {"ION_MASS": 6.941, "ION_TEMP": 2.0, "CHARGE_NUM": 1}
+    assert cfg["ION"] == {"SPECIES": "Li", "INITIAL_TEMP_EV": 2.0, "CHARGE_NUM": 1, "MASS_AMU": 6.941}
     assert cfg["SAMPLING"]["N_PARTICLES"] == 120 * 60 * 10
     assert cfg["TRACKING"]["N_TRACKED"] == 60 * 30
     assert cfg["TRACKING"]["STRIDE"] == 15
     assert cfg["COLLISIONS"] == {"ION_NEUTRAL": None, "ION_ION": None}
     assert "FIELD_FILE_DENSITY" not in cfg["PLASMA"]
+    assert "ELECTRON_DENSITY" not in cfg["PLASMA"]
+    assert "BACKGROUND_ION_TEMP_EV" not in cfg["PLASMA"]
     assert cfg["INTEGRATION"]["MAX_UPDATES"] == int(0.001 // 1e-8)
+
+
+def test_transport_species_lookup_and_overrides(workspace, profile):
+    ion = {"SPECIES": "Li-7", "CHARGE_NUM": 2, "INITIAL_TEMP_EV": 0.5}
+    plasma = {"BACKGROUND_GAS_SPECIES": "Ar", "BACKGROUND_ION_TEMP_EV": 4}
+    models = {"ION_ION": "fokker_planck"}
+    cfg = resolve(workspace, "ion_transport", ION=ion, PLASMA=plasma, COLLISIONS=models).configuration
+    assert cfg["ION"] == {**ion, "MASS_AMU": 7.016004}
+    assert cfg["PLASMA"]["BACKGROUND_MASS_AMU"] == 39.948
+    assert cfg["PLASMA"]["BACKGROUND_ION_TEMP_EV"] == 4.0
+
+    cfg = resolve(workspace, "ion_transport", ION={**ion, "MASS_AMU": 7.1},
+                  PLASMA={**plasma, "BACKGROUND_MASS_AMU": 40}, COLLISIONS=models).configuration
+    assert cfg["ION"]["MASS_AMU"] == 7.1
+    assert cfg["PLASMA"]["BACKGROUND_MASS_AMU"] == 40
+
+
+@pytest.mark.parametrize("model", [None, "fokker_planck"])
+def test_multicharged_background_requires_explicit_potential(workspace, profile, model):
+    models = {"ION_ION": model}
+    plasma = {"BACKGROUND_ION_CHARGE_NUM": 2}
+    with pytest.raises(ConfigError, match="PLASMA_POTENTIAL must be supplied explicitly"):
+        resolve(workspace, "ion_transport", PLASMA=plasma, COLLISIONS=models)
+    cfg = resolve(workspace, "ion_transport", PLASMA={**plasma, "PLASMA_POTENTIAL": 25},
+                  COLLISIONS=models).configuration
+    assert cfg["PLASMA"]["BACKGROUND_ION_CHARGE_NUM"] == 2
+    assert cfg["PLASMA"]["PLASMA_POTENTIAL"] == 25
 
 
 @pytest.mark.parametrize("sampling,expected", [
@@ -333,14 +365,28 @@ def test_invalid_launch_surface_fails_before_stage_creation(workspace, profile, 
     ({"SAMPLING": {"DELTRS": []}}, "SAMPLING.DELTRS"),
     ({"PLASMA": {"ELECTRON_TEMP_EV": 2, "PLASMA_POTENTIAL": 7}}, "PLASMA.ELECTRON_TEMP_EV"),
     ({"PLASMA": {"FIELD_FILE_DENSITY": "x.npy"}, "COLLISIONS": {"ION_ION": None}}, "FIELD_FILE_DENSITY"),
-    ({"PLASMA": {"BACKGROUND_GAS_SPECIES": "Ar"}, "COLLISIONS": {"ION_ION": "fokker_planck"}}, "COLLISIONS.ION_ION"),
-    ({"PLASMA": {"PLASMA_DENSITY": 1e18}, "COLLISIONS": {"ION_ION": None}}, "PLASMA.PLASMA_DENSITY"),
+    ({"PLASMA": {"ELECTRON_DENSITY": 1e18}, "COLLISIONS": {"ION_ION": None}}, "PLASMA.ELECTRON_DENSITY"),
+    ({"PLASMA": {"BACKGROUND_ION_TEMP_EV": 3}}, "PLASMA.BACKGROUND_ION_TEMP_EV"),
     ({"PLASMA": {"NEUTRAL_GAS_TEMP_EV": 0.03}},
      "PLASMA.NEUTRAL_GAS_TEMP_EV"),
 ])
 def test_transport_conflicts(workspace, profile, sections, key):
     with pytest.raises(ConfigError, match=key):
         resolve(workspace, "ion_transport", **sections)
+
+
+@pytest.mark.parametrize("section,key,value", [
+    ("ION", "SPECIES", "unknown"), ("ION", "MASS_AMU", 0),
+    ("ION", "INITIAL_TEMP_EV", -1), ("ION", "CHARGE_NUM", 1.5),
+    ("PLASMA", "BACKGROUND_GAS_SPECIES", "unknown"), ("PLASMA", "BACKGROUND_MASS_AMU", -1),
+    ("PLASMA", "BACKGROUND_ION_CHARGE_NUM", 0), ("PLASMA", "BACKGROUND_ION_TEMP_EV", 0),
+    ("PLASMA", "ELECTRON_DENSITY", -1),
+])
+def test_invalid_collision_properties(workspace, profile, section, key, value):
+    sections = {"PLASMA": {"PLASMA_POTENTIAL": 25}, "ION": {}}
+    sections[section][key] = value
+    with pytest.raises(ConfigError, match=rf"{section}\.{key}"):
+        resolve(workspace, "ion_transport", COLLISIONS={"ION_ION": "fokker_planck"}, **sections)
 
 
 def test_override_and_disabled_density(workspace, profile):

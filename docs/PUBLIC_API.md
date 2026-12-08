@@ -41,7 +41,7 @@ The stage schemas and validation boundaries are documented in
 | --- | --- | --- | --- |
 | `illiad-poincare` | Active | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_magnetic.example.json` |
 | `illiad-flux-profile` | Active | Reconstruct a v2 profile and optionally generate scalar and electric fields. | `input_files/v2_flux_profile.example.json` |
-| `illiad-boris` | Active | Run full-orbit lithium-ion transport. | `input_files/v2_ion_transport.example.json` |
+| `illiad-boris` | Active | Run full-orbit test-ion transport. | `input_files/v2_ion_transport.example.json` |
 
 Pass one UTF-8 JSON file as `INPUTS` or `--inputs INPUTS`. The file must
 contain an `ANALYSIS` object. Relative paths resolve from the invocation
@@ -114,7 +114,11 @@ the electric field is zero or invalid.
 
 The workflow prepares the emitter-major initial conditions and publishes numerical arrays,
 plots and a log. `Boris.integrate` advances prepared ions with PyTorch meshes
-and returns wall hits and strided particle histories in memory. The
+and returns wall hits and strided particle histories in memory. Its optional
+`ion_density` argument takes a mesh or scalar of background ion number density
+in m⁻³. `setConditions` accepts the background temperature `T_b_eV`, charge
+state `Z_b`, and shared neutral and ion mass `m_gas_amu`. With Coulomb enabled,
+the prepared ions must share their mass and charge. The
 [transport contract](IO_ARCHITECTURE.md#ion-transport) specifies the field
 units, potential prescriptions, collision inputs and output conventions.
 
