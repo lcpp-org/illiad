@@ -73,34 +73,45 @@ Release artifact contents are summarized in
 
 ## Requirements and Installation
 
-Python 3.13 is recommended for new installations. Package metadata permits
-Python 3.11 and later. The dependency investigation verified PyTorch 2.11.0
-with both the CPU and CUDA 12.8 builds on Python 3.13.
+Python 3.13 with PyTorch 2.11.0 is the recommended, tested environment.
+Both the CPU and CUDA 12.8 PyTorch builds were tested. The minimum package
+requirements are Python 3.11 and PyTorch 2.0.
 
-Create a virtual environment from a source checkout.
+Clone the v2.0 release branch and create a virtual environment in the checkout.
 
 ```bash
+git clone --branch release/2.0 https://github.com/lcpp-org/illiad.git
+cd illiad
 python3.13 -m venv .venv
 source .venv/bin/activate
 ```
 
-Install one PyTorch build for your system.
+Install one PyTorch build. For CPU-only runs, use the CPU build.
 
 ```bash
-# CPU
 python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
-# CUDA 12.8
+```
+
+For a supported NVIDIA GPU with a compatible driver, use the CUDA 12.8 build.
+
+```bash
 python -m pip install --index-url https://download.pytorch.org/whl/cu128 torch==2.11.0
 ```
 
-The prebuilt CUDA runtime requires a compatible NVIDIA driver. Campus Cluster
-installation and compute-node execution still need verification.
+The prebuilt CUDA distribution supplies its runtime libraries. A separately
+installed CUDA toolkit is generally unnecessary.
 
-Install ILLIAD using the default package index. The core installation covers
-the numerical commands and static figures. The `test` extra installs pytest.
+Install ILLIAD from the repository root. The base installation provides the
+numerical commands and static figures.
 
 ```bash
 python -m pip install .
+```
+
+To install ILLIAD with optional dependencies, choose the corresponding command.
+
+```bash
+python -m pip install ".[test]"          # pytest
 python -m pip install ".[viewer]"        # interactive playback and PNG export
 python -m pip install ".[viewer,export]" # playback, PNG and MP4 export
 ```
@@ -111,6 +122,87 @@ supports offscreen rendering.
 
 Specialized research scripts under `misc_scripts/` may need separately
 installed dependencies such as pandas or gmsh.
+
+### HPC installation
+
+On the University of Illinois Campus Cluster, Python 3.13.2 virtual environment
+setup and package installation were verified on a login node. CUDA execution
+on a GPU compute node remains unverified. Keep the checkout and production
+environment on persistent project storage because scratch storage can be purged.
+If `type -a python` lists a shell alias first, remove it with `unalias python`
+before creating the environment. From the checkout, load the cluster's default
+Python and CUDA modules.
+
+```bash
+module load python/3.13.2
+module load cuda/12.8
+
+unset PYTHONPATH PYTHONHOME
+export PYTHONNOUSERSITE=1
+
+python -m venv .venv
+source .venv/bin/activate
+```
+
+The setup clears inherited `PYTHONPATH` entries that can introduce packages
+from unrelated Python installations. Before installing packages, check that
+Python and pip point to `.venv` and Python reports version 3.13.2.
+
+```bash
+type -a python
+python --version
+python -m pip --version
+```
+
+Continue with the PyTorch and ILLIAD installation commands above.
+
+Load the same modules, apply the same environment variable settings, and
+activate the existing virtual environment in each Slurm batch job. For CUDA,
+run the checks below in a GPU allocation. CUDA availability is unnecessary on
+the login node. On the allocated node, the CUDA build should report runtime
+version `12.8` and availability `True`.
+
+```bash
+nvidia-smi
+python -c 'import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())'
+```
+
+### Verify the installation
+
+From the repository root with the virtual environment active, run the checks
+in the parent directory so the version check imports the installed package.
+
+```bash
+(
+    cd ..
+    python -m pip check
+    python -c 'import illiad; print(illiad.__version__)'
+    illiad-fieldsolver --help
+    illiad-poincare --help
+    illiad-flux-profile --help
+    illiad-boris --help
+)
+```
+
+For scientific calculations, use the [input templates](input_files/) and the
+[analysis workflow examples](#analysis-workflow).
+
+### Update an existing installation
+
+From the source checkout, activate the existing environment, update the branch,
+and reinstall ILLIAD.
+
+```bash
+source .venv/bin/activate
+git pull --ff-only
+python -m pip install .
+python -m pip check
+```
+
+If you use extras, repeat the corresponding install command above in place of
+`python -m pip install .`. Pip keeps the installed PyTorch build as long as it
+satisfies the package requirements. See the [contributor guide](CONTRIBUTING.md#running-the-tests)
+for development setup and tests.
 
 ## Commands
 
