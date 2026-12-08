@@ -8,7 +8,7 @@ import torch
 
 from illiad.config import ConfigError, resolve_config
 from illiad.manifest import start_stage
-from illiad.mesh import Mesh, TorchMesh, load_magnetic_field, torch_mesh
+from illiad.mesh import Mesh, TorchMesh, load_field, load_magnetic_field, torch_mesh
 from illiad.sol.tracer import build_torch_magnetic_field, compile_safe_interp_field
 from illiad.utilities import coordtrans
 from illiad.workflows.flux import _lcfs_plane_index, _physical_field_periods
@@ -57,12 +57,13 @@ def write_sidecar(sources, coil, reference=250.0, **overrides):
 def test_signed_normalization_and_unsigned_coils(sources, active):
     write_sidecar(sources, "hel", -500.0)
     write_sidecar(sources, "vert", 250.0)
-    settings = configured(
+    config = configured(
         sources, FIELD_FILE_VERT="vert.npy", ENABLE_ERRFIELD=False,
         CURRENT_TOR=0.625 if active[0] else 0.0, CURRENT_HEL=-0.7 if active[1] else 0.0,
         CURRENT_VERT=0.125 if active[2] else 0.0, CONFIG_TOR=0.8, CONFIG_HEL=0.25, CONFIG_VERT=2.0,
         POLARITY_TOR="reversed", POLARITY_HEL="default", POLARITY_VERT="reversed",
-    )["MAGNETIC"]
+    )
+    settings = config["MAGNETIC"]
     assert [settings[f"REFERENCE_CURRENT_A_{key}"] for key in ("TOR", "HEL", "VERT")] == [1000, -500, 250]
     expected_multipliers = np.array([-0.5, -0.35, -1.0]) * active
     np.testing.assert_allclose([settings[f"MULTIPLIER_{key}"] for key in ("TOR", "HEL", "VERT")],
@@ -72,6 +73,18 @@ def test_signed_normalization_and_unsigned_coils(sources, active):
         mesh = mesh_type(0.72, 0.19)
         load_magnetic_field(mesh, settings)
         np.testing.assert_allclose(np.stack((mesh.Bx, mesh.By, mesh.Bz)), expected, rtol=0, atol=4e-15)
+    before = set(sources.iterdir())
+    field = load_field(config)
+    phi = 1.5 * field.dphi
+    points = np.array([[0.08, 0.4, phi], [0.08, 0.4, phi + field.phi_max]])
+    bx, by, bz = expected_multipliers @ VECTORS
+    cos_phi, sin_phi = np.cos(field.phi_max), np.sin(field.phi_max)
+    probes = [[bx, by, bz], [bx * cos_phi + by * sin_phi, by * cos_phi - bx * sin_phi, bz]]
+    result = field.evaluate(points, "toroidal")
+    np.testing.assert_allclose(result, probes, rtol=0, atol=6e-15)
+    np.testing.assert_allclose(result, mesh.interpField(torch.as_tensor(points), Cart=False).T.numpy(),
+                               rtol=0, atol=6e-15)
+    assert set(sources.iterdir()) == before
 
 
 def test_disabled_uses_unity_gains_and_rejects_an_inactive_vector(sources):
@@ -145,6 +158,9 @@ def test_cartesian_error_added_once_in_each_sector_and_sol(sources, vector, curr
     expected = reference + vector
     numpy_field = np.stack([meshes[1].interpField(point, Cart=False)[0] for point in rtp])
     np.testing.assert_allclose(numpy_field, expected, rtol=0., atol=2e-15)
+    public_field = load_field(on)
+    np.testing.assert_allclose(public_field.evaluate(rtp, "toroidal"), numpy_field, rtol=0., atol=2e-15)
+    np.testing.assert_allclose(public_field.evaluate(xyz), expected, rtol=0., atol=2e-15)
     dev = torch.device("cpu")
     monkeypatch.setattr(coordtrans, "device", dev)
     mesh = build_torch_magnetic_field(on["MAGNETIC"], on["GEOMETRY"], dev)

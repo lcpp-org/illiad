@@ -19,11 +19,15 @@ from illiad import __version__
 from illiad.config import ConfigError, resolve_config
 from illiad.manifest import read_manifest
 from illiad.stages import StagePaths
-from illiad.mesh import Mesh, TorchMesh, load_magnetic_field
+from illiad.mesh import Mesh, TorchMesh, load_field, load_magnetic_field
 ```
 
 Pass the magnetic stage's data directory to `illiad.poincare_io.load_plane`
 and `load_plane_coordinates` for indexed Poincaré products.
+
+Pass the effective configuration from `resolve_config` to `load_field` to
+construct an assembled NumPy `Mesh` for `Mesh.evaluate`.
+See the [field interrogation example and coordinate conventions](PUBLIC_API.md#magnetic-field-interrogation).
 
 Pass `load_magnetic_field` a mesh initialized with the resolved major and minor
 radii, the resolved `MAGNETIC` section, and `periodicity` from

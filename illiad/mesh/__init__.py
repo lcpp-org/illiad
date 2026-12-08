@@ -6,7 +6,19 @@ from .._magnetic_basis import read_basis
 from .numpy_mesh import Mesh
 from .torch_mesh import TorchMesh
 
-__all__ = ["Mesh", "TorchMesh", "load_magnetic_field"]
+__all__ = ["Mesh", "TorchMesh", "load_field", "load_magnetic_field"]
+
+
+def load_field(configuration) -> Mesh:
+    """Assemble a NumPy mesh from a resolved configuration without writing outputs."""
+    return _load_field(configuration, Mesh)
+
+
+def _load_field(configuration, mesh_type):
+    geometry = configuration["GEOMETRY"]
+    mesh = mesh_type(R0=geometry["RMAJOR_M"], a=geometry["RMINOR_M"])
+    load_magnetic_field(mesh, configuration["MAGNETIC"], periodicity=geometry["MAGNETIC_PERIODICITY"])
+    return mesh
 
 
 def load_magnetic_field(mesh, magnetic, *, periodicity=(0, 1, 5)):

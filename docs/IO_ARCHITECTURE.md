@@ -258,6 +258,14 @@ Resolution rejects a present malformed or incompatible sidecar. Producers may
 include additional top-level provenance fields. The Biot–Savart fieldsolver
 takes its input coil currents in amperes.
 
+#### Querying the assembled field
+
+`illiad.mesh.load_field(resolved.configuration)` takes the effective
+geometry and magnetic settings from the resolver and applies the same basis
+preflight and assembly as the workflows. It reads the basis files without
+creating a stage directory, manifest, or Poincaré products. See the
+[public Python example](PUBLIC_API.md#magnetic-field-interrogation).
+
 #### Running and reading a magnetic stage
 
 After generating production references in `basis/hidra/` from the invocation

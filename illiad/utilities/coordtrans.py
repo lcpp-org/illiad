@@ -54,15 +54,12 @@ def XYZ_to_RTP(p_XYZ, Rmajor=0.72):
     Notes:
         When looking at a cross-section to the right of the +z axis, +theta is counterclockwise.
         +phi is clockwise when viewed from above.
+        At zero minor radius, theta is undefined and returned as zero by convention.
     """
     x, y, z = p_XYZ[:3]
-    x2plusy2 = x*x + y*y
-    #z2 = z*z
-    R = np.sqrt(x2plusy2)
-    r = np.sqrt(x2plusy2 + z*z + Rmajor*Rmajor - 2*Rmajor*R)
-
-    den = R - Rmajor
-    theta = np.arctan2(z, den)
+    dR = np.hypot(x, y) - Rmajor
+    r = np.hypot(dR, z)
+    theta = np.arctan2(z, dR) if r else 0.0
 
     # arctan2 returns radians from (-pi to +pi)
     # here we shift the domain to (0 to 2*pi)
@@ -138,17 +135,16 @@ def RTP_to_XYZ_many(p_RTP, Rmajor=0.72):
     return np.stack([x, y, z], axis=-1)
 
 def XYZ_to_RTP_many(p_XYZ, Rmajor=0.72):
-    """Vectorized XYZ -> RTP transform for arrays shaped (..., 3)."""
+    """Vectorized XYZ -> RTP transform with the conventions of XYZ_to_RTP."""
     p_XYZ = np.asarray(p_XYZ, dtype=np.float64)
     x = p_XYZ[..., 0]
     y = p_XYZ[..., 1]
     z = p_XYZ[..., 2]
 
-    x2plusy2 = x * x + y * y
-    R = np.sqrt(x2plusy2)
-    r = np.sqrt(x2plusy2 + z * z + Rmajor * Rmajor - 2.0 * Rmajor * R)
+    dR = np.hypot(x, y) - Rmajor
+    r = np.hypot(dR, z)
 
-    theta = np.arctan2(z, R - Rmajor)
+    theta = np.where(r == 0.0, 0.0, np.arctan2(z, dR))
     theta = np.where(theta < 0.0, theta + 2.0 * np.pi, theta)
 
     phi = -np.arctan2(y, x)
