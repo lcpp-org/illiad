@@ -7,6 +7,9 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Added
 
+- Add `illiad.visualization.animate_ions` for interactive ion trajectory
+  playback, selected-frame PNGs and exact-resolution H.264 MP4 export from
+  completed transport runs using fastplotlib.
 - Save the exact magnetic connection-length vector used by the summary figure
   as `data/connection_lengths.npy`, referenced by `CONNECTION_LENGTHS_FILE`.
 - Load and query the assembled magnetic field from Python using
@@ -64,6 +67,9 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Removed
 
+- Retire the legacy Matplotlib trace animation and preview functions and
+  the experimental `fastplotlib_tests` viewers, animation JSON template
+  and argument files.
 - Remove the redundant static `boris_plotWallPoints`, `boris_plotWallPoints3D`,
   `boris_plotFinalEnergies`, `boris_plotDepoAngles`, `boris_plotCombined_Hist`,
   and `boris_plotTracesPoincare` functions.

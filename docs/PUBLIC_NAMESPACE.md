@@ -153,5 +153,15 @@ The retired static callables are `boris_plotWallPoints`,
 `boris_plotCombined_Hist` and `boris_plotTracesPoincare`.
 `boris_plotCombined` provides the per-impact scatter and count marginal.
 
-Python imports from `misc_scripts` and `fastplotlib_tests` remain outside the
-public namespace.
+## Trajectory visualization
+
+```python
+from illiad.visualization import animate_ions
+```
+
+This entry point accepts a completed ion transport stage for interactive
+playback or selected-frame PNG and MP4 output. See the
+[trajectory visualization API](PUBLIC_API.md#trajectory-visualization) for
+optional dependencies and usage.
+
+Python imports from `misc_scripts` remain outside the public namespace.

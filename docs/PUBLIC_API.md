@@ -222,6 +222,79 @@ history through the first stored terminal position. Supplying positions
 alone draws every supplied sample. See the [transport output contract](IO_ARCHITECTURE.md#ion-transport)
 for angle conventions and wall-map units.
 
+## Trajectory visualization
+
+`illiad.visualization.animate_ions` uses fastplotlib for interactive 3D ion
+playback and PNG/MP4 export. Pass `StagePaths` for one completed v2 transport
+run. Visualization reads the recorded stage products and writes media only
+when you supply `output`.
+
+```python
+from illiad.stages import StagePaths
+from illiad.visualization import animate_ions
+
+run = StagePaths("EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "trace-001")
+animate_ions(run, particle_ids=[0, 4, 12], color="energy")
+animate_ions(run, frame=8, resolution=(1920, 1080), output="IonTracePreview.png")
+animate_ions(run, history="path", frame_stride=2, fps=60, output="IonTraceAnim.mp4")
+```
+
+- Use original simulated IDs from `trace_sampling.npz["particle_ids"]`.
+  The default displays up to 64 evenly spaced tracked columns. Explicit
+  selections allow up to 512 particles, or 128 with connected paths. The
+  window and the viewer's INFO log report the displayed and tracked counts.
+- Seek with the slider, step in either direction or jump to the ends. Drag
+  to orbit and scroll to zoom. Play, pause, loop and adjust playback FPS
+  in the window. In a script the call returns `None` when the window
+  closes. Within an existing Qt application it returns a `QWidget` to retain.
+- Use `history="trail"` for fading points, `history="path"` for connected
+  paths or `history="none"` for current markers alone. `history_length`
+  defaults to 24 and is capped at 256 saved levels. Paths require at least
+  two levels of buffer capacity and can still display a run with one saved
+  level through its markers. Active markers disappear at the first saved
+  level at or after impact. Histories include the first stored terminal
+  point, which is the first outside integration state. Paths keep the
+  terminal segment visible, and trails fade with age in saved levels.
+- `color="solid"` is the default. Use `"particle"` for colors tied to
+  original particle IDs, or `"speed"` (km/s) or `"energy"` (eV) for
+  colors from the stored velocity and resolved mass. Zero speed and energy
+  are valid. The purple-to-yellow scalar range stays fixed and defaults to
+  the minimum and maximum across selected valid saved samples, including
+  the first terminal sample. Supply `color_range=(low, high)` in the
+  corresponding units to compare different runs using the same scale.
+- A PNG requires a zero-based saved `frame` index. `frame_stride`
+  selects saved levels for playback and MP4, including the final saved
+  level. The readout uses saved position time (`tₓ`) and, with
+  speed or energy colors, the saved velocity time (`tᵥ`). FPS sets a
+  uniform presentation rate even when the last physical sampling interval
+  is shorter. History length is measured in saved levels before applying
+  presentation stride.
+- PNG and MP4 return the output `Path`. `resolution` is
+  `(width, height)` in pixels and defaults to `(1920, 1080)` for export.
+  H.264 MP4 uses YUV420p and requires even dimensions. Frames stream to
+  FFmpeg using the same scene and initial camera as interactive playback.
+- The wireframe uses the resolved vessel radii. Approximate port outlines
+  are read from `input_files/HIDRA_ports.csv` relative to the current
+  directory. Supply another `port_file` or pass `None` to omit them.
+
+Install `.[viewer]` for graphics and `.[viewer,export]` for MP4. Offscreen
+export requires a usable WGPU adapter. When running an export environment
+without Qt, set `RENDERCANVAS_FORCE_OFFSCREEN=1` before starting Python
+to select the offscreen backend during fastplotlib import. The numerical
+workflows and the import of `animate_ions` require no graphics adapter.
+Fastplotlib is the sole supported animation backend. The viewer supports
+one run at a time with a fixed export camera.
+
+Playback and offscreen export were exercised with the following graphics
+stacks on software Vulkan (Mesa llvmpipe). The Qt smoke tests used the
+offscreen platform. Both environments used PySide6 6.8.0.2 and
+imageio-ffmpeg 0.6.0 with FFmpeg 7.0.2.
+
+| fastplotlib | pygfx | wgpu | rendercanvas |
+| --- | --- | --- | --- |
+| 0.6.1 | 0.15.3 | 0.29.0 | 2.6.3 |
+| 0.7.0 | 0.17.0 | 0.33.0 | 3.1.0 |
+
 ## Python API and output compatibility
 
 The [Python namespace](PUBLIC_NAMESPACE.md) lists the stage and numerical
@@ -231,5 +304,8 @@ schema, which breaks compatibility with the v1 invocation and settings.
 Each v2 stage publishes its effective
 configuration and product references in `manifest.json`. The
 [I/O contract](IO_ARCHITECTURE.md) specifies the filenames, axes, units, stage
-hierarchy and rerun behavior. Source-only research scripts and the standalone
-viewers have their own inputs.
+hierarchy and rerun behavior. Source-only research scripts have their own inputs.
+The `fastplotlib_tests` prototypes, their JSON and argument-file formats,
+and `illiad.plotting.boris_plotTraceAnim` and
+`illiad.plotting.boris_saveTracePreviewFrame` are retired. Historical
+multi-run compositions and GIF export are outside the v2 viewer API.
