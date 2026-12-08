@@ -68,7 +68,7 @@ def test_uniform_b_gyro_orbit_energy_and_refinement():
 
 
 def test_mid_push_collisions_use_full_dt_and_rotate_on_both_sides(monkeypatch):
-    ion = Ion([0.80, 0, 0], 6.941, 1)
+    ion = Ion([0.80, 0, 0], 3.016029, 2)
     ion.initVelocity([1500, 200, 50])
     magnetic = uniform_field([0, 0, 0.0875], 5)
     electric = uniform_field([18, -9, 3])
@@ -108,6 +108,17 @@ def test_mid_push_collisions_use_full_dt_and_rotate_on_both_sides(monkeypatch):
     expected = rotate(at_collision + neutral_delta + ion_delta, angle) + kick
     np.testing.assert_allclose(history.velocities[1, 0].cpu(), expected, rtol=0, atol=2e-12)
     np.testing.assert_allclose(history.positions[1, 0].cpu(), ion.pos0_XYZ + dt*expected, rtol=0, atol=2e-15)
+
+
+@pytest.mark.parametrize("mass,charge", [(7.016004, 1), (6.941, 2)])
+def test_coulomb_boris_rejects_heterogeneous_test_ions(mass, charge):
+    ions = [Ion([0.80, 0, 0], 6.941, 1), Ion([0.80, 0, 0], mass, charge)]
+    magnetic = uniform_field([0, 0, 0])
+    solver = Boris()
+    solver.setConditions(ions, max_time_levels=2)
+    with pytest.raises(ValueError, match="same mass and charge"):
+        solver.integrate(ions, magnetic, ion_density=1e18, ion_ion_collisions="fokker_planck")
+    assert solver.integrate(ions, magnetic).updates == 1
 
 
 def test_two_half_rotations_match_full_rotation():
@@ -166,8 +177,8 @@ def test_solver_uses_full_torus_corner_indices_for_electric_and_density(monkeypa
     angles = [0, 36, 72, 180, 324]
     ions = [Ion(RTP_to_XYZ([0.095, np.pi/2, np.deg2rad(phi)]), 6.941, 1) for phi in angles]
     scalar_values = []
-    def capture(self, v, n_e, *, dt, Ti_ev):
-        scalar_values.append(n_e.cpu().numpy())
+    def capture(self, v, n_b, *, dt, **kwargs):
+        scalar_values.append(n_b.cpu().numpy())
         return v
     monkeypatch.setattr(Boris, "fokker_planck", capture)
     dt = 1e-9

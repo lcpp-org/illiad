@@ -11,6 +11,20 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
   between the two magnetic half-rotations of the Boris push. The saved
   velocity also advances the position.
 - Apply gyrofrequency correction in every Boris rotation, including startup.
+- Resolve test and background species from the atomic mass table with optional
+  mass overrides and independent ion charge states. Transport input replaces
+  `ION_MASS`, `ION_TEMP` and `PLASMA_DENSITY` with `MASS_AMU`,
+  `INITIAL_TEMP_EV` and `ELECTRON_DENSITY`. The ion bath has its own
+  `BACKGROUND_ION_TEMP_EV`. Multiply charged backgrounds require explicit
+  plasma potential.
+- `Boris.integrate` accepts `ion_density` in background ion number per m³.
+  The standalone Coulomb update uses prepared species factors and the
+  coefficient helper returns variance rates per component.
+
+### Fixed
+
+- Coulomb diffusion approaches a finite isotropic variance rate at zero
+  relative speed, including for ions comoving with a flowing Maxwellian bath.
 
 ### Removed
 

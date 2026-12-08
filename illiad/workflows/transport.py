@@ -82,7 +82,8 @@ def _plasma_fields(paths, config, magnetic):
         if config["COLLISIONS"]["ION_ION"] is not None:
             scalar = load("FIELD_FILE_DENSITY", (count, magnetic.ntheta, magnetic.nr))
             density = TorchMesh(magnetic.R0, magnetic.a)
-            density.loadScalarField(scalar, period_=full_period, att_mult=plasma["PLASMA_DENSITY"])
+            ion_density_scale = plasma["ELECTRON_DENSITY"] / plasma["BACKGROUND_ION_CHARGE_NUM"]
+            density.loadScalarField(scalar, period_=full_period, att_mult=ion_density_scale)
     return electric, density
 
 
@@ -96,7 +97,7 @@ def tracked_indices(sampling, tracking):
     return (emitters[:, :, None] * sampling["NPARTICLES_PER_EMITTER"] + copies).ravel()
 
 
-def _write_products(paths, history, ids, dt, mass, field, log, temperature):
+def _write_products(paths, history, ids, dt, mass, field, log, launch_temperature):
     hit_ids = history.impact_ids.cpu().numpy()
     last_inside = history.last_inside_step.cpu().numpy()
     wall, energy, angles, toroidal = impact_diagnostics(
@@ -129,7 +130,7 @@ def _write_products(paths, history, ids, dt, mass, field, log, temperature):
                                         survival_data=(time, survival, residence, tail, slope))
     deposition_plots = paths.plots / "deposition"
     deposition_plots.mkdir()
-    plotting.boris_plotWallHist(wall[:3], plot_dir=deposition_plots, logger=log, ion_temp_eV=temperature, histogram=histogram)
+    plotting.boris_plotWallHist(wall[:3], plot_dir=deposition_plots, logger=log, launch_temp_eV=launch_temperature, histogram=histogram)
     if len(energy):
         phi = (18 - np.degrees(wall[2])) % 360
         theta = (np.degrees(wall[1]) + 180) % 360 - 180
@@ -139,7 +140,7 @@ def _write_products(paths, history, ids, dt, mass, field, log, temperature):
             (toroidal, "PHIAngleCombined", "Ion deposition toroidal angle (deg.)", "coolwarm", [0, 180]),
         ):
             plotting.boris_plotCombined(phi, theta, data, limits, label, cmap, name,
-                                       plot_dir=deposition_plots, logger=log, ion_temp_eV=temperature)
+                                       plot_dir=deposition_plots, logger=log, launch_temp_eV=launch_temperature)
     plotting.boris_plotTraces(positions, field, plot_dir=paths.plots, logger=log)
     return {"N_WALL_IMPACTS": len(hit_ids), "N_SURVIVORS": len(last_inside) - len(hit_ids),
             "N_SAVED_LEVELS": len(steps), "INTEGRATION_UPDATES": history.updates,
@@ -187,26 +188,27 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
         launch_plots = paths.plots / "launch"
         ions, initial, normals = ionInitializer(
             [launch_index, sampling["NPHI"], sampling["NTHETA"], sampling["DELTRS"], sampling["NPARTICLES_PER_EMITTER"]],
-            [ion["ION_MASS"], ion["CHARGE_NUM"], ion["ION_TEMP"]], field, electric, plot_dir=launch_plots, logger=log,
+            [ion["MASS_AMU"], ion["CHARGE_NUM"], ion["INITIAL_TEMP_EV"]], field, electric, plot_dir=launch_plots, logger=log,
             phi_deg=sampling["PHI_DEG"], surfaces=surfaces,
             fourier_settings=dict(modes=config["FLUX"]["FOURIER_MODES"],
                                   regularization=config["FLUX"]["FOURIER_REGULARIZATION"],
                                   max_gap=np.deg2rad(config["FLUX"]["FOURIER_MAX_GAP_DEG"])))
         np.save(paths.data / "initVelPos.npy", initial)
-        plotting.boris_plotInitEnergies(initial, ion["ION_MASS"], plot_dir=launch_plots, logger=log)
+        plotting.boris_plotInitEnergies(initial, ion["MASS_AMU"], plot_dir=launch_plots, logger=log)
         plotting.boris_plotInitVelocities(initial, normals, field.R0, plot_dir=launch_plots, logger=log)
         del initial, normals, surfaces
         solver = Boris(logger=log)
         solver.setConditions(ions, dt=integration["DT"], tmax=integration["TMAX"],
-                             T_gas_eV=plasma.get("NEUTRAL_GAS_TEMP_EV"), Ti_eV=ion["ION_TEMP"],
+                             T_gas_eV=plasma.get("NEUTRAL_GAS_TEMP_EV"), T_b_eV=plasma.get("BACKGROUND_ION_TEMP_EV"),
                              n_gas=plasma.get("NEUTRAL_GAS_DENSITY"),
-                             m_gas_amu=plasma["M_GAS_AMU"], max_time_levels=integration["MAX_TIME_LEVELS"])
+                             m_gas_amu=plasma["BACKGROUND_MASS_AMU"],
+                             Z_b=plasma["BACKGROUND_ION_CHARGE_NUM"], max_time_levels=integration["MAX_TIME_LEVELS"])
         status(log, f"Running Boris on {device}, tracking {len(ids)} ions")
         history = solver.integrate(ions, field, electric, density, ids, tracking["STRIDE"],
                                    ion_neutral_collisions=collisions["ION_NEUTRAL"], ion_ion_collisions=collisions["ION_ION"],
                                    max_saved_levels=tracking["MAX_SAVED_LEVELS"])
         status(log, "Processing wall impacts and trajectories")
-        results = _write_products(paths, history, ids, integration["DT"], ions[0].mass, field, log, ion["ION_TEMP"])
+        results = _write_products(paths, history, ids, integration["DT"], ions[0].mass, field, log, ion["INITIAL_TEMP_EV"])
         results.update(SELECTED_LCFS_INDEX=lcfs, LAUNCH_SURFACE_INDEX=launch_index,
                        N_EMITTERS=sampling["N_EMITTERS"], N_PARTICLES=len(ions),
                        N_TRACKED=len(ids), COLLISIONS=collisions, PLASMA_POTENTIAL=plasma["PLASMA_POTENTIAL"],

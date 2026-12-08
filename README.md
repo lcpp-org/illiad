@@ -44,7 +44,7 @@ earlier releases.
   saved crossings onto the package-standard scalar-field mesh.
 - Generate a Cartesian electric field from either a newly interpolated flux
   profile or an existing regular scalar field.
-- Advance lithium ions with a Boris-Buneman full-orbit pusher, optional
+- Advance a selected test-ion species with a Boris-Buneman full-orbit pusher, optional
   ion-neutral and ion-ion collisions, wall termination, trace capture, and
   deposition diagnostics.
 
@@ -189,7 +189,7 @@ Results, figures, and logs appear under `output/<NAME>/profiles/<PROFILE>/`.
 Use the completed manifest to locate the arrays. See the [profile contract](docs/IO_ARCHITECTURE.md#flux-profile)
 for array layouts, alpha scans, voltage scaling, and supplied potentials.
 
-### 3. Run lithium ion transport
+### 3. Run ion transport
 
 Use the same `ANALYSIS.NAME` and `ANALYSIS.PROFILE` as the completed magnetic and
 flux-profile stages. Choose `ANALYSIS.RUN` for this transport run.
@@ -212,9 +212,21 @@ and background properties.
 Both collision families default to disabled. To enable both in the example,
 set `"COLLISIONS": {"ION_NEUTRAL": "langevin", "ION_ION": "fokker_planck"}`.
 Use `null` for either family to disable it independently. Langevin uses the
-neutral gas density and temperature. Fokker–Planck requires a normalized
-ion density field and its density amplitude. Plasma fields span the full
-torus on the magnetic mesh nodes. Each enabled collision operator runs once
+neutral gas density, mass and temperature in an approximate relaxation model
+with a constant cross-section. Fokker–Planck uses a Maxwellian ion bath with
+an independent `PLASMA.BACKGROUND_ION_TEMP_EV` and a fixed Coulomb logarithm
+of 10. It requires a normalized density field. The loader multiplies that field
+by `PLASMA.ELECTRON_DENSITY / PLASMA.BACKGROUND_ION_CHARGE_NUM` to obtain
+background ion density. Coulomb diffusion is finite and isotropic for a
+particle comoving with the bath.
+
+One test species and one background species are used per run. Set
+`ION.SPECIES` and `ION.CHARGE_NUM` independently, and specify the launch
+temperature with `ION.INITIAL_TEMP_EV`. The existing mass table supplies each
+mass unless overridden by `ION.MASS_AMU` or `PLASMA.BACKGROUND_MASS_AMU`.
+Background charge states above one require an explicit `PLASMA.PLASMA_POTENTIAL`.
+
+Plasma fields span the full torus on the magnetic mesh nodes. Each enabled collision operator runs once
 per timestep between the two frequency-corrected magnetic half-rotations.
 Choose `INTEGRATION.DT` to resolve both gyromotion and collisions. PyTorch
 uses CUDA when available and otherwise runs on CPU.

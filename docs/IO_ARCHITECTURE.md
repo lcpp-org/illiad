@@ -419,8 +419,9 @@ Fourier tangent supplies the outward unit normal in the poloidal plane.
 
 | Section | Writable fields and defaults |
 | --- | --- |
-| `ION` | `ION_MASS=6.941` amu, `ION_TEMP=2.0` eV, `CHARGE_NUM=1` in elementary charges. |
-| `PLASMA` | `BACKGROUND_GAS_SPECIES="He"`, `NEUTRAL_GAS_TEMP_EV=0.025`, `NEUTRAL_GAS_DENSITY=3e18`, `PLASMA_DENSITY=5e18` in m⁻³. Species come from `illiad.utilities.physical_constants.SPECIES_MASS_AMU`. |
+| `ION` | `SPECIES="Li"`, `CHARGE_NUM=1`, `INITIAL_TEMP_EV=2.0` eV. Optional `MASS_AMU` overrides the mass table. |
+| `PLASMA` species | `BACKGROUND_GAS_SPECIES="He"`, `BACKGROUND_ION_CHARGE_NUM=1`. Optional `BACKGROUND_MASS_AMU` overrides the shared neutral and ion mass. |
+| `PLASMA` collisions | `BACKGROUND_ION_TEMP_EV=2.0` eV, `ELECTRON_DENSITY=5e18` m⁻³, `NEUTRAL_GAS_TEMP_EV=0.025` eV, `NEUTRAL_GAS_DENSITY=3e18` m⁻³. |
 | `PLASMA` potential | `ELECTRON_TEMP_EV=50.0`, `ION_ELECTRON_SAT_CURRENT_RATIO=0.5`. Alternatively, supply `PLASMA_POTENTIAL` in volts and omit both calculation inputs. |
 | `PLASMA` fields | Optional `FIELD_FILE_ELECTRIC` and `FIELD_FILE_DENSITY` explicitly replace the corresponding profile products. Electric input is required for the field and emitter normals. Ion-ion collisions require a density file. |
 | `COLLISIONS` | Both operators default to JSON `null` (disabled). Set `ION_NEUTRAL` to `"langevin"` and `ION_ION` to `"fokker_planck"` to enable them independently. |
@@ -428,15 +429,24 @@ Fourier tangent supplies the outward unit normal in the poloidal plane.
 | `SAMPLING` | `LAUNCH_SURFACE_INDEX=null`, `NPHI=120`, `NTHETA=60`, `NPARTICLES_PER_EMITTER=10`, `DELTRS=[0.0]` (signed shell offsets in metres). |
 | `TRACKING` | `NPHI=60`, `NTHETA=30`, `NPARTICLES_PER_EMITTER=1`, `STRIDE=15` integration updates. When reducing the emitter grid, select tracking counts that fit it. |
 
-Resolution records the background mass in amu and the input or calculated
-potential with its source. The calculated voltage is
+The run models one test species and one background species, each with a fixed
+positive integer ion charge state. The effective configuration records the
+element or isotope identifiers and the resolved masses in amu. For example,
+`Li` is 6.941 amu, `Li-7` is 7.016004 amu, and `He` and `He-4` are
+both 4.002603 amu. The source is
+`illiad.utilities.physical_constants.SPECIES_MASS_AMU`.
+
+The calculated voltage for a singly charged background is
 `0.5 × T_e × ln[m_gas / (2π × m_e × current_ratio)]`, with electron temperature
-in eV and both masses in kg.
-The current Fokker–Planck operator specifically models singly charged lithium
-of mass 6.941 amu on helium. Selecting a different ion or background with
-that operator raises a configuration error. Each density scale applies to its
-active collision family. Only Langevin uses the neutral gas temperature.
-Explicitly supplying inactive scales or temperatures raises a qualified error.
+in eV and both masses in kg. A background charge state above one requires
+explicit `PLASMA_POTENTIAL`, including when collisions are disabled.
+The manifest records which potential prescription was used.
+
+`INITIAL_TEMP_EV` sets the launch speed distribution.
+`BACKGROUND_ION_TEMP_EV` sets the Coulomb bath temperature.
+`NEUTRAL_GAS_TEMP_EV` sets the Langevin bath variance. Explicitly supplying
+density scales or bath temperatures for disabled collision families raises
+a configuration error.
 
 Emitters occupy every requested toroidal launch plane, shell and poloidal
 angle. The poloidal samples are at `360*j/NTHETA` degrees starting at zero.
@@ -478,8 +488,41 @@ declares a normalized scalar on the same nodes in `(phi, theta, radius)` order.
 The workflow checks the inherited geometry, published angular grid and array
 dimensions. Bare NPY files carry no metadata to verify their physical units,
 origin or angular orientation. Supply normalized fields prepared on this grid.
-The loader applies `PLASMA_DENSITY` once and retains the existing nonnegative
-density clamp. Neutral-only and collisionless runs do not load this array.
+For a trace test-ion population in a quasineutral plasma with one background
+ion species, `n_e = Z_b n_b`. The loader multiplies the normalized shape by
+`ELECTRON_DENSITY / BACKGROUND_ION_CHARGE_NUM` once and clamps negative density
+nodes to zero. The mesh and the direct `Boris.integrate(ion_density=...)` scalar
+both represent background ion number density in m⁻³. The density array is
+loaded only for Fokker–Planck.
+
+#### Collision coefficients
+
+Langevin uses the incoming ion speed relative to the stationary gas, background
+neutral velocity variance `k_B T_g / m_g`, and a constant momentum-transfer
+cross-section of 10⁻¹⁹ m². This approximate stochastic relaxation omits
+species-pair and energy dependence of the cross-section and does not in general
+thermalize the test ions to a Maxwellian.
+
+The Coulomb bath is Maxwellian. The transport workflow uses a stationary bath
+and a fixed Coulomb logarithm of 10, a weak-coupling approximation whose
+accuracy depends on plasma conditions and species. With relative speed `r`,
+bath thermal speed `v_b = sqrt(2 k_B T_b / m_b)`, and `x = (r/v_b)^2`,
+let `C = n_b (Z_a Z_b e²)² lnΛ / (4π ε₀² m_a²)`. The update evaluates
+`F(x) = ψ(x)/x^(3/2)` using its cubic series near zero.
+It computes the drag frequency `C (1 + m_a/m_b) F/v_b³`,
+parallel variance rate `C F/v_b`, and transverse variance rate per component
+`C [(x - 1/2) F + (2/√π) exp(-x)]/v_b`. These are increment variance rates
+in (m/s)² per second. The diffusion tensor in the forward equation is half
+the covariance rate when the differential operator carries no separate
+factor of one-half. At zero relative speed both rates reduce to
+`4 C / (3 √π v_b)` and there is no drag increment.
+
+For v2 transport inputs, use `MASS_AMU`, `INITIAL_TEMP_EV`, and
+`ELECTRON_DENSITY` in place of the former `ION_MASS`, `ION_TEMP`, and
+`PLASMA_DENSITY` keys. To reproduce the original input with a singly charged
+background, carry over the previous density amplitude and set both the launch
+and ion bath temperatures to the previous `ION_TEMP` when Coulomb is enabled.
+Historical manifests retain their original configuration fields and units.
 
 #### Products and timing
 

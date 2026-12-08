@@ -305,17 +305,21 @@ def _plasma(config, supplied):
     plasma = config["PLASMA"]
     models = config["COLLISIONS"]
     if models["ION_ION"] is None:
-        _inactive(plasma, supplied, ("PLASMA_DENSITY",), "PLASMA", "without ion-ion collisions")
+        _inactive(plasma, supplied, ("ELECTRON_DENSITY", "BACKGROUND_ION_TEMP_EV"),
+                  "PLASMA", "without ion-ion collisions")
     if models["ION_NEUTRAL"] is None:
         _inactive(plasma, supplied, ("NEUTRAL_GAS_DENSITY", "NEUTRAL_GAS_TEMP_EV"),
                   "PLASMA", "without ion-neutral collisions")
-    mass = constants.get_species_mass_amu(plasma["BACKGROUND_GAS_SPECIES"])
-    plasma["M_GAS_AMU"] = mass
+    mass = plasma.setdefault("BACKGROUND_MASS_AMU",
+                             constants.get_species_mass_amu(plasma["BACKGROUND_GAS_SPECIES"]))
     if "PLASMA_POTENTIAL" in plasma:
         _inactive(plasma, supplied, ("ELECTRON_TEMP_EV", "ION_ELECTRON_SAT_CURRENT_RATIO"),
                   "PLASMA", "with explicit PLASMA.PLASMA_POTENTIAL")
         plasma["POTENTIAL_SOURCE"] = "input"
     else:
+        if plasma["BACKGROUND_ION_CHARGE_NUM"] > 1:
+            raise ConfigError("PLASMA.PLASMA_POTENTIAL must be supplied explicitly for "
+                              "PLASMA.BACKGROUND_ION_CHARGE_NUM greater than one")
         ratio = plasma["ION_ELECTRON_SAT_CURRENT_RATIO"]
         mass_ratio = mass * constants.KG_PER_AMU / (2 * math.pi * constants.ELECTRON_MASS_KG)
         potential = plasma["ELECTRON_TEMP_EV"] * 0.5 * (math.log(mass_ratio) - math.log(ratio))
@@ -325,11 +329,8 @@ def _plasma(config, supplied):
 
 def _transport(config, raw, nplanes):
     _plasma(config, raw.get("PLASMA", {}))
-    if config["COLLISIONS"]["ION_ION"] is not None:
-        ion = config["ION"]
-        if (ion["ION_MASS"] != 6.941 or ion["CHARGE_NUM"] != 1
-                or config["PLASMA"]["BACKGROUND_GAS_SPECIES"] not in ("He", "He-4")):
-            raise ConfigError("COLLISIONS.ION_ION fokker_planck uses fixed Li+ and He masses and charges")
+    ion = config["ION"]
+    ion.setdefault("MASS_AMU", constants.get_species_mass_amu(ion["SPECIES"]))
     sampling = config["SAMPLING"]
     _use_source_planes(sampling, "SAMPLING", nplanes)
     if not sampling["DELTRS"]:

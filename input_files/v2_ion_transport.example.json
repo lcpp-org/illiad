@@ -5,13 +5,14 @@
     "RUN": "trace-001"
   },
   "ION": {
-    "ION_MASS": 6.941,
-    "ION_TEMP": 2.0,
+    "SPECIES": "Li",
+    "INITIAL_TEMP_EV": 2.0,
     "CHARGE_NUM": 1
   },
   "PLASMA": {
     "ELECTRON_TEMP_EV": 50.0,
     "BACKGROUND_GAS_SPECIES": "He",
+    "BACKGROUND_ION_CHARGE_NUM": 1,
     "ION_ELECTRON_SAT_CURRENT_RATIO": 0.5
   },
   "INTEGRATION": {

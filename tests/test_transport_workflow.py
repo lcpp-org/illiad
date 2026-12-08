@@ -10,7 +10,9 @@ import torch
 from illiad.config import resolve_config
 from illiad.manifest import read_manifest, start_stage
 from illiad.poincare_io import PHI_FILENAME, plane_path
+from illiad import boris
 from illiad.workflows import flux, transport
+from illiad.utilities.physical_constants import ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU, ELECTRON_MASS_KG
 
 
 def resolve(root, stage, **config):
@@ -156,10 +158,13 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
 @pytest.mark.parametrize("direct", [True, False])
 def test_effective_fields_and_collision_parameters(magnetic, tmp_path, monkeypatch, direct):
     paths = profile(tmp_path)  # Constant 2/m along Z and normalized density 0.25.
-    plasma = {"NEUTRAL_GAS_DENSITY": 4e17, "NEUTRAL_GAS_TEMP_EV": 0.04, "PLASMA_DENSITY": 8e17}
+    plasma = {"NEUTRAL_GAS_DENSITY": 4e17, "NEUTRAL_GAS_TEMP_EV": 0.04, "ELECTRON_DENSITY": 8e17,
+              "BACKGROUND_GAS_SPECIES": "He-3", "BACKGROUND_MASS_AMU": 3.1,
+              "BACKGROUND_ION_CHARGE_NUM": 2 if direct else 1, "BACKGROUND_ION_TEMP_EV": 4.0}
     plasma.update({"PLASMA_POTENTIAL": -2.5} if direct else {"ELECTRON_TEMP_EV": 3})
-    cfg = transport_input(tmp_path, PLASMA=plasma, COLLISIONS={"ION_NEUTRAL": "langevin", "ION_ION": "fokker_planck"})
-    expected_v = -2.5 if direct else 1.5*np.log(4.002603*1.660539068e-27 / (np.pi*9.109383701e-31))
+    cfg = transport_input(tmp_path, ION={"SPECIES": "D", "CHARGE_NUM": 1, "INITIAL_TEMP_EV": 0.5},
+                          PLASMA=plasma, COLLISIONS={"ION_NEUTRAL": "langevin", "ION_ION": "fokker_planck"})
+    expected_v = -2.5 if direct else 1.5*np.log(3.1 * KG_PER_AMU / (np.pi * ELECTRON_MASS_KG))
     settings = cfg.configuration
     field = transport.load_field(settings, cfg.paths.directory, mesh_type=transport.TorchMesh)
     reference = transport.load_field(settings, cfg.paths.directory)
@@ -168,30 +173,55 @@ def test_effective_fields_and_collision_parameters(magnetic, tmp_path, monkeypat
     electric, _ = transport._plasma_fields(cfg.paths, settings, field)
     np.testing.assert_allclose(electric.interpField(torch.as_tensor(xyz)).cpu(), [0, 0, 2*expected_v], atol=1e-12)
     calls = []
+    initialize = transport.ionInitializer
+    def observe_launch(conditions, properties, *args, **kwargs):
+        assert properties == [2.014101, 1, 0.5]
+        ions, initial, normals = initialize(conditions, properties, *args, **kwargs)
+        assert ions[0].mass == 2.014101 * KG_PER_AMU
+        assert ions[0].charge_mass_ratio == ELEMENTARY_CHARGE / ions[0].mass
+        return ions, initial, normals
+
+    monkeypatch.setattr(transport, "ionInitializer", observe_launch)
     neutral = transport.Boris.langevin
     ion_ion = transport.Boris.fokker_planck
 
-    def observe_neutral(self, v, *, dt, n_gas, kbTgasqMi):
+    def observe_neutral(self, v, *, dt, n_gas, neutral_velocity_variance):
         assert dt == settings["INTEGRATION"]["DT"] and n_gas == 4e17
-        assert kbTgasqMi == pytest.approx(0.04*1.602176634e-19/(4.002603*1.660539068e-27))
+        assert neutral_velocity_variance == pytest.approx(0.04 * JOULES_PER_EV / (3.1 * KG_PER_AMU))
         calls.append("langevin")
-        return neutral(self, v, dt=dt, n_gas=n_gas, kbTgasqMi=kbTgasqMi)
+        return neutral(self, v, dt=dt, n_gas=n_gas, neutral_velocity_variance=neutral_velocity_variance)
 
-    def observe_ion_ion(self, v, density, *, dt, Ti_ev):
-        assert dt == settings["INTEGRATION"]["DT"] and Ti_ev == 2
-        np.testing.assert_allclose(density.cpu(), 2e17)
+    prepare = boris.coulomb_factors
+    prepared = []
+
+    def observe_species(**species):
+        assert species == dict(T_b_eV=4.0, Z_a=1, Z_b=plasma["BACKGROUND_ION_CHARGE_NUM"],
+                               m_a_kg=2.014101 * KG_PER_AMU, m_b_kg=3.1 * KG_PER_AMU)
+        factors = prepare(**species)
+        prepared.append(factors)
+        return factors
+
+    def observe_ion_ion(self, v, density, *, dt, factors):
+        assert dt == settings["INTEGRATION"]["DT"]
+        assert factors is prepared[0]
+        np.testing.assert_allclose(density.cpu(), 2e17 / plasma["BACKGROUND_ION_CHARGE_NUM"])
         calls.append("fokker_planck")
-        return ion_ion(self, v, density, dt=dt, Ti_ev=Ti_ev)
+        return ion_ion(self, v, density, dt=dt, factors=factors)
 
+    monkeypatch.setattr(boris, "coulomb_factors", observe_species)
     monkeypatch.setattr(transport.Boris, "langevin", observe_neutral)
     monkeypatch.setattr(transport.Boris, "fokker_planck", observe_ion_ion)
     torch.manual_seed(37)
     np.random.seed(38)
     result = transport.run_ion_transport(cfg)
     assert calls == ["langevin", "fokker_planck"]*3
+    assert len(prepared) == 1
     assert result["POTENTIAL_SOURCE"] == ("input" if direct else "calculated")
     assert result["ELECTRIC_FIELD_MULTIPLIER_V"] == pytest.approx(expected_v)
     assert result["COLLISIONS"] == settings["COLLISIONS"] and result["N_SURVIVORS"] == 24
+    effective = read_manifest(cfg.paths)["configuration"]
+    assert effective["ION"] == settings["ION"]
+    assert effective["PLASMA"] == settings["PLASMA"]
     assert paths.manifest.is_file()
 
 
@@ -289,7 +319,7 @@ def test_independent_collisions_and_external_overrides(magnetic, tmp_path, monke
     plasma = {"FIELD_FILE_ELECTRIC": "normalized.npy"}
     if "ION_ION" in models:
         np.save(tmp_path / "shape.npy", np.full((10, 6, 4), 0.125))
-        plasma.update(FIELD_FILE_DENSITY="shape.npy", PLASMA_DENSITY=2e16)
+        plasma.update(FIELD_FILE_DENSITY="shape.npy", ELECTRON_DENSITY=2e16)
     else:
         plasma.update(NEUTRAL_GAS_DENSITY=2e16)
     observed = []

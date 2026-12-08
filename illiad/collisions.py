@@ -1,161 +1,90 @@
 """Ion-neutral and ion-ion collision operators."""
 
 import math
+from typing import NamedTuple
 
 import torch
 
-## SOME PHYSICAL CONSTANTS
-kg_per_amu = 1.660_539_068E-27
-kboltz = 1.602_176_634E-19 # Joules/eV
-eps0 = 8.854_187_8128E-12
-sqrt_pi = math.sqrt(math.pi)
-Li_mass = 6.941 #amu
-He_mass = 4.002602 #amu
+from .utilities.physical_constants import ELEMENTARY_CHARGE, JOULES_PER_EV, VACUUM_PERMITTIVITY
+
+_TWO_OVER_SQRT_PI = 2.0 / math.sqrt(math.pi)
+_PSI_SERIES_AT_ZERO = 4.0 / (3.0 * math.sqrt(math.pi))
+
+
+class CoulombFactors(NamedTuple):
+    """Run-constant factors for a single test species and Maxwellian ion bath."""
+
+    thermal_speed: float
+    drag_per_density: float
+    diffusion_per_density: float
+
+
+def coulomb_factors(*, T_b_eV, Z_a, Z_b, m_a_kg, m_b_kg, lnLambda=10.0):
+    """Prepare Coulomb factors from masses in kg and a bath temperature in eV."""
+    thermal_speed = math.sqrt(2.0 * JOULES_PER_EV * T_b_eV / m_b_kg)
+    interaction = Z_a * Z_b * ELEMENTARY_CHARGE**2 / (VACUUM_PERMITTIVITY * m_a_kg)
+    prefactor_per_density = interaction**2 * lnLambda / (4.0 * math.pi)
+    return CoulombFactors(
+        thermal_speed,
+        prefactor_per_density * (1.0 + m_a_kg / m_b_kg) / thermal_speed**3,
+        prefactor_per_density / thermal_speed,
+    )
+
 
 class Collisions:
-    def langevin(self, v, *, dt, n_gas=3e18, sigma_mt=1e-19,
-                 kbTgasqMi=(kboltz * 0.025) / (He_mass * kg_per_amu)):
-        """Relax velocities in a stationary neutral gas over dt seconds.
+    def langevin(self, v, *, dt, n_gas, neutral_velocity_variance, sigma_mt=1e-19):
+        """Apply approximate stochastic relaxation in a stationary neutral gas.
 
-        The momentum transfer cross-section is constant. kbTgasqMi is the
-        neutral thermal variance per velocity component in (m/s)^2.
+        The momentum transfer cross-section is constant. neutral_velocity_variance
+        is the neutral thermal variance per component in (m/s)^2.
         """
         v_mag = torch.linalg.norm(v, axis=-1)
         nu = n_gas * sigma_mt * v_mag
         alpha = torch.exp(-nu * dt)
-        sigma = torch.sqrt(kbTgasqMi * (1.0 - alpha**2))
+        sigma = torch.sqrt(neutral_velocity_variance * (1.0 - alpha**2))
         eta = torch.randn_like(v)
         return v * alpha[:, None] + sigma[:, None] * eta
 
-    def chandrasekhar_psi(self, x):
-        """Stable Chandrasekhar function psi(x) for Coulomb FP rates."""
+    def coulomb_fp_coefficients(self, speed, n_b, *, factors):
+        """Return drag (s^-1), parallel and per-component transverse variance rates.
 
-        x = torch.clamp(x, min=0.0)
-        sqrt_x = torch.sqrt(x)
-
-        psi_direct = torch.erf(sqrt_x) - (2.0 / sqrt_pi) * sqrt_x * torch.exp(-x)
-        psi_series = (
-            4.0 / (3.0 * sqrt_pi)
-            * x * sqrt_x
-            * (1.0 - 3.0 * x / 5.0 + 3.0 * x * x / 14.0 - x * x * x / 18.0)
-        )
-
-        return torch.where(x < 1.0e-3, psi_series, psi_direct)
-
-    def chandrasekhar_psi_prime(self, x):
-        """Derivative psi'(x) for Coulomb FP rates."""
-
-        x = torch.clamp(x, min=0.0)
-        return (2.0 / sqrt_pi) * torch.sqrt(x) * torch.exp(-x)
-
-    def coulomb_fp_rates_li_he(
-        self,
-        w,
-        n_b,
-        T_b_eV,
-        lnLambda=10.0,
-        Z_a=1.0,
-        Z_b=1.0,
-        m_a_amu=Li_mass,
-        m_b_amu=He_mass,
-        w_floor=1.0e-30,
-        x_floor=1.0e-30,
-    ):
-        """Coulomb FP rates for Li test ions on a Maxwellian helium background.
-
-        Parameters:
-            -w (torch.Tensor): Relative velocity v_Li - u_He, shape (..., 3), in m/s.
-            -n_b (torch.Tensor or float): Background helium ion density in m^-3.
-            -T_b_eV (torch.Tensor or float): Background helium ion temperature in eV.
-            -lnLambda (torch.Tensor or float): Coulomb logarithm.
-            -Z_a (float): Test ion charge state.
-            -Z_b (float): Background helium charge state.
-            -m_a_amu (float): Test ion mass in amu.
-            -m_b_amu (float): Background ion mass in amu.
-        Returns:
-            -nu_s, nu_perp, nu_parallel (torch.Tensor): FP rates in s^-1.
+        speed is relative to the ion bath in m/s and n_b is its number density
+        in m^-3. The variance rates are in (m/s)^2 per second.
         """
-
-        dtype = w.dtype
-        device = w.device
-
-        n_b = torch.as_tensor(n_b, dtype=dtype, device=device)
-        T_b_eV = torch.as_tensor(T_b_eV, dtype=dtype, device=device)
-        lnLambda = torch.as_tensor(lnLambda, dtype=dtype, device=device)
-
-        m_a = m_a_amu * kg_per_amu
-        m_b = m_b_amu * kg_per_amu
-
-        w2 = torch.sum(w * w, dim=-1)
-        wmag = torch.sqrt(torch.clamp(w2, min=w_floor * w_floor))
-
-        kT_b = kboltz * T_b_eV
-        x = m_b * w2 / (2.0 * kT_b)
-        x_safe = torch.clamp(x, min=x_floor)
-
-        psi = self.chandrasekhar_psi(x_safe)
-        psi_prime = self.chandrasekhar_psi_prime(x_safe)
-
-        prefactor = (
-            n_b
-            * (Z_a * Z_b * kboltz**2)**2
-            * lnLambda
-            / (4.0 * math.pi * eps0**2 * m_a**2)
+        x = (speed / factors.thermal_speed).square()
+        # Balance cancellation O(eps/x) against the omitted series term x^4/88.
+        cutoff = 1.0e-3 if speed.dtype == torch.float64 else 0.04
+        x_series = x.clamp_max(cutoff)
+        x_direct = x.clamp_min(cutoff)
+        root = torch.sqrt(x_direct)
+        exp_term = _TWO_OVER_SQRT_PI * torch.exp(-x)
+        direct = (torch.erf(root) - root * exp_term) / (x_direct * root)
+        series = _PSI_SERIES_AT_ZERO * (
+            1.0 + x_series * (-3.0 / 5.0 + x_series * (3.0 / 14.0 - x_series / 18.0))
         )
-        nu0 = prefactor / (wmag**3)
+        regular_psi = torch.where(x < cutoff, series, direct)
 
-        nu_s = (1.0 + m_a / m_b) * psi * nu0
-        nu_perp = 2.0 * ((1.0 - 1.0 / (2.0 * x_safe)) * psi + psi_prime) * nu0
-        nu_parallel = (psi / x_safe) * nu0
+        n_b = torch.as_tensor(n_b, dtype=speed.dtype, device=speed.device)
+        nu_s = (n_b * factors.drag_per_density) * regular_psi
+        diffusion_scale = n_b * factors.diffusion_per_density
+        d_parallel = diffusion_scale * regular_psi
+        d_perp = diffusion_scale * ((x - 0.5) * regular_psi + exp_term)
+        return nu_s, d_parallel, d_perp
 
-        nu_s = torch.clamp(nu_s, min=0.0)
-        nu_perp = torch.clamp(nu_perp, min=0.0)
-        nu_parallel = torch.clamp(nu_parallel, min=0.0)
+    def fokker_planck(self, v, n_b, *, dt, factors, u_b=None):
+        """Advance a batch of test ions in a Maxwellian bath of density n_b (m^-3).
 
-        return nu_s, nu_perp, nu_parallel
-
-    def fokker_planck(self, v, n_e=1e18, Ti_ev=2.0, *, dt, lnLambda=10.0, u_b=None,
-                      Z_a=1.0, Z_b=1.0, m_a_amu=Li_mass, m_b_amu=He_mass, w_small=1.0e-6):
-        """Apply Li-He Coulomb drag and diffusion over dt seconds.
-
-        v is the test-ion velocity in m/s, n_e the helium-ion density in
-        m^-3, Ti_ev the helium-ion temperature in eV, and u_b the optional
-        background flow in m/s. The default background is at rest.
+        v and the optional background flow u_b are Cartesian velocities in m/s.
+        factors are prepared with coulomb_factors.
         """
-        if u_b is None:
-            u_b = torch.zeros_like(v)
-        else:
-            u_b = torch.as_tensor(u_b, dtype=v.dtype, device=v.device)
+        w = v if u_b is None else v - torch.as_tensor(u_b, dtype=v.dtype, device=v.device)
+        speed = torch.linalg.vector_norm(w, dim=-1)
+        nu_s, d_parallel, d_perp = self.coulomb_fp_coefficients(speed, n_b, factors=factors)
 
-        w = v - u_b
-        w2 = torch.sum(w * w, dim=-1, keepdim=True)
-        wmag = torch.sqrt(torch.clamp(w2, min=w_small * w_small))
-
-        nu_s, nu_perp, nu_parallel = self.coulomb_fp_rates_li_he(
-            w,
-            n_e,
-            Ti_ev,
-            lnLambda=lnLambda,
-            Z_a=Z_a,
-            Z_b=Z_b,
-            m_a_amu=m_a_amu,
-            m_b_amu=m_b_amu,
-        )
-
-        nu_s = nu_s[:, None]
-        nu_perp = nu_perp[:, None]
-        nu_parallel = nu_parallel[:, None]
-
-        w_hat = w / wmag
-        eta = torch.randn_like(v)
-        eta_parallel = torch.sum(eta * w_hat, dim=-1, keepdim=True)
-        eta_perp = eta - eta_parallel * w_hat
-
-        var_parallel = torch.clamp(nu_parallel * w2 * dt, min=0.0)
-        var_perp_each = torch.clamp(0.5 * nu_perp * w2 * dt, min=0.0)
-
-        dw_drag = -nu_s * w * dt
-        dw_parallel = torch.sqrt(var_parallel) * eta_parallel * w_hat
-        dw_perp = torch.sqrt(var_perp_each) * eta_perp
-
-        return u_b + w + dw_drag + dw_parallel + dw_perp
+        direction = w / torch.where(speed > 0, speed, 1.0)[..., None]
+        eta = torch.randn_like(w)
+        parallel_noise = (eta * direction).sum(dim=-1, keepdim=True) * direction
+        parallel_std = torch.sqrt(d_parallel * dt)
+        transverse_std = torch.sqrt(d_perp * dt)
+        return (v - (nu_s * dt)[..., None] * w + transverse_std[..., None] * eta
+                + (parallel_std - transverse_std)[..., None] * parallel_noise)

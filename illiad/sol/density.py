@@ -12,7 +12,8 @@ The selected density exponent is applied as
 
 The output is a float64 ``(phi, theta, rho)`` scalar field.  Its default
 normalization is ``n_axis = 1`` so the result can continue to be scaled by
-the Boris ``PLASMA_DENSITY`` input when loaded as a density field.
+the Boris ``ELECTRON_DENSITY`` input and divided by the background ion charge
+state when loaded as an ion density field.
 """
 
 from contextlib import nullcontext

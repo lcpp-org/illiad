@@ -60,14 +60,10 @@ routines take arrays and use the LCFS geometry helpers in `illiad.sol.stitching`
 ```python
 from illiad.particle import Particle, FieldLine, Ion
 from illiad.boris import Boris
-from illiad.collisions import (
-    Collisions,
-    kg_per_amu,
-    kboltz,
-    eps0,
-    sqrt_pi,
-    Li_mass,
-    He_mass,
+from illiad.collisions import Collisions, coulomb_factors
+from illiad.utilities.physical_constants import (
+    ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU, VACUUM_PERMITTIVITY,
+    SPECIES_MASS_AMU, get_species_mass_amu,
 )
 ```
 
@@ -79,6 +75,15 @@ Select `langevin` for ion-neutral collisions and `fokker_planck` for ion-ion
 collisions. Use `None` to disable either independently. Each enabled operator
 advances velocity once per full timestep between two frequency-corrected
 magnetic half-rotations.
+
+Prepare the run-constant Coulomb factors with `coulomb_factors` using masses
+in kg, charge states in elementary charges, and bath temperature in eV.
+`Collisions.fokker_planck` takes those factors and accepts optional Cartesian
+bath flow in m/s. For direct calls, `n_b` is the background ion number density
+in m⁻³. The coefficient helper returns the drag frequency, the parallel
+variance rate, and the transverse variance rate per perpendicular component.
+The [transport contract](IO_ARCHITECTURE.md#collision-coefficients) gives the
+regularized equations and bath assumptions.
 
 ## Particle Initialization
 
