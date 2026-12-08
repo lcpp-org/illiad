@@ -75,6 +75,7 @@ Homepage = "https://github.com/lcpp-org/illiad"
 Repository = "https://github.com/lcpp-org/illiad"
 
 [project.scripts]
+illiad-fieldsolver = "illiad.cli.fieldsolver:main"
 illiad-poincare = "illiad.cli.poincare:main"
 illiad-flux-profile = "illiad.cli.flux_profile:main"
 illiad-boris = "illiad.cli.boris:main"

@@ -11,15 +11,18 @@ The wheel contains:
   `illiad.sol`, `illiad.workflows`, and the Poincare, Boris, collision, particle,
   utility and plotting modules.
 - `fastplotlib_tests` standalone viewer modules.
-- Distribution metadata, dependencies, the GPL-3.0-only license and three
-  console commands: `illiad-poincare`, `illiad-flux-profile` and `illiad-boris`.
+- Distribution metadata, dependencies, the GPL-3.0-only license and four
+  console commands, `illiad-fieldsolver`, `illiad-poincare`,
+  `illiad-flux-profile` and `illiad-boris`.
 
 `illiad-boris` runs the PyTorch selected-surface emitter workflow from
 `illiad.workflows.transport` using completed v2 stages. Production field
 arrays and run directories are supplied separately.
 
 The source distribution provides the example JSON files, documentation sources,
-and reference inputs.
+and reference inputs. For an installed wheel, supply the templates and coil
+geometry from the source distribution to run `illiad-fieldsolver`. Installation
+does not run basis generation.
 
 ## Source Distribution
 
@@ -27,7 +30,8 @@ The source archive includes:
 
 - `README.md`, `CHANGELOG.md`, `LICENSE`, `pyproject.toml`, `MANIFEST.in`, and
   Markdown files under `docs/`.
-- The three `v2_*.example.json` stage inputs, the alternate nested magnetic
+- The three stage inputs, production and smoke `v2_fieldsolver*.example.json`
+  inputs, the alternate nested magnetic
   input `poincare_inputs.example.json`, and the standalone viewer template
   `animation_inputs.example.json`.
 - Python sources under `illiad/` and `fastplotlib_tests/`.
@@ -40,7 +44,7 @@ The wheel also contains the Biot–Savart solver and SOL numerical utilities.
 - The complete `misc_scripts/` research-script directory.
 - Local working JSON files under `input_files/`; only `*.example.json`
   templates are included.
-- Generated analysis products under `output/`.
+- Generated analysis products under `output/` and basis pairs under `basis/`.
 - Python/test caches, virtual environments, editor state, installers, object
   files, and cluster job/output files.
 - Large generated scientific arrays such as `.npy`, `.npz`, `.h5`, and
@@ -58,3 +62,5 @@ a documented download step.
 
 A scientific result should retain the ILLIAD version, configuration inputs,
 dependency environment, and provenance for separately distributed data.
+Authoritative attribution and redistribution provenance for the tracked
+`coils.wega_with_VFCoils` geometry are outstanding release-preparation items.

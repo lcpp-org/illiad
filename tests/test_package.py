@@ -30,7 +30,22 @@ def test_core_imports():
 
 def test_installed_commands():
     scripts = distribution("illiad-fieldlines").entry_points.select(group="console_scripts")
-    assert {script.name for script in scripts} == COMMANDS.keys()
+    assert {script.name for script in scripts} == COMMANDS.keys() | {"illiad-fieldsolver"}
+
+
+def test_fieldsolver_help(tmp_path):
+    result = subprocess.run(["illiad-fieldsolver", "--help"], cwd=tmp_path,
+                            capture_output=True, text=True, check=True)
+    assert "usage:" in result.stdout.lower()
+    assert "--inputs" in result.stdout
+
+
+def test_fieldsolver_rejects_flat_inputs(tmp_path):
+    path = tmp_path / "legacy.json"
+    path.write_text('{"ANLYS_DIR": "run"}')
+    result = subprocess.run(["illiad-fieldsolver", str(path)], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 2 and "Unknown key fieldsolver.ANLYS_DIR" in result.stderr
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("command", COMMANDS)

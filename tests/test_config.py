@@ -466,11 +466,20 @@ def test_relocated_tree(workspace, profile, tmp_path_factory):
 
 
 def test_v2_examples_match_defaults_and_inherit_detected_lcfs(workspace):
+    generation = json.loads((EXAMPLES / "v2_fieldsolver.example.json").read_text())
+    output = Path(generation["OUTPUT_DIR"])
+    (workspace / output).mkdir(parents=True)
+    basis_paths = {f"FIELD_FILE_{key}": str(output / coil["OUTPUT_FILE"])
+                   for key, coil in zip(("TOR", "HEL", "VERT"), generation["COIL_SETS"], strict=True)}
+    for filename in basis_paths.values():
+        np.save(workspace / filename, np.zeros((3, 2, 3, 3)))
+
     for stage in IDENTITY:
         example = EXAMPLES / f"v2_{stage}.example.json"
         inputs = json.loads(example.read_text())
         result = resolve_config(example, stage, workspace)
-        defaults = resolve(workspace, stage, ANALYSIS=inputs["ANALYSIS"])
+        overrides = {"MAGNETIC": basis_paths} if stage == "magnetic" else {}
+        defaults = resolve(workspace, stage, ANALYSIS=inputs["ANALYSIS"], **overrides)
         assert result.configuration == defaults.configuration
         if stage == "magnetic":
             publish(result, {"DETECTED_LCFS_INDEX": 17, "AVAILABLE_SURFACE_INDICES": [17, 20]})

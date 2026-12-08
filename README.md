@@ -113,13 +113,15 @@ Installing ILLIAD provides the following `illiad-*` commands. Each accepts
 nested JSON inputs.
 
 ```bash
+illiad-fieldsolver --inputs input_files/v2_fieldsolver.example.json
 illiad-poincare --inputs input_files/v2_magnetic.example.json
 illiad-flux-profile --inputs input_files/v2_flux_profile.example.json
 illiad-boris --inputs input_files/v2_ion_transport.example.json
 ```
 
-The tracked templates may be passed directly to their commands, although
-analyses still require their documented upstream field or run data. Before
+Run this sequence from a source checkout or an extracted source distribution.
+Installation provides the commands. The source distribution provides the
+coil geometry and templates. Before
 customizing a template, copy it to the same directory without `.example`:
 
 ```bash
@@ -138,8 +140,8 @@ illiad-poincare input_files/poincare_inputs.json
 
 Supply either the positional path or `--inputs`, but not both.
 
-All relative inputs and the `output/` tree are resolved from the process
-working directory. Existing completed v2 stages can be reused with the nested
+Relative input and output paths resolve from the process working directory.
+Existing completed v2 stages can be reused with the nested
 inputs. The preferred Python imports include:
 
 ```python
@@ -156,10 +158,29 @@ public imports.
 
 ## Analysis Workflow
 
+### Prepare magnetic basis fields
+
+`illiad-fieldsolver` generates separate toroidal, helical, and vertical HIDRA
+reference fields at +1000 A from `input_files/coils.wega_with_VFCoils`. The
+production template writes three NPY arrays and their matching JSON sidecars
+to `basis/hidra/`. Run it once and reuse those files across analyses. Use the
+smoke template to check an installation using a smaller grid.
+
+```bash
+illiad-fieldsolver input_files/v2_fieldsolver_smoke.example.json
+```
+
+The smoke template writes to `basis/hidra_smoke/`. Its resolution is suitable
+for checking the workflow. The solver refuses to replace any existing NPY
+or JSON output. Keep both files immutable once an analysis uses them. See the
+[field generation contract](docs/IO_ARCHITECTURE.md#magnetic-basis-generation)
+for signed currents, clockwise coil offsets, mesh conventions and provenance.
+
 ### 1. Trace Poincare surfaces
 
-Start from `input_files/v2_magnetic.example.json` and copy it before
-changing run-specific values:
+The example uses the three production references in `basis/hidra/`, with zero
+vertical operating current. Copy the example before changing run-specific
+values.
 
 ```bash
 illiad-poincare --inputs input_files/v2_magnetic.example.json

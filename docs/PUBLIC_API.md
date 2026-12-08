@@ -4,7 +4,7 @@ This document defines the public interface on the ILLIAD v2.0 release branch. In
 not listed here are implementation details even when they are importable from
 a source checkout.
 
-The installed commands and their nested JSON inputs support magnetic tracing,
+The installed commands and their nested JSON inputs support basis generation, magnetic tracing,
 flux profiles, and ion transport. The Python namespace also exposes numerical
 routines for programmatic research use.
 
@@ -39,14 +39,15 @@ The stage schemas and validation boundaries are documented in
 
 | Command | Status | Purpose | Configuration |
 | --- | --- | --- | --- |
+| `illiad-fieldsolver` | Active | Generate reusable magnetic basis arrays and JSON sidecars from coil geometry. | `input_files/v2_fieldsolver.example.json` |
 | `illiad-poincare` | Active | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_magnetic.example.json` |
 | `illiad-flux-profile` | Active | Reconstruct a v2 profile and optionally generate scalar and electric fields. | `input_files/v2_flux_profile.example.json` |
 | `illiad-boris` | Active | Run full-orbit test-ion transport. | `input_files/v2_ion_transport.example.json` |
 
-Pass one UTF-8 JSON file as `INPUTS` or `--inputs INPUTS`. The file must
-contain an `ANALYSIS` object. Relative paths resolve from the invocation
-directory. Each command accepts `--help` and `--rerun`; the latter archives
-and replaces an existing leaf. Invalid input exits with status 2, workflow
+Pass one UTF-8 JSON file as `INPUTS` or `--inputs INPUTS`. Relative paths
+resolve from the invocation directory. Each command accepts `--help`.
+The three stage commands require an `ANALYSIS` object and accept `--rerun`
+to archive and replace an existing leaf. Invalid input exits with status 2, workflow
 failure exits with status 1, and successful completion exits with status 0.
 
 ## JSON Configuration Interface
@@ -56,6 +57,13 @@ Copy a template to a filename ending in `.json` before customizing
 it; ordinary JSON files are ignored so run-specific inputs are not committed
 accidentally. Values use JSON types, array-like values use arrays, and optional
 values use `null`.
+
+### `v2_fieldsolver.example.json`
+
+The [basis generation contract](IO_ARCHITECTURE.md#magnetic-basis-generation)
+defines the geometry, mesh counts, coil set entries, and output safety policy.
+The production template supplies all three HIDRA bases used by the magnetic
+example. Use `v2_fieldsolver_smoke.example.json` for an inexpensive check.
 
 ### `v2_magnetic.example.json`
 
@@ -125,8 +133,10 @@ units, potential prescriptions, collision inputs and output conventions.
 ## Python API and output compatibility
 
 The [Python namespace](PUBLIC_NAMESPACE.md) lists the stage and numerical
-interfaces. Flat v1 inputs, `IOHandler`, and the v1 fieldsolver, flux and SOL
-command interfaces are retired. Each v2 stage publishes its effective
+interfaces. Flat v1 inputs, `IOHandler`, and the v1 flux and SOL command
+interfaces are retired. `illiad-fieldsolver` uses the standalone v2 JSON
+schema, which breaks compatibility with the v1 invocation and settings.
+Each v2 stage publishes its effective
 configuration and product references in `manifest.json`. The
 [I/O contract](IO_ARCHITECTURE.md) specifies the filenames, axes, units, stage
 hierarchy and rerun behavior. Source-only research scripts and the standalone

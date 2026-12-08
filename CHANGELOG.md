@@ -7,6 +7,10 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Added
 
+- Restore `illiad-fieldsolver` with a standalone v2 JSON schema, production and
+  smoke HIDRA inputs, and per-set clockwise toroidal offsets. Generate raw
+  NPY reference fields with F5 sidecars and SHA-256 provenance. Existing
+  arrays and sidecars are protected from overwrite.
 - Load an optional vertical magnetic basis and normalize bases with signed
   reference currents from JSON sidecars. Bare NPY bases use positive 1000 A.
 - Accept independent unsigned coil gains, polarity switches, and a uniform
@@ -14,6 +18,9 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Changed
 
+- The magnetic workflow example reads the generated production basis paths.
+  The restored fieldsolver uses the v2 invocation and validates tagged coil
+  geometry. Flat v1 fieldsolver inputs are incompatible with this command.
 - Enabling the HIDRA error-field correction supplies the fitted coil gains
   and error vector as defaults. With correction disabled, omitted gains are
   unity. Recreate magnetic and profile stages made with the earlier manifest
