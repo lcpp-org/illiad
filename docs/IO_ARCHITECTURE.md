@@ -739,7 +739,7 @@ Coil offsets and the display origins are independent.
 
 Static deposition overlays read `input_files/HIDRA_ports.csv` when
 available at invocation. They first map CSV toroidal angles to computational
-phi with `(162° − phi_csv) mod 360°`, as in the experimental 3D viewer.
+phi with `(162° − phi_csv) mod 360°`, as does the 3D viewer.
 Each plot then applies its own historical display transform to both the
 ports and the impacts. The RLP at CSV 216° maps to computational 306°,
 histogram 252°, and scatter 72°. HIDRA-MAT at CSV 72° maps to computational
@@ -768,6 +768,25 @@ plots/
         WallPts_EnergyCombined.png
         WallPts_PHIAngleCombined.png
 ```
+
+#### Interactive trajectory playback and export
+
+The [trajectory viewer](PUBLIC_API.md#trajectory-visualization) reads a
+completed transport manifest and resolves its references relative to the
+stage's `data/` directory. It maps original particle IDs to the saved
+position and velocity columns and uses the saved steps and timestamps.
+An active marker disappears at the first saved step greater than or equal
+to its impact step. The connected history includes the first stored
+terminal point and excludes the repeated terminal samples that follow.
+Survivors remain visible through the final saved level. Retained terminal
+states originate at the first outside integration update even when they
+first appear on a later saved level.
+
+The wireframe and optional port outlines use laboratory Cartesian metres
+with the resolved geometry and computational toroidal angles. The 3D
+ports use the CSV conversion directly. Static plot display transforms
+and coil offsets do not enter the 3D geometry. Explicit PNG and MP4
+exports are separate from the stage publication.
 
 ### Ancestor handoffs and validation
 

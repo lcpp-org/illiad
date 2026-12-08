@@ -44,14 +44,13 @@ fitting = [
     "scikit-learn",
 ]
 viewer = [
-    "fastplotlib",
+    "fastplotlib>=0.6.1",
     "pygfx",
     "wgpu",
     "rendercanvas",
     "PySide6",
 ]
 export = [
-    "imageio",
     "imageio-ffmpeg",
 ]
 dev = [
@@ -60,12 +59,11 @@ dev = [
 all = [
     "pytest",
     "scikit-learn",
-    "fastplotlib",
+    "fastplotlib>=0.6.1",
     "pygfx",
     "wgpu",
     "rendercanvas",
     "PySide6",
-    "imageio",
     "imageio-ffmpeg",
     "build",
 ]
@@ -85,14 +83,13 @@ fitting = [
     "scikit-learn",
 ]
 viewer = [
-    "fastplotlib",
+    "fastplotlib>=0.6.1",
     "pygfx",
     "wgpu",
     "rendercanvas",
     "PySide6",
 ]
 export = [
-    "imageio",
     "imageio-ffmpeg",
 ]
 dev = [
@@ -107,10 +104,7 @@ testpaths = ["tests"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = [
-    "illiad*",
-    "fastplotlib_tests",
-]
+include = ["illiad*"]
 exclude = [
     "input_files",
     "misc_runFiles",

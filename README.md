@@ -47,6 +47,8 @@ earlier releases.
 - Advance a selected test-ion species with a Boris-Buneman full-orbit pusher, optional
   ion-neutral and ion-ion collisions, wall termination, trace capture, and
   deposition diagnostics.
+- Inspect completed ion trajectories interactively or export PNG and MP4 with
+  the optional fastplotlib viewer.
 
 ## Repository Layout
 
@@ -64,7 +66,7 @@ earlier releases.
 - `input_files/`: tracked reference inputs plus ignored local JSON overrides
   and generated scientific data.
 - `output/`: generated logs, arrays, and plots.
-- `fastplotlib_tests/`: standalone interactive trace viewers.
+- `examples/animate_ions.py`: Python example for playback and movie export.
 
 Release artifact contents are summarized in
 [`docs/RELEASE_CONTENTS.md`](docs/RELEASE_CONTENTS.md).
@@ -101,11 +103,18 @@ environment and reinstall the dependencies. Preserve the old environment until
 the replacement passes import checks; changing `PYTHONPATH` cannot restore
 missing files.
 
-Optional fitting, viewer, and export dependencies are available as extras:
+The numerical commands and automatic static figures work without the optional
+viewer. Install the extras you need from a source checkout.
 
 ```bash
-pip install -e ".[fitting,viewer,export]"
+pip install -e ".[viewer]"        # Qt playback and offscreen PNG
+pip install -e ".[viewer,export]" # add FFmpeg for MP4
+pip install -e ".[fitting]"       # optional fitting routines
 ```
+
+Fastplotlib requires a usable WGPU adapter. PNG and MP4 use an offscreen
+canvas and can run without a desktop session when the graphics driver
+supports offscreen rendering.
 
 ## Commands
 
@@ -265,6 +274,24 @@ Choose `INTEGRATION.DT` to resolve both gyromotion and collisions. PyTorch
 uses CUDA when available and otherwise runs on CPU.
 See the [transport I/O contract](docs/IO_ARCHITECTURE.md#ion-transport) for grid
 definitions, tracking times and output arrays.
+
+### View completed ion trajectories
+
+```python
+from illiad.stages import StagePaths
+from illiad.visualization import animate_ions
+
+run = StagePaths("EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "trace-001")
+animate_ions(run)
+animate_ions(run, history="path", frame_stride=2, fps=60,
+             resolution=(1920, 1080), output="IonTraceAnim.mp4")
+```
+
+Use the completed run's actual stage identifiers and, if applicable,
+`output_root`. See the [trajectory visualization API](docs/PUBLIC_API.md#trajectory-visualization)
+for particle selection, speed and energy colors, and selected-frame PNG
+export. The [runnable example](examples/animate_ions.py) is in the source
+distribution.
 
 ## Outputs and Reproducibility
 

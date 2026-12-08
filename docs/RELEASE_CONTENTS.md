@@ -9,8 +9,8 @@ The wheel contains:
 
 - The `illiad` package, including `illiad.cli`, `illiad.flux`, `illiad.mesh`,
   `illiad.sol`, `illiad.workflows`, and the Poincare, Boris, collision, particle,
-  utility and plotting modules.
-- `fastplotlib_tests` standalone viewer modules.
+  utility and plotting modules, and `illiad.visualization` for trajectory
+  playback and export.
 - Distribution metadata, dependencies, the GPL-3.0-only license and four
   console commands, `illiad-fieldsolver`, `illiad-poincare`,
   `illiad-flux-profile` and `illiad-boris`.
@@ -19,7 +19,7 @@ The wheel contains:
 `illiad.workflows.transport` using completed v2 stages. Production field
 arrays and run directories are supplied separately.
 The core installation produces static workflow figures with Matplotlib on
-headless systems. The interactive viewers use optional graphics packages.
+headless systems. The fastplotlib viewer and FFmpeg export use optional extras.
 
 The source distribution provides the example JSON files, documentation sources,
 and reference inputs. For an installed wheel, supply the templates and coil
@@ -34,9 +34,9 @@ The source archive includes:
   Markdown files under `docs/`.
 - The three stage inputs, production and smoke `v2_fieldsolver*.example.json`
   inputs, the alternate nested magnetic
-  input `poincare_inputs.example.json`, and the standalone viewer template
-  `animation_inputs.example.json`.
-- Python sources under `illiad/` and `fastplotlib_tests/`.
+  input `poincare_inputs.example.json`.
+- Python sources under `illiad/` and the playback and movie example
+  `examples/animate_ions.py`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
 
 The wheel also contains the Biot–Savart solver and SOL numerical utilities.
@@ -44,6 +44,7 @@ The wheel also contains the Biot–Savart solver and SOL numerical utilities.
 ## Excluded Content
 
 - The complete `misc_scripts/` research-script directory.
+- Retired `fastplotlib_tests` prototypes and their JSON and argument files.
 - Local working JSON files under `input_files/`; only `*.example.json`
   templates are included.
 - Generated analysis products under `output/` and basis pairs under `basis/`.
