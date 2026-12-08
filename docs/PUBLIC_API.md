@@ -271,10 +271,21 @@ animate_ions(run, history="path", frame_stride=2, fps=60, output="IonTraceAnim.m
   `selected particles × history_length` when history is enabled and raises
   an error if that exceeds `max_history_samples=131_072`. Each connected
   path uses a separate line graphic and requires a history length of at
-  least two. Use marker-only mode for large populations. Active markers
-  disappear at the first saved level at or after impact. Histories include
+  least two. Use marker-only mode for large populations. Histories include
   the first stored terminal point. Paths retain the terminal segment and
   trails fade with age in saved levels.
+- With the default `show_deposition=False`, markers disappear at the first
+  saved level at or after the recorded impact step. Enable
+  `show_deposition=True` to retain them at their stored terminal positions
+  through the final saved level in any history mode. The position is the
+  first-outside integration state and may differ from the geometric wall
+  intersection. In energy mode deposited markers use the colormap color
+  for 0 eV under the same normalization and clipping as active markers.
+  This display convention leaves the saved impact energy and automatic
+  scalar limits untouched. With solid, particle or speed coloring,
+  deposited markers use Storm gray. The accumulated pattern covers the
+  selected tracked particles and can differ from the quantitative
+  wall-deposition histogram for the simulated population.
 - `color="solid"` is the default. Use `"particle"` for colors tied to
   original particle IDs, or `"speed"` (km/s) or `"energy"` (eV) for scalar
   colors from the stored velocity and resolved mass. Scalar `cmap` accepts
@@ -328,8 +339,10 @@ python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID --frame 
 
 The script defaults to UIUC energy colors from 0 to 20 eV, up to 30,000
 tracked particles, 4 px markers, no history, a saved-level stride of 2,
-and a full wireframe at 0.3 opacity. If enabled, history defaults to 24
-saved levels. It displays the port outlines, RLP and HIDRA-MAT labels, and
+and a full wireframe at 0.3 opacity. Deposition is enabled by default.
+Use `--deposition` to enable it explicitly or `--no-deposition` to hide
+markers after impact. If enabled, history defaults to 24 saved levels.
+The script displays the port outlines, RLP and HIDRA-MAT labels, and
 the compass rose. The default playback rate is 60 FPS. MP4 defaults to
 3840 × 2160 at 120 FPS and includes the final saved level. Use
 `--resolution WIDTH HEIGHT`, `--fps`, and `--help` for overrides.
@@ -340,7 +353,7 @@ The equivalent large-population export using the Python API is
 animate_ions(
     run,
     max_particles=30_000, color="energy", cmap="UIUC", color_range=(0, 20),
-    marker_size=4, history="none", show_compass=True, label_ports=True,
+    marker_size=4, history="none", show_deposition=True, show_compass=True, label_ports=True,
     wire_alpha=0.3, frame_stride=2, fps=120, resolution=(3840, 2160),
     output="IonTraceAnim.mp4",
 )

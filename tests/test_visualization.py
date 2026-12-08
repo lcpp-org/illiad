@@ -9,6 +9,7 @@ import sys
 from types import SimpleNamespace
 
 from matplotlib import colormaps
+from matplotlib.colors import to_rgba
 import numpy as np
 import pytest
 
@@ -328,6 +329,9 @@ class RecordingSubplot:
         self.scatters.append(scatter)
         return scatter
 
+    def add_line(self, data, *, colors, **kwargs):
+        return SimpleNamespace(data=data.copy(), colors=colors.copy(), **kwargs)
+
 
 @pytest.fixture
 def capture_scene(monkeypatch):
@@ -358,7 +362,73 @@ def test_fixed_scalar_colors(transport_run, capture_scene, monkeypatch, kwargs, 
         norm = np.clip((trace.scalars(frame) - 0.1) / 0.9, 0, 1)
         np.testing.assert_allclose(scene.colors[:, :3], expected(minimum + (1 - minimum) * norm)[:, :3],
                                    atol=3e-8, rtol=0)
+        np.testing.assert_array_equal(scene.markers.colors[:, 3], trace.active(frame))
         assert f"Energy 0.1–1 eV ({expected.name})" in scene.subplot.title
+
+
+@pytest.mark.parametrize(("color", "cmap", "limits", "deposition"), [
+    ("energy", "UIUC", (0, 20), to_rgba("#707372")),
+    ("energy", "viridis", (0.1, 1), colormaps["viridis"](0.0)),
+    ("energy", "plasma", (0.1, 1), colormaps["plasma"](0.20)),
+    ("solid", "UIUC", None, to_rgba("#707372")),
+    ("particle", "UIUC", None, to_rgba("#707372")),
+    ("speed", "viridis", (0, 10), to_rgba("#707372")),
+])
+def test_deposition_uses_fixed_color_and_saved_positions(transport_run, capture_scene, color, cmap, limits,
+                                                         deposition):
+    options = dict(particle_ids=[9, 12, 2, 5], color=color, cmap=cmap, color_range=limits, history="none")
+    visible, _ = animate_ions(transport_run, **options, show_deposition=True)
+    hidden, _ = animate_ions(transport_run, **options, show_deposition=False)
+    expected_active = [[True, True, True, True], [False, True, True, True],
+                       [False, False, True, True], [False, False, True, True]]
+    initial = None
+    for frame in (0, 3, 1, 2, 3, 0):
+        visible.update(frame)
+        hidden.update(frame)
+        active = np.array(expected_active[frame])
+        np.testing.assert_array_equal(visible.markers.colors[:, 3], 1)
+        np.testing.assert_array_equal(hidden.markers.colors[:, 3], active)
+        np.testing.assert_array_equal(visible.markers.colors[active], hidden.markers.colors[active])
+        np.testing.assert_allclose(visible.markers.colors[~active],
+                                   np.broadcast_to(deposition, ((~active).sum(), 4)), atol=3e-8, rtol=0)
+        np.testing.assert_allclose(visible.markers.data, visible.trace.points(frame), atol=3e-8, rtol=0)
+        if frame >= 1:
+            np.testing.assert_allclose(visible.markers.data[0], [0.8, 0.67, 0], atol=3e-8, rtol=0)
+        if frame >= 2:
+            np.testing.assert_allclose(visible.markers.data[1], [0.8, 0, 0.24], atol=3e-8, rtol=0)
+        if frame == 0 and initial is None:
+            initial = visible.markers.colors.copy(), visible.markers.data.copy()
+        elif frame == 0:
+            np.testing.assert_array_equal(visible.markers.colors, initial[0])
+            np.testing.assert_array_equal(visible.markers.data, initial[1])
+    assert visible.markers.sizes == hidden.markers.sizes
+
+
+def test_deposition_does_not_add_zero_to_automatic_limits(transport_run, capture_scene):
+    options = dict(particle_ids=[9, 12, 5], color="energy", history="none")
+    hidden, _ = animate_ions(transport_run, **options)
+    visible, _ = animate_ions(transport_run, **options, show_deposition=True)
+    assert visible.options.color_range == hidden.options.color_range == visible.trace.scalar_range()
+    assert visible.options.color_range[0] > 0
+
+
+@pytest.mark.parametrize("history", ["trail", "path"])
+def test_deposition_does_not_extend_history(transport_run, capture_scene, history):
+    options = dict(particle_ids=[9, 5], color="energy", history=history, history_length=2)
+    visible, _ = animate_ions(transport_run, **options, show_deposition=True)
+    hidden, _ = animate_ions(transport_run, **options)
+    visible.update(3)
+    final = visible.markers.colors.copy(), visible.markers.data.copy()
+    for frame in (0, 1, 2, 3):
+        visible.update(frame)
+        hidden.update(frame)
+        np.testing.assert_array_equal(visible.history_points, hidden.history_points)
+        np.testing.assert_array_equal(visible.history_colors, hidden.history_colors)
+    np.testing.assert_array_equal(visible.markers.colors, final[0])
+    np.testing.assert_array_equal(visible.markers.data, final[1])
+    assert visible.markers.colors[0, 3] == 1
+    np.testing.assert_array_equal(visible.history_colors[:, 0, 3], 0 if history == "trail" else np.float32(0.9))
+    np.testing.assert_allclose(visible.history_points[:, 0, 1], [0, 0.67], atol=3e-8, rtol=0)
 
 
 def test_scene_annotations_opacity_and_marker_size(transport_run, capture_scene, monkeypatch):
@@ -418,15 +488,19 @@ def large_run(transport_run):
     coordinates = np.zeros((4, count, 3), dtype=np.float32)
     coordinates[..., 0] = np.linspace(0.6, 1, count)
     coordinates[:, :, 2] = [[0], [0.1], [0.2], [0.22]]
+    coordinates[2:, ids == 9] = coordinates[1, ids == 9]
+    coordinates[3:, ids == 12] = coordinates[2, ids == 12]
     np.save(transport_run.data / "pos.npy", coordinates)
     np.save(transport_run.data / "vel.npy", coordinates * 6000)
     return transport_run
 
 
-@pytest.mark.parametrize(("cap", "count"), [(513, 513), (30_000, 30_000), (50_000, 30_000)])
-def test_large_selections_keep_one_scatter_and_impact_timing(large_run, capture_scene, cap, count):
+@pytest.mark.parametrize(("cap", "count", "deposition"), [
+    (513, 513, False), (30_000, 30_000, False), (50_000, 30_000, False), (30_000, 30_000, True),
+])
+def test_large_selections_keep_one_scatter_and_impact_timing(large_run, capture_scene, cap, count, deposition):
     scene, status = animate_ions(large_run, max_particles=cap, color="energy", color_range=(0, 20),
-                                 history="none", port_file=None)
+                                 history="none", port_file=None, show_deposition=deposition)
     trace = scene.trace
     assert f"{count:,} selected / 30,000 tracked / 30,007 simulated" in status
     assert "History none" in status
@@ -438,7 +512,8 @@ def test_large_selections_keep_one_scatter_and_impact_timing(large_run, capture_
     assert np.all(scene.markers.colors[:, 3] == 1)
     scene.update(3)
     np.testing.assert_array_equal(scene.markers.data, trace.positions[3, trace.columns])
-    np.testing.assert_array_equal(scene.markers.colors[:, 3] == 0, np.isin(trace.particle_ids, [9, 12]))
+    hidden = np.isin(trace.particle_ids, [9, 12]) & (not deposition)
+    np.testing.assert_array_equal(scene.markers.colors[:, 3] == 0, hidden)
 
 
 def test_explicit_large_selection_and_history_budget(large_run, capture_scene):
@@ -493,7 +568,7 @@ def test_research_script_invocation_defaults(research_script, args, fps, resolut
         particle_ids=None, color="energy", cmap="UIUC", color_range=(0, 20), max_particles=30000,
         marker_size=4, history="none", history_length=24, frame_stride=2, fps=fps, resolution=resolution,
         output=Path(args[1]) if args else None, frame=frame, wire_alpha=0.3, show_compass=True,
-        label_ports=True, port_file=Path("input_files/HIDRA_ports.csv"),
+        label_ports=True, port_file=Path("input_files/HIDRA_ports.csv"), show_deposition=True,
     )
 
 
@@ -503,19 +578,20 @@ def test_research_script_overrides(research_script, tmp_path):
     main([*ids, "--output-root", str(tmp_path), "--vmin", "1", "--vmax", "100",
           "--max-particles", "50000", "--ids", "12", "2", "--history", "path", "--history-length", "128",
           "--marker-size", "3", "--stride", "4", "--wire-alpha", "0.15", "--cmap", "viridis",
-          "--no-compass", "--no-label-ports", "--port-file", "other.csv"])
+          "--no-compass", "--no-label-ports", "--no-deposition", "--port-file", "other.csv"])
     (run, options), = calls
     assert run == StagePaths(*ids, output_root=tmp_path)
     assert options == dict(
         particle_ids=[12, 2], color="energy", cmap="viridis", color_range=(1, 100), max_particles=50000,
         marker_size=3, history="path", history_length=128, frame_stride=4, fps=60, resolution=None,
         output=None, frame=None, wire_alpha=0.15, show_compass=False, label_ports=False,
-        port_file=Path("other.csv"),
+        port_file=Path("other.csv"), show_deposition=False,
     )
-    main([*ids, "--color", "speed", "--no-ports"])
+    main([*ids, "--color", "speed", "--no-ports", "--deposition"])
     _, options = calls[-1]
     assert options["port_file"] is None and not options["label_ports"]
     assert options["color"] == "speed" and options["color_range"] is None
+    assert options["show_deposition"] is True
 
 
 @pytest.mark.parametrize("args", [
@@ -537,6 +613,7 @@ def test_research_script_help(research_script, capsys):
     help_text = capsys.readouterr().out
     assert "MAGNETIC_ID PROFILE_ID TRANSPORT_ID" in help_text
     assert "--compass | --no-compass" in help_text and "--max-particles" in help_text
+    assert "--deposition | --no-deposition" in help_text
 
 
 def test_import_and_missing_extras_in_headless_process(transport_run, tmp_path):

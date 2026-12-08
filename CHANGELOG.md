@@ -15,6 +15,10 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
   large particle selections, vessel wireframe opacity, and optional HIDRA
   compass and port labels. Add the source-checkout research script
   `misc_scripts/animate_ions.py`.
+- Add `show_deposition` to retain selected tracked particles at their stored
+  terminal positions, using the color for 0 eV in energy mode. The Python
+  API defaults to off and the research script defaults to on, with
+  `--deposition` and `--no-deposition` controls.
 - Save the exact magnetic connection-length vector used by the summary figure
   as `data/connection_lengths.npy`, referenced by `CONNECTION_LENGTHS_FILE`.
 - Load and query the assembled magnetic field from Python using

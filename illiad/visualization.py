@@ -18,7 +18,7 @@ from ._visualization_data import (
     _port_label_positions, _port_outline, _vessel_lines,
 )
 from ._wall_display import load_hidra_port_records
-from .colors import UIUC_CMAP
+from .colors import UIUC, UIUC_CMAP
 
 __all__ = ["animate_ions"]
 
@@ -61,6 +61,7 @@ class _SceneOptions:
     wire_alpha: float
     show_compass: bool
     label_ports: bool
+    show_deposition: bool
 
 
 def _add_scene_label(subplot, text, position, font_size):
@@ -132,6 +133,9 @@ class _IonScene:
         if trace.color == "particle":
             hue = np.remainder(trace.particle_ids * 0.61803398875, 1)
             self.base_colors[:] = colormaps["hsv"](hue)
+        if options.show_deposition:
+            self.deposition_rgb = (self._scalar_colors(0.0)[:3] if trace.color == "energy"
+                                   else to_rgba(UIUC["il_storm"])[:3])
         self.markers = subplot.add_scatter(self.points, sizes=options.marker_size, colors=self.base_colors,
                                            edge_width=0, mode="simple", name="Active particles")
 
@@ -163,10 +167,14 @@ class _IonScene:
         options = self.options
         if options.color_range is None:
             return self.base_colors
-        low, high = options.color_range
         values = self.trace.scalars(rows)
         if not np.isfinite(values).all():
             raise ValueError("Selected saved velocities yield nonfinite speed or kinetic energy")
+        return self._scalar_colors(values)
+
+    def _scalar_colors(self, values):
+        options = self.options
+        low, high = options.color_range
         normalized = np.clip((values - low) / (high - low), 0, 1) if high > low else 0.5
         return options.cmap(options.cmap_min + (1 - options.cmap_min) * normalized)
 
@@ -174,7 +182,12 @@ class _IonScene:
         trace = self.trace
         self.points[:] = trace.points(frame)
         self.colors[:] = self._colors_at(frame)
-        self.colors[:, 3] = trace.active(frame)
+        active = trace.active(frame)
+        if self.options.show_deposition:
+            self.colors[~active, :3] = self.deposition_rgb
+            self.colors[:, 3] = 1
+        else:
+            self.colors[:, 3] = active
         if not np.isfinite(self.points).all():
             raise ValueError(f"Nonfinite selected positions at saved frame {frame}")
         self.markers.data[:] = self.points
@@ -419,7 +432,8 @@ def animate_ions(run, *, particle_ids=None, color="solid", history="trail", hist
                  frame=None, frame_stride=1, fps=30, resolution=None, output=None,
                  port_file="input_files/HIDRA_ports.csv", color_range=None, cmap="plasma",
                  marker_size=8, max_particles=None, max_history_samples=131_072,
-                 show_compass=False, label_ports=False, wire_alpha=_WIRE_ALPHA):
+                 show_compass=False, label_ports=False, wire_alpha=_WIRE_ALPHA,
+                 show_deposition=False):
     """View a completed transport run or export a PNG/MP4 using fastplotlib.
 
     Select original particle IDs, or display up to 64 evenly sampled tracked
@@ -435,6 +449,13 @@ def animate_ions(run, *, particle_ids=None, color="solid", history="trail", hist
     vessel wireframe. Enable show_compass for the historical HIDRA north
     marker and label_ports for RLP and HIDRA-MAT. Pass port_file=None to
     omit the approximate HIDRA port outlines and labels.
+
+    By default, a particle marker disappears at impact. Enable
+    show_deposition to keep selected tracked markers at their stored
+    first-outside positions from impact through the final saved level.
+    Deposited markers use the color for 0 eV with energy coloring and
+    Storm gray otherwise. The display color does not change saved impact
+    energies or automatic scalar limits.
 
     frame is a zero-based saved index required for PNG export. Interactive
     playback and MP4 include the final saved level even when frame_stride
@@ -514,7 +535,7 @@ def animate_ions(run, *, particle_ids=None, color="solid", history="trail", hist
     if scalar and color_range is None:
         color_range = trace.scalar_range()
     options = _SceneOptions(history, length, port_file, color_range, color_map, cmap_min,
-                            float(marker_size), float(wire_alpha), show_compass, label_ports)
+                            float(marker_size), float(wire_alpha), show_compass, label_ports, show_deposition)
     _LOG.info("%s", status)
     if output is None:
         return _play(trace, frames, fps, size, options, status)

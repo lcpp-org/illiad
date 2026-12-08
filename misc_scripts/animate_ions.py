@@ -32,6 +32,9 @@ def main(argv=None):
     parser.add_argument("--wire-alpha", type=float, default=0.3)
     parser.add_argument("--compass", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--label-ports", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--deposition", action=argparse.BooleanOptionalAction, default=True,
+                        help="Keep deposited markers at saved terminal positions with 0 eV coloring "
+                             "in energy mode or Storm gray otherwise (default: enabled)")
     ports = parser.add_mutually_exclusive_group()
     ports.add_argument("--port-file", type=Path, default=Path("input_files/HIDRA_ports.csv"))
     ports.add_argument("--no-ports", action="store_true", help="Omit port outlines and labels")
@@ -63,7 +66,7 @@ def main(argv=None):
             history_length=args.history_length, frame_stride=args.stride, fps=fps,
             resolution=resolution, output=args.output, frame=args.frame, wire_alpha=args.wire_alpha,
             show_compass=args.compass, label_ports=args.label_ports and not args.no_ports,
-            port_file=None if args.no_ports else args.port_file,
+            port_file=None if args.no_ports else args.port_file, show_deposition=args.deposition,
         )
     except ValueError as exc:
         parser.error(str(exc))
