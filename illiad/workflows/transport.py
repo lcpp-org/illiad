@@ -179,7 +179,6 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False, method="torch"):
             if exc.name != "warp":
                 raise
             raise RuntimeError("Warp Boris requires the optional warp-lang package") from exc
-        boris_warp.require_collisionless(**collision_options)
 
     magnetic, profile = paths.ancestors
     started = perf_counter()
@@ -233,7 +232,7 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False, method="torch"):
         history_options = dict(trace_IDs=ids, trace_stride=tracking["STRIDE"],
                                max_saved_levels=tracking["MAX_SAVED_LEVELS"], **collision_options)
         if method == "warp":
-            history = boris_warp.integrate_warp(solver, ions, *warp_fields, **history_options)
+            history = boris_warp.integrate_warp(solver, ions, *warp_fields, ion_density=density, **history_options)
         else:
             history = solver.integrate(ions, field, electric, density, **history_options)
         status(log, "Processing wall impacts and trajectories")

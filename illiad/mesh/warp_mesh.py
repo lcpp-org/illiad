@@ -183,15 +183,16 @@ def interpolate_vector(grid: VectorGrid, w: CornerWeights):
 
 
 @wp.func
-def interpolate_full_torus_vector(grid: VectorGrid, g: GridGeometry, w: CornerWeights):
-    """Use sector-grid weights to sample an aligned full-torus vector field."""
+def full_torus_weights(g: GridGeometry, w: CornerWeights):
+    """Remap sector-grid corners for aligned full-torus fields."""
     corners = CornerWeights()
     corners.upper = wp.vec3i(w.upper[0], w.upper[1], w.upper[2] + w.sector * g.nphi)
-    lower_phi = (corners.upper[2] - 1 + grid.geometry.nphi) % grid.geometry.nphi
+    nphi = g.nphi * g.periods
+    lower_phi = (corners.upper[2] - 1 + nphi) % nphi
     corners.lower = wp.vec3i(w.lower[0], w.lower[1], lower_phi)
     corners.sector = 0
     corners.volumes = w.volumes
-    return interpolate_vector(grid, corners)
+    return corners
 
 
 @wp.func

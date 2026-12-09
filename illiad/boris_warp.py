@@ -1,4 +1,4 @@
-"""Collisionless release Boris advance using the shared Warp field sampler.
+"""Release Boris advance using the shared Warp field sampler.
 
 Particle and trace storage is indexed by permanent launch ID, as in post_ISLA.
 """
@@ -13,15 +13,20 @@ import warp as wp
 from tqdm import tqdm
 
 from .boris import BorisHistory
+from .collisions import coulomb_factors
+from .collisions_warp import CollisionConfig, collide, initialize_random_states
 from .mesh.warp_mesh import (
+    ScalarGrid,
     VectorGrid,
     _geometry,
+    full_torus_weights,
     get_weights,
-    interpolate_full_torus_vector,
+    interpolate_scalar,
     interpolate_vector,
     minor_radius,
     xyz_to_rtp,
 )
+from .utilities.physical_constants import ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU
 
 
 wp.set_module_options({"enable_backward": False})
@@ -34,6 +39,7 @@ class ParticleState:
     qdt2m: wp.array(dtype=wp.float64)
     stop_step: wp.array(dtype=wp.int32)  # -1 is active, -2 is nonfinite.
     last_inside: wp.array(dtype=wp.int32)
+    random_states: wp.array(dtype=wp.uint32)
 
 
 @wp.struct
@@ -47,15 +53,19 @@ class TraceBuffers:
 
 
 @wp.func
-def _advance_velocity(v: wp.vec3d, b: wp.vec3d, kick: wp.vec3d, qh_over_2m: wp.float64):
+def _magnetic_rotation(b: wp.vec3d, qh_over_2m: wp.float64):
     t = b * qh_over_2m
     alpha = wp.length(t)
     if alpha != wp.float64(0.0):
         t = t * (wp.tan(alpha) / alpha)
     s = t * (wp.float64(2.0) / (wp.float64(1.0) + wp.dot(t, t)))
-    v_minus = v + kick
-    v_prime = v_minus + wp.cross(v_minus, t)
-    return v_minus + wp.cross(v_prime, s) + kick
+    return t, s
+
+
+@wp.func
+def _rotate_velocity(v: wp.vec3d, t: wp.vec3d, s: wp.vec3d):
+    v_prime = v + wp.cross(v, t)
+    return v + wp.cross(v_prime, s)
 
 
 @wp.func
@@ -92,12 +102,14 @@ def initialize_velocity(state: ParticleState, magnetic: VectorGrid, electric: Ve
     if has_electric:
         kick = interpolate_vector(electric, get_weights(electric.geometry, rtp, True)) * q
     b = interpolate_vector(magnetic, get_weights(g, rtp, True))
-    state.v[i] = _advance_velocity(state.v[i], b, kick, q)
+    t, s = _magnetic_rotation(b, q)
+    state.v[i] = _rotate_velocity(state.v[i] + kick, t, s) + kick
 
 
 @wp.kernel
 def push_and_record_wall(state: ParticleState, traces: TraceBuffers, magnetic: VectorGrid,
-                         electric: VectorGrid, has_electric: bool, dt: wp.float64, first_step: int,
+                         electric: VectorGrid, has_electric: bool, collisions: CollisionConfig,
+                         dt: wp.float64, first_step: int,
                          chunk_steps: int, active_ids: wp.array(dtype=wp.int32), use_compaction: bool):
     i = wp.tid()
     if use_compaction:
@@ -109,15 +121,32 @@ def push_and_record_wall(state: ParticleState, traces: TraceBuffers, magnetic: V
     v = state.v[i]
     q = state.qdt2m[i]
     g = magnetic.geometry
+    collisional = collisions.neutral or collisions.ion
+    rotation_q = q
+    rng = wp.uint32(0)
+    if collisional:
+        rotation_q = q * wp.float64(0.5)
+        # Index the random stream by launch ID after resolving the active list.
+        rng = state.random_states[i]
 
     # Keep this particle's state local across full physical updates.
     for offset in range(chunk_steps):
         step = first_step + offset
         weights = get_weights(g, xyz_to_rtp(x, g.R0), True)
         kick = wp.vec3d()
-        if has_electric:
-            kick = interpolate_full_torus_vector(electric, g, weights) * q
-        v = _advance_velocity(v, interpolate_vector(magnetic, weights), kick, q)
+        n_b = collisions.constant_density
+        if has_electric or collisions.has_density_grid:
+            full_weights = full_torus_weights(g, weights)
+            if has_electric:
+                kick = interpolate_vector(electric, full_weights) * q
+            if collisions.has_density_grid:
+                n_b = interpolate_scalar(collisions.density_grid, full_weights)
+        t, s = _magnetic_rotation(interpolate_vector(magnetic, weights), rotation_q)
+        v = _rotate_velocity(v + kick, t, s)
+        if collisional:
+            v, rng = collide(v, n_b, collisions, dt, rng)
+            v = _rotate_velocity(v, t, s)
+        v = v + kick
         x = x + v * dt
 
         row = step // traces.stride
@@ -138,6 +167,8 @@ def push_and_record_wall(state: ParticleState, traces: TraceBuffers, magnetic: V
 
     state.x[i] = x
     state.v[i] = v
+    if collisional:
+        state.random_states[i] = rng
 
 
 @wp.kernel
@@ -164,9 +195,43 @@ def fill_terminated_traces(state: ParticleState, ids: wp.array(dtype=wp.int32), 
         _record_trace(traces, row, slot, state.x[particle], state.v[particle])
 
 
-def require_collisionless(ion_neutral_collisions, ion_ion_collisions):
-    if ion_neutral_collisions is not None or ion_ion_collisions is not None:
-        raise ValueError("Warp Boris supports collisionless transport only. Use Torch for collision models.")
+def _collision_config(solver, ions, magnetic, ion_density, ion_neutral_collisions, ion_ion_collisions):
+    if ion_neutral_collisions not in (None, "langevin"):
+        raise ValueError(f"Unknown ion-neutral collisions option {ion_neutral_collisions!r}.")
+    if ion_ion_collisions not in (None, "fokker_planck"):
+        raise ValueError(f"Unknown ion-ion collisions option {ion_ion_collisions!r}.")
+    config = CollisionConfig()
+    config.neutral = ion_neutral_collisions is not None
+    config.ion = ion_ion_collisions is not None
+    if config.neutral:
+        config.n_gas = solver.n_gas
+        config.neutral_velocity_variance = JOULES_PER_EV * solver.T_gas_eV / (solver.m_gas_amu * KG_PER_AMU)
+    if config.ion:
+        if ion_density is None:
+            raise ValueError("Ion-ion collisions require background ion density")
+        mass, charge = ions[0].mass, ions[0].charge
+        if any(ion.mass != mass or ion.charge != charge for ion in ions):
+            raise ValueError("Ion-ion collisions require test ions with the same mass and charge")
+        factors = coulomb_factors(T_b_eV=solver.T_b_eV, Z_a=charge / ELEMENTARY_CHARGE, Z_b=solver.Z_b,
+                                  m_a_kg=mass, m_b_kg=solver.m_gas_amu * KG_PER_AMU)
+        config.thermal_speed, config.drag_per_density, config.diffusion_per_density = factors
+        if hasattr(ion_density, "return_scalars"):
+            b = magnetic.geometry
+            expected_shape = (b.nr, b.ntheta, b.nphi * b.periods)
+            if (tuple(ion_density.periodicity) != (0, 1, 1) or tuple(ion_density.value.shape) != expected_shape
+                    or (ion_density.R0, ion_density.a) != (b.R0, b.a)
+                    or wp.device_from_torch(ion_density.value.device) != magnetic.values.device):
+                raise ValueError("Warp Boris requires aligned full-torus ion density on the magnetic device")
+            density = ScalarGrid()
+            density.geometry = _geometry(expected_shape, b.R0, b.a, 1)
+            density.values = wp.from_torch(ion_density.value, dtype=wp.float64, requires_grad=False)
+            config.density_grid = density
+            config.has_density_grid = True
+        else:
+            config.constant_density = float(ion_density)
+            if not np.isfinite(config.constant_density) or config.constant_density < 0:
+                raise ValueError("Background ion density must be finite and nonnegative")
+    return config
 
 
 def _grid_view(mesh):
@@ -213,14 +278,14 @@ def _allocate_traces(ids, n, levels, stride, save_velocities, device):
 
 
 def integrate_warp(solver, ions, magnetic, electric=None, trace_IDs=(), trace_stride=1, *,
-                   ion_neutral_collisions=None, ion_ion_collisions=None,
+                   ion_density=None, ion_neutral_collisions=None, ion_ion_collisions=None, seed=None,
                    max_saved_levels=None, save_velocities=True,
                    step_chunk_size=16, compaction_interval=256):
     """Advance prepared ions and return a BorisHistory on the grid device.
 
     A chunk size of 1 and compaction interval of 0 allow single-step comparison.
+    An explicit seed replays Warp collision draws. Ion density is in m^-3.
     """
-    require_collisionless(ion_neutral_collisions, ion_ion_collisions)
     steps = solver.nsteps - 1
     if not 0 <= steps < np.iinfo(np.int32).max:
         raise ValueError("Warp Boris requires a nonnegative int32 update count")
@@ -241,6 +306,12 @@ def integrate_warp(solver, ions, magnetic, electric=None, trace_IDs=(), trace_st
     n = len(ions)
     if not n:
         raise ValueError("Warp Boris requires at least one particle")
+    collisions = _collision_config(solver, ions, magnetic, ion_density, ion_neutral_collisions, ion_ion_collisions)
+    if collisions.neutral or collisions.ion:
+        seed = int(np.random.default_rng().integers(2**31)) if seed is None else index(seed)
+        if not 0 <= seed < 2**31:
+            raise ValueError("Warp Boris seed must be an integer in [0, 2**31)")
+        solver.log.info("Warp collision seed %d", seed)
     ids = torch.as_tensor(trace_IDs, dtype=torch.long).cpu().numpy()
     if ids.ndim != 1 or np.any(ids < -n) or np.any(ids >= n):
         raise ValueError("trace_IDs must be a one-dimensional sequence of particle indices")
@@ -262,12 +333,14 @@ def integrate_warp(solver, ions, magnetic, electric=None, trace_IDs=(), trace_st
                     wp.__version__, n, step_chunk_size, compaction_interval)
     with stream:
         history = _run_particles(x, v, qdt2m, ids, magnetic, electric, solver.dt, steps,
-                                 stride, levels, save_velocities, step_chunk_size, compaction_interval)
+                                 stride, levels, save_velocities, step_chunk_size, compaction_interval,
+                                 collisions, seed)
     solver.log.info("Warp Boris integration of %d particles took %.3f s", n, perf_counter() - started)
     return history
 
 
-def _launch_chunks(state, traces, magnetic, electric, has_electric, dt, steps, chunk_size, compaction_interval):
+def _launch_chunks(state, traces, magnetic, electric, has_electric, collisions, dt, steps,
+                   chunk_size, compaction_interval):
     device = magnetic.values.device
     launch_count = len(state.x)
     use_compaction = compaction_interval > 0
@@ -281,7 +354,7 @@ def _launch_chunks(state, traces, magnetic, electric, has_electric, dt, steps, c
         for first_step in range(1, steps + 1, chunk_size):
             chunk_steps = min(chunk_size, steps - first_step + 1)
             wp.launch(push_and_record_wall, launch_count,
-                      [state, traces, magnetic, electric, has_electric, dt, first_step,
+                      [state, traces, magnetic, electric, has_electric, collisions, dt, first_step,
                        chunk_steps, ids, use_compaction], device=device)
             progress.update(chunk_steps)
             end_step = first_step + chunk_steps - 1
@@ -306,7 +379,7 @@ def _launch_chunks(state, traces, magnetic, electric, has_electric, dt, steps, c
 
 
 def _run_particles(x, v, qdt2m, ids, magnetic, electric, dt, steps, stride, levels, save_velocities,
-                   chunk_size, compaction_interval):
+                   chunk_size, compaction_interval, collisions, seed):
     device = magnetic.values.device
     n = len(x)
     state = ParticleState()
@@ -315,6 +388,10 @@ def _run_particles(x, v, qdt2m, ids, magnetic, electric, dt, steps, stride, leve
     state.qdt2m = wp.array(qdt2m, dtype=wp.float64, device=device)
     state.stop_step = wp.full(n, -1, dtype=wp.int32, device=device)
     state.last_inside = wp.zeros(n, dtype=wp.int32, device=device)
+    stochastic = steps > 0 and (collisions.neutral or collisions.ion)
+    state.random_states = wp.empty(n if stochastic else 0, dtype=wp.uint32, device=device)
+    if stochastic:
+        wp.launch(initialize_random_states, n, [state.random_states, seed], device=device)
     traces = _allocate_traces(ids, n, levels, stride, save_velocities, device)
     tracked = wp.array(ids, dtype=wp.int32, device=device)
     if len(ids):
@@ -324,7 +401,7 @@ def _run_particles(x, v, qdt2m, ids, magnetic, electric, dt, steps, stride, leve
         electric = magnetic
     wp.launch(initialize_velocity, n, [state, magnetic, electric, has_electric, steps > 0], device=device)
 
-    stopped = (_launch_chunks(state, traces, magnetic, electric, has_electric, dt, steps,
+    stopped = (_launch_chunks(state, traces, magnetic, electric, has_electric, collisions, dt, steps,
                               chunk_size, compaction_interval) if steps else state.stop_step.numpy())
     if np.any(stopped == -2):
         raise FloatingPointError("Nonfinite particle state after Warp Boris integration")
