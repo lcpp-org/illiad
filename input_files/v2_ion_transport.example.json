@@ -2,38 +2,40 @@
   "ANALYSIS": {
     "NAME": "EXAMPLE_BFIELD",
     "PROFILE": "EXAMPLE_PROFILE",
-    "RUN": "trace-001"
+    "RUN": "typ-001"
   },
   "ION": {
     "SPECIES": "Li",
-    "INITIAL_TEMP_EV": 2.0,
+    "INITIAL_TEMP_EV": 1.0,
     "CHARGE_NUM": 1
   },
   "PLASMA": {
-    "ELECTRON_TEMP_EV": 50.0,
+    "PLASMA_POTENTIAL": 10.0,
     "BACKGROUND_GAS_SPECIES": "He",
     "BACKGROUND_ION_CHARGE_NUM": 1,
-    "ION_ELECTRON_SAT_CURRENT_RATIO": 0.5
+    "ELECTRON_DENSITY": 3e+18,
+    "NEUTRAL_GAS_DENSITY": 3e+18,
+    "NEUTRAL_GAS_TEMP_EV": 0.025
   },
   "INTEGRATION": {
     "DT": 1e-8,
-    "TMAX": 0.001
+    "TMAX": 0.004
   },
   "SAMPLING": {
-    "LAUNCH_SURFACE_INDEX": null,
+    "LAUNCH_SURFACE_INDEX": 45,
     "NPHI": 120,
-    "NTHETA": 60,
-    "NPARTICLES_PER_EMITTER": 10,
+    "NTHETA": 120,
+    "NPARTICLES_PER_EMITTER": 100,
     "DELTRS": [0.0]
   },
   "TRACKING": {
-    "NPHI": 60,
-    "NTHETA": 30,
+    "NPHI": 1,
+    "NTHETA": 8,
     "NPARTICLES_PER_EMITTER": 1,
     "STRIDE": 15
   },
   "COLLISIONS": {
-    "ION_NEUTRAL": null,
-    "ION_ION": null
+    "ION_NEUTRAL": "langevin",
+    "ION_ION": "fokker_planck"
   }
 }

@@ -75,6 +75,54 @@ def test_displaced_circle_and_ellipse_flux(a, b):
 
 
 @pytest.mark.parametrize("double", [False, True], ids=["single", "double-launch-plane"])
+def test_elongated_loop_winding_does_not_alias_geometric_steps(double):
+    # Offset ellipse from the post_ISLA winding regression, with an axis
+    # inside the loop and geometric steps exceeding pi.
+    expected = 0.360123
+    returns = np.arange(-475 if double else 0, 725 if double else 1200)
+    phase = 2*np.pi * expected * returns
+    xy = 0.06 + 0.1*np.cos(phase) + 0.015j*np.sin(phase)
+    angles = np.angle(xy)
+    old_iota = abs(np.unwrap(angles)[-1] - angles[0]) / (2*np.pi * (len(returns) - 1))
+    assert abs(old_iota - expected) > 0.05
+
+    crossings = np.array([angles, np.abs(xy)])
+    calc = FluxCalculator.__new__(FluxCalculator)
+    calc.max_subsets = 5
+    calc.crossing_info = None
+    if double:
+        # Pack uneven directions in storage order and omit the launch hit.
+        join = np.searchsorted(returns, 0)
+        seed = crossings[:, join].copy()
+        crossings = np.concatenate((crossings[:, join+1:], crossings[:, :join][:, ::-1]), axis=1)
+        calc.crossing_info = lambda *_: (len(returns) - join - 1, seed)
+    groups, _, iota, rational = calc._surface_subsets(crossings, np.zeros(2), 0, 0)
+    assert iota == pytest.approx(expected, abs=1e-4)
+    assert len(groups) == 1 and len(groups[0]) == crossings.shape[1]
+    assert np.isnan(rational)
+
+
+def test_ranked_winding_recovers_aliased_island_chain():
+    # The unevenly spaced lobes occasionally jump more than pi geometrically.
+    centers = 0.083*np.exp(1j*np.array([0.3, 1.7, 4.7]))
+    phase = 2*np.pi * np.arange(80) / 80
+    lobes = centers[:, None] + 0.014*np.exp(1j*(phase + np.array([[0], [2], [4]])))
+    xy = lobes[[2, 0, 1]].T.ravel()
+    xy = np.r_[xy, xy[0]]
+    theta = np.angle(xy) % (2*np.pi)
+    old_iota = abs(np.unwrap(theta)[-1] - theta[0]) / (2*np.pi * (len(theta) - 1))
+    assert abs(old_iota - 1/3) > 0.02
+
+    calc = FluxCalculator.__new__(FluxCalculator)
+    calc.max_subsets = 3
+    calc.field = None
+    groups, _, iota, rational = calc.find_subsets(np.column_stack((theta, np.abs(xy))))
+    assert [len(group) for group in groups] == [81, 80, 80]
+    assert iota == pytest.approx(1/3)
+    assert rational == pytest.approx(1/3)
+
+
+@pytest.mark.parametrize("double", [False, True], ids=["single", "double-launch-plane"])
 def test_island_centers_flux_and_failed_lobe(double):
     axis = 0.014 - 0.009j
     centers = axis + 0.083*np.exp(1j*(0.22 + np.arange(3)*2*np.pi/3))

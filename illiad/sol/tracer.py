@@ -1107,7 +1107,7 @@ def plot_plane_samples(
     gc.collect()
 
 
-def plot_all_planes(magnetic_data, lcfs_index, trace_data, plot_dir, log, params):
+def plot_all_planes(magnetic_data, lcfs_index, trace_data, plot_dir, log, params, *, plane_indices=None):
     """Produce one unstructured filled-contour plot per toroidal plane."""
     fieldline_values = trace_data["fieldline_connection_length"]
     source = trace_data["crossing_source"]
@@ -1118,7 +1118,11 @@ def plot_all_planes(magnetic_data, lcfs_index, trace_data, plot_dir, log, params
         params["VMIN"],
         params["VMAX"],
     )
-    for plane_index, phi_deg in enumerate(trace_data["plane_phi_deg"]):
+    plane_angles = trace_data["plane_phi_deg"]
+    if plane_indices is None:
+        plane_indices = range(len(plane_angles))
+    for plane_index in plane_indices:
+        phi_deg = plane_angles[plane_index]
         point_blocks = []
         value_blocks = []
         for chunk in source.iter_plane_chunks(

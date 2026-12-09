@@ -13,6 +13,7 @@ from illiad.utilities.coordtrans import axisShift
 from .._config_schema import PROFILE
 from .._plot_style import SCIENTIFIC_STYLE, save_figure
 from .fourier import fit_fourier_contour
+from .regions import winding_phase
 
 class FluxCalculator:
     """Calculate toroidal flux. Optional crossing_info(row, source_phi_deg) returns
@@ -328,30 +329,36 @@ class FluxCalculator:
         origin = np.zeros((1, 2))  # Unsplit contours use the magnetic axis.
         if transits < 1:
             return [points], origin, np.nan, np.nan
-        theta = np.unwrap(angles)
-        iota = abs(theta[-1] - theta[0]) / (2*np.pi*transits)
-        rational = Fraction(float(iota)).limit_denominator(self.max_subsets)
-        q = rational.denominator
-        if q == 1 or abs(iota - float(rational)) > 0.5/transits:
-            return [points], origin, iota, np.nan
-
-        if seed_transit is None:
-            groups = [points[offset::q] for offset in range(q)]
-        else:
+        if seed_transit is not None:
             # The unsaved t=0 crossing occupies a stride slot, but supplies no fit sample.
             slots = np.arange(len(points))
             slots[join:] += 1
-            groups = [points[slots % q == offset] for offset in range(q)]
-        for group in groups:
+
+        # Ranks estimate winding on continuous loops. Across discrete island
+        # lobes they can distort the jumps, so check geometric locking first.
+        for unwrap in (np.unwrap, winding_phase):
+            theta = unwrap(angles)
+            iota = abs(theta[-1] - theta[0]) / (2*np.pi*transits)
+            rational = Fraction(float(iota)).limit_denominator(self.max_subsets)
+            q = rational.denominator
+            if q == 1 or abs(iota - float(rational)) > 0.5/transits:
+                continue
+            if seed_transit is None:
+                groups = [points[offset::q] for offset in range(q)]
+            else:
+                groups = [points[slots % q == offset] for offset in range(q)]
             # A near-rational regular loop can also give q subsequences. Each
             # island must occupy less than a half-turn about the magnetic axis.
-            if len(group) <= 3:
-                return [points], origin, iota, np.nan
-            angles = np.sort(group[:, 0] % (2*np.pi))
-            if np.diff(np.r_[angles, angles[0] + 2*np.pi]).max() <= np.pi:
-                return [points], origin, iota, np.nan
-        centers = np.array([self.find_axis(*group.T, self.field) for group in groups])
-        return groups, centers, iota, float(rational)
+            for group in groups:
+                if len(group) <= 3:
+                    break
+                ordered = np.sort(group[:, 0] % (2*np.pi))
+                if np.diff(np.r_[ordered, ordered[0] + 2*np.pi]).max() <= np.pi:
+                    break
+            else:
+                centers = np.array([self.find_axis(*group.T, self.field) for group in groups])
+                return groups, centers, iota, float(rational)
+        return [points], origin, iota, np.nan
 
 
     def _surface_subsets(self, crossings, mag_axis, surface, phi_deg):
