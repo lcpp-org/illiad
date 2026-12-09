@@ -7,10 +7,6 @@ from illiad.particle import Ion
 from .coordtrans import RTP_to_XYZ, RTP_XYZ_JAC, axisShift, align_z_to_vector
 from .physical_constants import JOULES_PER_EV, KG_PER_AMU
 
-import torch
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
-
 def _filter_unique_poincare_pairs(thetas, radii):
     """Jointly filter nonfinite values and remove exact duplicate pairs."""
     thetas = np.asarray(thetas)
@@ -49,7 +45,9 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, Bfield, genNormals
         lcfs_index (int): Index of the launch surface in the original Poincare data.
         Bfield (object): Magnetic field object containing geometry and parameters (e.g., R0, a).
         genNormals (bool, optional): If True, generate normal vectors at seed points using Efield. Defaults to False.
-        Efield (object, optional): Electric field object with interpField method for normal calculation. Required if genNormals is True.
+        Efield (optional): A Cartesian sampler taking (N, 3) NumPy points and
+            returning (N, 3) vectors, or a field exposing interpField.
+            Required if genNormals is True.
         surfaces: Selected (theta, radius) samples in phi_array order.
         plot_dir: Destination for indexed launch-plane figures.
 
@@ -128,8 +126,14 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, Bfield, genNormals
                 output_ind[i] = np.array([output_ind_geo[i][1], output_ind_geo[i][0], output_ind_geo[i][2]])
                 output_ind_XYZ[i] = RTP_to_XYZ(output_ind[i], Bfield.R0)
             if genNormals:
-                points = torch.as_tensor(output_ind_XYZ, dtype=torch.float32, device=device)
-                vectors = Efield.interpField(points, Cart=True).T.cpu().numpy()
+                # The reference E-field queries round launch coordinates to float32.
+                points = output_ind_XYZ.astype(np.float32)
+                if callable(Efield):
+                    vectors = Efield(points)
+                else:
+                    vectors = Efield.interpField(points, Cart=True).T
+                    if hasattr(vectors, "cpu"):
+                        vectors = vectors.cpu().numpy()
                 lengths = np.linalg.norm(vectors, axis=1)
                 valid = np.isfinite(lengths) & (lengths > 0)
                 output_ind_normal[valid] = vectors[valid] / lengths[valid, None]

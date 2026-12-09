@@ -29,6 +29,22 @@ def simulate(bz, ex, velocity, dt, updates, *, position=(0.80, 0, 0), stride=1):
                             trace_IDs=[0], trace_stride=stride)
 
 
+def test_warp_history_without_tracked_particles():
+    from illiad.boris_warp import integrate_warp
+    from illiad.mesh.warp_mesh import make_grid
+
+    ion = Ion((0.80, 0, 0), 6.941, 1)
+    solver = Boris()
+    solver.setConditions([ion], max_time_levels=3)
+    field = make_grid(np.zeros((2, 2, 2, 3)), R0=0.72, a=0.19, periods=1, device="cpu")
+    history = integrate_warp(solver, [ion], field)
+
+    assert history.positions.shape == history.velocities.shape == (3, 0, 3)
+    assert history.positions.dtype == history.velocities.dtype == np.float64
+    assert history.wall_xyz.shape == history.wall_velocity.shape == (0, 3)
+    assert history.saved_steps == [0, 1, 2]
+
+
 def test_uniform_e_acceleration_and_signed_polarity(monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("collision calculation in a collisionless run")

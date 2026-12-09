@@ -1,30 +1,35 @@
+from __future__ import annotations
+
 import logging
 from dataclasses import dataclass
 from time import perf_counter
+from typing import TYPE_CHECKING
 from tqdm import tqdm
 import numpy as np
-
-import torch
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
 from .collisions import Collisions, coulomb_factors
 from .utilities.physical_constants import ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU, get_species_mass_amu
 
+if TYPE_CHECKING:
+    import torch
+
 
 @dataclass
 class BorisHistory:
-    wall_xyz: torch.Tensor
-    wall_velocity: torch.Tensor
-    last_inside_step: torch.Tensor
-    impact_ids: torch.Tensor
-    positions: torch.Tensor
-    velocities: torch.Tensor | None
+    wall_xyz: np.ndarray | torch.Tensor
+    wall_velocity: np.ndarray | torch.Tensor
+    last_inside_step: np.ndarray | torch.Tensor
+    impact_ids: np.ndarray | torch.Tensor
+    positions: np.ndarray | torch.Tensor
+    velocities: np.ndarray | torch.Tensor | None
     saved_steps: list[int]
     updates: int
 
 
 def _magnetic_rotation(magnetic_field, qh_over_2m):
     """Build Boris rotation coefficients for the signed duration h."""
+    import torch
+
     t0 = magnetic_field * qh_over_2m[:, None]
     alpha = torch.linalg.vector_norm(t0, dim=-1, keepdim=True)
     nonzero = alpha != 0
@@ -35,6 +40,8 @@ def _magnetic_rotation(magnetic_field, qh_over_2m):
 
 
 def _rotate_velocity(velocity, t, s):
+    import torch
+
     vprime = velocity + torch.linalg.cross(velocity, t)
     return velocity + torch.linalg.cross(vprime, s)
 
@@ -81,6 +88,9 @@ class Boris(Collisions):
         Subsequent velocities are the staggered velocities used for that position update.
         ion_density is a mesh or scalar background ion number density in m^-3.
         """
+        import torch
+
+        device = Bfield.B.device
         try:
             trace_stride = int(trace_stride)
         except (TypeError, ValueError) as exc:

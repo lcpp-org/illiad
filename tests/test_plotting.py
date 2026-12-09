@@ -203,11 +203,9 @@ def test_field_orientation_valid_zero_and_mask(units, potential_unit, field_unit
 
 
 def test_launch_normal_illustration_uses_the_final_shell_and_correct_coordinates(tmp_path, monkeypatch):
-    from torch import zeros_like
-
     class ZeroField:
         def interpField(self, points, **kwargs):
-            return zeros_like(points).T
+            return np.zeros_like(points).T
 
     theta = np.arange(16) * 2*np.pi/16
     points = (theta, np.full(16, 0.10))

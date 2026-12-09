@@ -24,14 +24,10 @@ import matplotlib.tri as mtri
 import numpy as np
 from scipy.interpolate import splev, splprep
 from scipy.spatial import cKDTree
-import torch
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
 from illiad.poincare_io import load_plane, plane_index_at_angle, plane_path
-from illiad.mesh import TorchMesh, load_magnetic_field
-import illiad.mesh.torch_mesh as torch_mesh_module
-import illiad.utilities.coordtrans as coordtrans_module
 from illiad.utilities.coordtrans import RTP_to_XYZ_many, XYZ_to_RTP_many
 from .crossings import (
     TRACE_LCFS_INDEX_FILENAME,
@@ -195,17 +191,31 @@ def make_seed_initial_conditions(
 
 
 def resolve_device(requested):
-    """Resolve and configure the device used by TorchMesh and transforms."""
+    """Resolve a device for the selected SOL implementation."""
+    if requested not in ("auto", "cuda", "cpu"):
+        raise ValueError('DEVICE must be one of "auto", "cuda", or "cpu".')
+    if _selected_warp_tracer() is not None:
+        import warp as wp
+
+        if requested == "auto":
+            return wp.get_preferred_device()
+        if requested == "cuda" and not wp.is_cuda_available():
+            raise RuntimeError("CUDA was requested, but Warp found no CUDA device.")
+        return wp.get_device(requested)
+
+    import torch
+
+    from illiad.mesh import torch_mesh as torch_mesh_module
+    from illiad.utilities import coordtrans as coordtrans_module
+
     if requested == "auto":
         selected = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     elif requested == "cuda":
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA was requested, but torch.cuda.is_available() is False.")
         selected = torch.device("cuda")
-    elif requested == "cpu":
-        selected = torch.device("cpu")
     else:
-        raise ValueError('DEVICE must be one of "auto", "cuda", or "cpu".')
+        selected = torch.device("cpu")
 
     # TorchMesh and XYZ_to_RTP2 use module-level device selectors. Updating
     # both keeps an explicit --device choice internally consistent.
@@ -216,9 +226,12 @@ def resolve_device(requested):
 
 def build_torch_magnetic_field(magnetic, geometry, device):
     """Build the configured magnetic field on the selected Torch device."""
+    from illiad.mesh import load_magnetic_field, torch_mesh as torch_mesh_module
+    from illiad.utilities import coordtrans as coordtrans_module
+
     torch_mesh_module.device = device
     coordtrans_module.device = device
-    magnetic_field = TorchMesh(
+    magnetic_field = torch_mesh_module.TorchMesh(
         R0=geometry["RMAJOR_M"],
         a=geometry["RMINOR_M"],
     )
@@ -232,12 +245,8 @@ def _selected_warp_tracer():
         return None
     if method != "warp":
         raise ValueError("ILLIAD_SOL_METHOD must be 'torch' or 'warp'")
-    try:
-        from . import tracer_warp
-    except ModuleNotFoundError as exc:
-        if exc.name != "warp":
-            raise
-        raise RuntimeError("Warp SOL requires the optional warp-lang package") from exc
+    from . import tracer_warp
+
     return tracer_warp
 
 
@@ -250,17 +259,23 @@ def build_sol_magnetic_field(magnetic, geometry, device):
 
 
 def minor_radius(points_xyz, major_radius):
+    import torch
+
     cylindrical_radius = torch.linalg.vector_norm(points_xyz[..., :2], dim=-1)
     return torch.sqrt((cylindrical_radius - major_radius) ** 2 + points_xyz[..., 2] ** 2)
 
 
 def wrapped_phi(points_xyz):
+    import torch
+
     phi = -torch.atan2(points_xyz[..., 1], points_xyz[..., 0])
     return torch.remainder(phi, 2.0 * torch.pi)
 
 
 def compile_safe_weights(magnetic_field, positions):
     """Reproduce ``TorchMesh.get_weights`` with compile-safe tensor shapes."""
+    import torch
+
     x, y, z = positions.unbind(dim=1)
     cylindrical_radius = torch.sqrt(x * x + y * y)
     radius = torch.sqrt(x * x + y * y + z * z + magnetic_field.R0 * magnetic_field.R0 - 2.0 * magnetic_field.R0 * cylindrical_radius)
@@ -353,6 +368,8 @@ def compile_safe_weights(magnetic_field, positions):
 
 def compile_safe_interp_field(magnetic_field, positions):
     """Evaluate ``TorchMesh`` without data-dependent Python branches."""
+    import torch
+
     weights, corner_indices, phi_period = compile_safe_weights(magnetic_field, positions)
     phi_high = corner_indices[2, 0]
     corner_vectors = torch.movedim(magnetic_field.B[corner_indices[0], corner_indices[1], corner_indices[2],], -1, 1)
@@ -406,6 +423,8 @@ def normalized_field_direction(
     minimum_field_magnitude,
 ):
     """Evaluate batched +/- B/|B| and identify invalid field samples."""
+    import torch
+
     field_vectors = compile_safe_interp_field(
         magnetic_field,
         positions,
@@ -437,6 +456,8 @@ def fieldline_step(
     minimum_field_magnitude,
 ):
     """Advance a batch by one fixed path-length step."""
+    import torch
+
     if integrator == "midpoint":
         k1, valid1 = normalized_field_direction(
             magnetic_field,
@@ -495,6 +516,8 @@ def make_step_chunk_function(
     minimum_field_magnitude,
 ):
     """Create a fixed-size stepping kernel for execution between host checks."""
+    import torch
+
     def step_chunk(positions, direction_sign, step_sizes):
         current = positions
         alive = torch.ones(
@@ -561,6 +584,8 @@ class StepChunkRunner:
         minimum_field_magnitude,
         log,
     ):
+        import torch
+
         self.eager = make_step_chunk_function(
             magnetic_field,
             chunk_size,
@@ -599,6 +624,8 @@ def wall_intersections(
     bisection_steps,
 ):
     """Refine line-segment wall intersections with batched bisection."""
+    import torch
+
     low = torch.zeros(start_xyz.shape[0], dtype=start_xyz.dtype, device=start_xyz.device)
     high = torch.ones_like(low)
     segment = stop_xyz - start_xyz
@@ -615,7 +642,7 @@ def wall_intersections(
 class PlaneCrossingStore:
     """Stream plane crossings from Torch buffers or Warp host blocks to a sink."""
 
-    def __init__(self, n_planes, capacity, device, sink, dtype=torch.float64):
+    def __init__(self, n_planes, capacity, device, sink, dtype=None):
         if capacity <= 0:
             raise ValueError("CROSSING_BUFFER_SIZE must be positive.")
         self.n_planes = n_planes
@@ -633,7 +660,10 @@ class PlaneCrossingStore:
 
     def append(self, xyz, plane_index, fieldline_id, source_direction):
         if xyz.shape[0] and self.xyz_buffer is None:
-            self.xyz_buffer = torch.empty((self.capacity, 3), dtype=self.dtype, device=self.device)
+            import torch
+
+            dtype = torch.float64 if self.dtype is None else self.dtype
+            self.xyz_buffer = torch.empty((self.capacity, 3), dtype=dtype, device=self.device)
             self.plane_buffer = torch.empty(self.capacity, dtype=torch.int16, device=self.device)
             self.fieldline_buffer = torch.empty(self.capacity, dtype=torch.int64, device=self.device)
             self.direction_buffer = torch.empty(self.capacity, dtype=torch.int8, device=self.device)
@@ -704,6 +734,8 @@ def capture_plane_crossings(
     valid_segment=None,
 ):
     """Linearly reconstruct at most one plane crossing per short step."""
+    import torch
+
     plane_spacing = (2.0 * torch.pi) / crossing_store.n_planes
     epsilon = 1.0e-10
     delta_phi = stop_phi_unwrapped - start_phi_unwrapped
@@ -776,6 +808,8 @@ def integrate_directional_batch(
     chunk_runner=None,
 ):
     """Integrate one batch and return directional trace metadata."""
+    import torch
+
     device = magnetic_field.B.device
     positions = torch.as_tensor(
         initial_xyz,

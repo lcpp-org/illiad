@@ -1,10 +1,8 @@
 """Fixed-step Warp SOL batch tracing adapted from the post_ISLA prototype."""
 
-from contextlib import nullcontext
 from time import perf_counter
 
 import numpy as np
-import torch
 from tqdm import tqdm
 import warp as wp
 
@@ -14,7 +12,6 @@ from ..mesh.warp_mesh import (
     interpolate_vector,
     load_magnetic_grid,
     minor_radius,
-    torch_grid_view,
     xyz_to_rtp,
 )
 from .tracer import validate_crossing_step
@@ -179,9 +176,9 @@ def trace_chunk(
 
 
 def as_warp_grid(field):
-    if isinstance(field, VectorGrid.cls):
-        return field
-    return torch_grid_view(field)
+    if not isinstance(field, VectorGrid.cls):
+        raise TypeError("Warp SOL requires a native Warp vector grid")
+    return field
 
 
 def _drain_events(events, crossing_store, ids, directions, first_step):
@@ -216,7 +213,8 @@ def _trace_partition(xyz, phi, ids, signs, grid, max_length, step_size, max_step
     events.plane = wp.empty(slots, dtype=wp.int32, device=device)
     events.row = wp.empty(slots, dtype=wp.int32, device=device)
     events.counters = wp.empty(3, dtype=wp.int32, device=device)
-    single_precision = torch.get_default_dtype() == torch.float32
+    # Match the release's standard float32 plane targets independently of Torch.
+    single_precision = True
     log.info("Warp SOL: %d directions, %d steps per chunk, %d crossing slots.", count, chunk_size, slots)
     with tqdm(total=max_steps, desc="Warp SOL", unit="step", disable=not show_progress) as progress:
         for first in range(0, max_steps, chunk_size):
@@ -259,8 +257,6 @@ def integrate_warp_batch(initial_xyz, initial_phi, fieldline_id, direction_colum
         raise ValueError("Warp SOL step count and crossing capacity must fit int32")
     if chunk_size <= 0 or integrator not in ("midpoint", "rk4"):
         raise ValueError("Warp SOL requires a positive chunk size and midpoint or rk4 integration")
-    if torch.get_default_dtype() not in (torch.float32, torch.float64):
-        raise ValueError("Warp SOL requires float32 or float64 default precision for release crossing targets")
     max_steps = int(np.ceil(steps))
     xyz = np.asarray(initial_xyz, dtype=np.float64)
     phi = np.asarray(initial_phi, dtype=np.float64)
@@ -276,19 +272,16 @@ def integrate_warp_batch(initial_xyz, initial_phi, fieldline_id, direction_colum
     length = np.empty(count, dtype=np.float64)
     wall_xyz = np.empty((count, 3), dtype=np.float64)
     status = np.empty(count, dtype=np.int32)
-    device = grid.values.device
-    stream = wp.ScopedStream(wp.stream_from_torch(wp.device_to_torch(device))) if device.is_cuda else nullcontext()
     started = perf_counter()
-    with stream:
-        # Each leg can emit at most one event per step. Tile batches that
-        # exceed the capacity before choosing the number of steps per launch.
-        for start in range(0, count, capacity):
-            block = slice(start, min(start + capacity, count))
-            length[block], wall_xyz[block], status[block] = _trace_partition(
-                xyz[block], phi[block], ids[block], signs[block], grid, max_length, step_size, max_steps,
-                crossing_store, log, show_progress, chunk_size, integrator,
-                minimum_field_magnitude, wall_bisection_steps, progress_refresh_steps, progress_interval_steps,
-            )
+    # Each leg can emit at most one event per step. Tile batches that
+    # exceed the capacity before choosing the number of steps per launch.
+    for start in range(0, count, capacity):
+        block = slice(start, min(start + capacity, count))
+        length[block], wall_xyz[block], status[block] = _trace_partition(
+            xyz[block], phi[block], ids[block], signs[block], grid, max_length, step_size, max_steps,
+            crossing_store, log, show_progress, chunk_size, integrator,
+            minimum_field_magnitude, wall_bisection_steps, progress_refresh_steps, progress_interval_steps,
+        )
     log.info("Warp SOL batch %d/%d finished in %.3f sec.", batch_number, batch_count, perf_counter() - started)
     return {
         "fieldline_id": ids,

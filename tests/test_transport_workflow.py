@@ -9,6 +9,7 @@ import torch
 
 from illiad.config import resolve_config
 from illiad.manifest import read_manifest, start_stage
+from illiad.mesh import TorchMesh
 from illiad.poincare_io import PHI_FILENAME, plane_path
 from illiad import boris
 from illiad.workflows import flux, transport
@@ -166,7 +167,7 @@ def test_effective_fields_and_collision_parameters(magnetic, tmp_path, monkeypat
                           PLASMA=plasma, COLLISIONS={"ION_NEUTRAL": "langevin", "ION_ION": "fokker_planck"})
     expected_v = -2.5 if direct else 1.5*np.log(3.1 * KG_PER_AMU / (np.pi * ELECTRON_MASS_KG))
     settings = cfg.configuration
-    field = transport.load_field(settings, cfg.paths.directory, mesh_type=transport.TorchMesh)
+    field = transport.load_field(settings, cfg.paths.directory, mesh_type=TorchMesh)
     reference = transport.load_field(settings, cfg.paths.directory)
     xyz = np.array([0, 0.8, 0.02])
     np.testing.assert_allclose(field.interpField(torch.as_tensor(xyz)).cpu(), reference.interpField(xyz)[0])
@@ -285,7 +286,7 @@ def test_external_fields_wall_products_and_no_density_io(magnetic, tmp_path, mon
                           SAMPLING={"NPHI": 2, "NTHETA": 2, "NPARTICLES_PER_EMITTER": 1, "DELTRS": [0.12]})
     def forbidden(*args, **kwargs):
         pytest.fail("collisionless workflow loaded a density field")
-    monkeypatch.setattr(transport.TorchMesh, "loadScalarField", forbidden)
+    monkeypatch.setattr(TorchMesh, "loadScalarField", forbidden)
     np.random.seed(13)
     result = transport.run_ion_transport(cfg)
     assert result["N_WALL_IMPACTS"] == 4 and result["N_SURVIVORS"] == 0

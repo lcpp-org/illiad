@@ -3,7 +3,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import torch
 
 from illiad.flux.fourier import FourierContour
 from illiad.utilities import point_generators as seeds
@@ -20,7 +19,6 @@ def test_periodic_fourier_derivative():
 @pytest.mark.parametrize("a,b,cx,cz", [(0.08, 0.08, 0, 0), (0.08, 0.08, -0.03, 0.02),
                                        (0.10, 0.075, 0.03, -0.02)])
 def test_emitter_geometry_and_directions(a, b, cx, cz, monkeypatch, tmp_path):
-    monkeypatch.setattr(seeds, "device", torch.device("cpu"))
     monkeypatch.setattr(np.random, "uniform", np.random.default_rng(17).uniform)
     monkeypatch.setattr(np.random, "chisquare", np.random.default_rng(18).chisquare)
     # Parameterize crossings by eccentric anomaly, independently of local ray angle.
@@ -29,9 +27,9 @@ def test_emitter_geometry_and_directions(a, b, cx, cz, monkeypatch, tmp_path):
     row = np.array([np.arctan2(z, x), np.hypot(x, z)])
     row = np.column_stack((row, row[:, 0], [np.nan, 1]))
     def electric(points, Cart):
-        vectors = torch.zeros_like(points)
+        vectors = np.zeros_like(points)
         vectors[0, 1] = -2
-        vectors[1, 2] = torch.nan
+        vectors[1, 2] = np.nan
         return vectors.T
 
     phi = [45, 210]

@@ -3,8 +3,6 @@
 import math
 from typing import NamedTuple
 
-import torch
-
 from .utilities.physical_constants import ELEMENTARY_CHARGE, JOULES_PER_EV, VACUUM_PERMITTIVITY
 
 _TWO_OVER_SQRT_PI = 2.0 / math.sqrt(math.pi)
@@ -38,6 +36,8 @@ class Collisions:
         The momentum transfer cross-section is constant. neutral_velocity_variance
         is the neutral thermal variance per component in (m/s)^2.
         """
+        import torch
+
         v_mag = torch.linalg.norm(v, axis=-1)
         nu = n_gas * sigma_mt * v_mag
         alpha = torch.exp(-nu * dt)
@@ -51,6 +51,8 @@ class Collisions:
         speed is relative to the ion bath in m/s and n_b is its number density
         in m^-3. The variance rates are in (m/s)^2 per second.
         """
+        import torch
+
         x = (speed / factors.thermal_speed).square()
         # Balance cancellation O(eps/x) against the omitted series term x^4/88.
         cutoff = 1.0e-3 if speed.dtype == torch.float64 else 0.04
@@ -77,6 +79,8 @@ class Collisions:
         v and the optional background flow u_b are Cartesian velocities in m/s.
         factors are prepared with coulomb_factors.
         """
+        import torch
+
         w = v if u_b is None else v - torch.as_tensor(u_b, dtype=v.dtype, device=v.device)
         speed = torch.linalg.vector_norm(w, dim=-1)
         nu_s, d_parallel, d_perp = self.coulomb_fp_coefficients(speed, n_b, factors=factors)

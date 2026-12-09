@@ -3,12 +3,10 @@
 Particle and trace storage is indexed by permanent launch ID, as in post_ISLA.
 """
 
-from contextlib import nullcontext
 from operator import index
 from time import perf_counter
 
 import numpy as np
-import torch
 import warp as wp
 from tqdm import tqdm
 
@@ -18,13 +16,11 @@ from .collisions_warp import CollisionConfig, collide, initialize_random_states
 from .mesh.warp_mesh import (
     ScalarGrid,
     VectorGrid,
-    _geometry,
     full_torus_weights,
     get_weights,
     interpolate_scalar,
     interpolate_vector,
     minor_radius,
-    torch_grid_view,
     xyz_to_rtp,
 )
 from .utilities.physical_constants import ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU
@@ -216,17 +212,9 @@ def _collision_config(solver, ions, magnetic, ion_density, ion_neutral_collision
         factors = coulomb_factors(T_b_eV=solver.T_b_eV, Z_a=charge / ELEMENTARY_CHARGE, Z_b=solver.Z_b,
                                   m_a_kg=mass, m_b_kg=solver.m_gas_amu * KG_PER_AMU)
         config.thermal_speed, config.drag_per_density, config.diffusion_per_density = factors
-        if hasattr(ion_density, "return_scalars"):
-            b = magnetic.geometry
-            expected_shape = (b.nr, b.ntheta, b.nphi * b.periods)
-            if (tuple(ion_density.periodicity) != (0, 1, 1) or tuple(ion_density.value.shape) != expected_shape
-                    or (ion_density.R0, ion_density.a) != (b.R0, b.a)
-                    or wp.device_from_torch(ion_density.value.device) != magnetic.values.device):
-                raise ValueError("Warp Boris requires aligned full-torus ion density on the magnetic device")
-            density = ScalarGrid()
-            density.geometry = _geometry(expected_shape, b.R0, b.a, 1)
-            density.values = wp.from_torch(ion_density.value, dtype=wp.float64, requires_grad=False)
-            config.density_grid = density
+        if isinstance(ion_density, ScalarGrid.cls):
+            _check_full_torus_grid(magnetic, ion_density, "ion density")
+            config.density_grid = ion_density
             config.has_density_grid = True
         else:
             config.constant_density = float(ion_density)
@@ -235,15 +223,11 @@ def _collision_config(solver, ions, magnetic, ion_density, ion_neutral_collision
     return config
 
 
-def prepare_grids(magnetic, electric):
-    b_grid = torch_grid_view(magnetic)
-    e_grid = torch_grid_view(electric) if electric is not None else None
-    if e_grid is not None:
-        b, e = b_grid.geometry, e_grid.geometry
-        if (e_grid.values.device != b_grid.values.device or e.periods != 1
-                or (e.R0, e.a, e.nr, e.ntheta, e.nphi) != (b.R0, b.a, b.nr, b.ntheta, b.nphi * b.periods)):
-            raise ValueError("Warp Boris requires an aligned full-torus electric field on the magnetic device")
-    return b_grid, e_grid
+def _check_full_torus_grid(magnetic, grid, name):
+    b, g = magnetic.geometry, grid.geometry
+    if (grid.values.device != magnetic.values.device or g.periods != 1
+            or (g.R0, g.a, g.nr, g.ntheta, g.nphi) != (b.R0, b.a, b.nr, b.ntheta, b.nphi * b.periods)):
+        raise ValueError(f"Warp Boris requires aligned full-torus {name} on the magnetic device")
 
 
 def _allocate_traces(ids, n, levels, stride, save_velocities, device):
@@ -268,7 +252,7 @@ def integrate_warp(solver, ions, magnetic, electric=None, trace_IDs=(), trace_st
                    ion_density=None, ion_neutral_collisions=None, ion_ion_collisions=None, seed=None,
                    max_saved_levels=None, save_velocities=True,
                    step_chunk_size=16, compaction_interval=256):
-    """Advance prepared ions and return a BorisHistory on the grid device.
+    """Advance prepared ions and return a BorisHistory of NumPy arrays.
 
     A chunk size of 1 and compaction interval of 0 allow single-step comparison.
     An explicit seed replays Warp collision draws. Ion density is in m^-3.
@@ -293,13 +277,15 @@ def integrate_warp(solver, ions, magnetic, electric=None, trace_IDs=(), trace_st
     n = len(ions)
     if not n:
         raise ValueError("Warp Boris requires at least one particle")
+    if electric is not None:
+        _check_full_torus_grid(magnetic, electric, "electric field")
     collisions = _collision_config(solver, ions, magnetic, ion_density, ion_neutral_collisions, ion_ion_collisions)
     if collisions.neutral or collisions.ion:
         seed = int(np.random.default_rng().integers(2**31)) if seed is None else index(seed)
         if not 0 <= seed < 2**31:
             raise ValueError("Warp Boris seed must be an integer in [0, 2**31)")
         solver.log.info("Warp collision seed %d", seed)
-    ids = torch.as_tensor(trace_IDs, dtype=torch.long).cpu().numpy()
+    ids = np.asarray(trace_IDs, dtype=np.int64)
     if ids.ndim != 1 or np.any(ids < -n) or np.any(ids >= n):
         raise ValueError("trace_IDs must be a one-dimensional sequence of particle indices")
     ids = (ids % n).astype(np.int32)
@@ -314,14 +300,11 @@ def integrate_warp(solver, ions, magnetic, electric=None, trace_IDs=(), trace_st
         levels = min(levels, max_saved_levels)
     if levels < 1:
         raise IndexError("No capacity for the Boris launch sample")
-    device = magnetic.values.device
-    stream = wp.ScopedStream(wp.stream_from_torch(wp.device_to_torch(device))) if device.is_cuda else nullcontext()
     solver.log.info("Starting Warp %s integration of %d particles (chunk size %d, compaction interval %d)",
                     wp.__version__, n, step_chunk_size, compaction_interval)
-    with stream:
-        history = _run_particles(x, v, qdt2m, ids, magnetic, electric, solver.dt, steps,
-                                 stride, levels, save_velocities, step_chunk_size, compaction_interval,
-                                 collisions, seed)
+    history = _run_particles(x, v, qdt2m, ids, magnetic, electric, solver.dt, steps,
+                             stride, levels, save_velocities, step_chunk_size, compaction_interval,
+                             collisions, seed)
     solver.log.info("Warp Boris integration of %d particles took %.3f s", n, perf_counter() - started)
     return history
 
@@ -405,18 +388,13 @@ def _run_particles(x, v, qdt2m, ids, magnetic, electric, dt, steps, stride, leve
             wp.launch(fill_terminated_traces, (stride_levels, len(ids)), [state, tracked, traces], device=device)
         if len(saved_steps) > stride_levels:
             wp.launch(record_trace, len(ids), [state, tracked, traces, stride_levels], device=device)
-    # Complete trace writes before the Warp buffers leave the current Torch stream.
-    if device.is_cuda:
-        wp.synchronize_stream()
-
-    torch_device = wp.device_to_torch(device)
-    hits = torch.as_tensor(hit_ids, device=torch_device)
-    shape = (len(saved_steps), len(ids), 3)
-    positions = (wp.to_torch(traces.positions)[:shape[0]] if len(ids)
-                 else torch.empty(shape, dtype=torch.float64, device=torch_device))
-    velocities = None
-    if save_velocities:
-        velocities = (wp.to_torch(traces.velocities)[:shape[0]] if len(ids)
-                      else torch.empty(shape, dtype=torch.float64, device=torch_device))
-    return BorisHistory(wp.to_torch(state.x)[hits], wp.to_torch(state.v)[hits],
-                        wp.to_torch(state.last_inside), hits, positions, velocities, saved_steps, final_step)
+    rows = len(saved_steps)
+    if len(ids):
+        positions = traces.positions[:rows].numpy()
+        velocities = traces.velocities[:rows].numpy() if save_velocities else None
+    else:
+        positions = np.empty((rows, 0, 3), dtype=np.float64)
+        velocities = np.empty_like(positions) if save_velocities else None
+    hits = wp.array(hit_ids, dtype=wp.int32, device=device)
+    return BorisHistory(state.x[hits].numpy(), state.v[hits].numpy(), state.last_inside.numpy(),
+                        hit_ids, positions, velocities, saved_steps, final_step)

@@ -279,18 +279,22 @@ def make_grid(values, *, R0, a, periods, device, addend=(0.0, 0.0, 0.0)):
     return grid
 
 
-def torch_grid_view(mesh):
-    """Expose an assembled TorchMesh to Warp without copying its vectors."""
-    period = tuple(mesh.periodicity)
-    if len(period) != 3 or period[:2] != (0, 1) or period[2] < 1:
-        raise ValueError("Warp magnetic grids require periodicity [0, 1, P] with P >= 1")
-    wp.init()
-    grid = VectorGrid()
-    grid.geometry = _geometry(mesh.B.shape[:3], mesh.R0, mesh.a, period[2])
-    grid.values = wp.from_torch(mesh.B, dtype=wp.vec3d, requires_grad=False)
-    if mesh.errField:
-        grid.addend = wp.vec3d(*mesh.err_adder.cpu().numpy())
-    return grid
+@wp.kernel(enable_backward=False)
+def _sample_xyz(grid: VectorGrid, points: wp.array(dtype=wp.vec3d), clamp_exterior: bool,
+                vectors: wp.array(dtype=wp.vec3d)):
+    i = wp.tid()
+    rtp = xyz_to_rtp(points[i], grid.geometry.R0)
+    vectors[i] = interpolate_vector(grid, get_weights(grid.geometry, rtp, clamp_exterior))
+
+
+def sample_vectors(grid, points, *, clamp_exterior=False):
+    """Evaluate a native vector grid at host Cartesian points shaped (N, 3)."""
+    device = grid.values.device
+    points = _upload(np.asarray(points, dtype=np.float64), wp.vec3d, device)
+    vectors = wp.empty_like(points)
+    wp.launch(_sample_xyz, len(points), inputs=[grid, points, clamp_exterior],
+              outputs=[vectors], device=device)
+    return vectors.numpy()
 
 
 def make_density_grid(values, *, R0, a, device, scale=1.0):
@@ -310,10 +314,14 @@ def make_density_grid(values, *, R0, a, device, scale=1.0):
 
 def load_magnetic_grid(configuration, *, device):
     """Assemble calibrated bases with the release NumPy loader, then upload."""
-    period = configuration["GEOMETRY"]["MAGNETIC_PERIODICITY"]
+    return upload_magnetic_grid(load_field(configuration), device=device)
+
+
+def upload_magnetic_grid(mesh, *, device):
+    """Upload an assembled NumPy mesh and its lab-frame error field."""
+    period = mesh.periodicity
     if len(period) != 3 or tuple(period[:2]) != (0, 1) or period[2] < 1:
         raise ValueError("Warp magnetic grids require periodicity [0, 1, P] with P >= 1")
-    mesh = load_field(configuration)
     return make_grid(np.stack((mesh.Bx, mesh.By, mesh.Bz), axis=-1),
                      R0=mesh.R0, a=mesh.a, periods=period[2], device=device,
                      addend=mesh.err_adder)
