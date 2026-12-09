@@ -132,6 +132,18 @@ Both use the completed magnetic parent. `--rerun` (Python `rerun=True`)
 archives an existing leaf profile. A successful call returns the same results
 dictionary published in the manifest.
 
+Set `FLUX.PLOT_STRAIGHT_ANGLE` to `true` to save straight-angle coordinates on
+the `FLUX.NPHI` reconstruction planes. The optional controls are `SL_NTHETA`
+(16), `SL_MODES` (8), `SL_REGULARIZATION` (1e-8), and `SL_MAX_REL_ERROR` (0.03
+of cross-section diameter). The manifest points to `data/straight_angle` and
+its `diagnostics.json`. Each plane NPZ stores `(surface, multiplicity, lobe)`
+rows and Fourier coefficients for `(R−R0, Z)` in metres in the order
+`[1, cos(θ), …, cos(Mθ), sin(θ), …, sin(Mθ)]`. `return_offset` identifies the
+chart within the stored toroidal interval. Island charts may permute across
+its seam. `frequency_per_return` counts local poloidal turns per
+return to that chart. `iota_sl` is its phase slope per computational toroidal
+turn. `global_iota` and `rational_iota` come from flux-surface classification.
+
 For a new exponent on an existing gridded profile, call
 `illiad.flux.shape_profile(psi_norm_grid, alpha)`. The function returns a new
 dimensionless array. `FluxGradientor.electric_field(scalar, lcfs_reader=...)`

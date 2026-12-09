@@ -183,6 +183,9 @@ PROFILE = {
         "FOURIER_MAX_GAP_DEG": (bounded(number, positive=True, maximum=360), 90.0),
         "INTEGRATE_EPSABS": (positive, 1e-2), "INTEGRATE_EPSREL": (positive, 1e-2),
         "PLOT_ALL": (boolean, True), "BIG_MESH": (boolean, True),
+        "PLOT_STRAIGHT_ANGLE": (boolean, False), "SL_NTHETA": (count, 16),
+        "SL_MODES": (count, 8), "SL_REGULARIZATION": (nonnegative, 1e-8),
+        "SL_MAX_REL_ERROR": (positive, 0.03),
     },
     "INTERPOLATION": {"NPHI": (interpolation_planes, 360), **FIT, **FIT_3D},
     "GRADIENT": {

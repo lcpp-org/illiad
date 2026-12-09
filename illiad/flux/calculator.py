@@ -53,7 +53,7 @@ class FluxCalculator:
         self.flat_point_meshes = None
 
 
-    def process_all_phi_angles(self, planes, *, plot_dir=None, on_plane=None):
+    def process_all_phi_angles(self, planes, *, plot_dir=None, on_plane=None, on_reconstruction=None):
         """Reconstruct planes in source launch order and notify after each completed plane."""
         if self.plot_all and plot_dir is None:
             raise ValueError("plot_dir is required when PLOT_ALL is enabled")
@@ -71,6 +71,8 @@ class FluxCalculator:
             try:
                 self.process_surfaces_for_phi(phi_index, phi_deg, flux_surfaces, mag_axis, subsets, centers,
                                               iota_values, rational_iotas, *axes)
+                if on_reconstruction is not None:
+                    on_reconstruction(phi_index, flux_surfaces, subsets, iota_values, rational_iotas)
                 if self.plot_all:
                     plot_dir.mkdir(exist_ok=True)
                     self.finalize_plotting(fig, *axes, phi_deg,
@@ -331,8 +333,7 @@ class FluxCalculator:
             return [points], origin, np.nan, np.nan
         if seed_transit is not None:
             # The unsaved t=0 crossing occupies a stride slot, but supplies no fit sample.
-            slots = np.arange(len(points))
-            slots[join:] += 1
+            slots = self.crossing_slots(len(points), join)
 
         # Ranks estimate winding on continuous loops. Across discrete island
         # lobes they can distort the jumps, so check geometric locking first.
@@ -361,20 +362,34 @@ class FluxCalculator:
         return [points], origin, iota, np.nan
 
 
-    def _surface_subsets(self, crossings, mag_axis, surface, phi_deg):
+    @staticmethod
+    def crossing_slots(size, omitted=None):
+        slots = np.arange(size)
+        if omitted is not None:
+            slots[omitted:] += 1
+        return slots
+
+
+    def ordered_crossings(self, crossings, surface, phi_deg):
+        """Return chronological polar crossings, forward count, and omitted seed."""
         theta, radius = crossings
         finite = np.isfinite(theta) & np.isfinite(radius)
-        points = axisShift(theta[finite], radius[finite], *mag_axis).T
+        points = np.column_stack((theta[finite], radius[finite]))
         if self.crossing_info is None:
-            return self.find_subsets(points)
+            return points, len(points), None
         count, seed = self.crossing_info(surface, phi_deg)
         if not 0 <= count <= len(points):
             raise ValueError(f"Invalid forward crossing count {count} on surface {surface} at {phi_deg:g} deg")
-        ordered = np.concatenate((points[count:][::-1], points[:count]))
+        return np.concatenate((points[count:][::-1], points[:count])), count, seed
+
+
+    def _surface_subsets(self, crossings, mag_axis, surface, phi_deg):
+        points, count, seed = self.ordered_crossings(crossings, surface, phi_deg)
+        ordered = axisShift(*points.T, *mag_axis).T
         seed_transit = None
-        if seed is not None and 0 < count < len(points):
+        if seed is not None and 0 < count < len(ordered):
             seed_theta, _ = axisShift(*seed, *mag_axis)
-            seed_transit = (len(points) - count, seed_theta)
+            seed_transit = (len(ordered) - count, seed_theta)
         return self.find_subsets(ordered, seed_transit=seed_transit)
 
 

@@ -299,6 +299,9 @@ def _flux(config, raw, base, available, detected, nplanes):
     if selected not in available:
         raise ConfigError("FLUX.LCFS_INDEX is absent from results.AVAILABLE_SURFACE_INDICES")
     _use_source_planes(flux, "FLUX", nplanes)
+    if not flux["PLOT_STRAIGHT_ANGLE"]:
+        _inactive(flux, raw.get("FLUX", {}), ("SL_NTHETA", "SL_MODES", "SL_REGULARIZATION", "SL_MAX_REL_ERROR"),
+                  "FLUX", "when FLUX.PLOT_STRAIGHT_ANGLE is false")
     if flux["PRODUCT"] == "reconstruction":
         for name in ("INTERPOLATION", "GRADIENT"):
             if name in raw:

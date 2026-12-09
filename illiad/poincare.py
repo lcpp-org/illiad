@@ -46,11 +46,16 @@ def launch_seeds(sampling):
                             np.full_like(radii, np.deg2rad(sampling["IC_PHI_DEG"]))))
 
 
-def omitted_seed_planes(seeds_rtp, major_radius, nplanes):
-    """Plane whose t=0 crossing is excluded by _crossing_ids, or -1 for an off-plane seed."""
+def launch_grid_positions(seeds_rtp, major_radius, nplanes):
+    """Toroidal launch positions in units of the Poincaré grid spacing."""
     # Use the same XYZ round trip and grid arithmetic as the crossing detector.
     # Even on a nominal launch plane, roundoff can put the seed to one side.
-    position = _phi_from_xyz(RTP_to_XYZ_many(seeds_rtp, major_radius)) / (2*np.pi / nplanes)
+    return _phi_from_xyz(RTP_to_XYZ_many(seeds_rtp, major_radius)) / (2*np.pi / nplanes)
+
+
+def omitted_seed_planes(seeds_rtp, major_radius, nplanes):
+    """Plane whose t=0 crossing is excluded by _crossing_ids, or -1 for an off-plane seed."""
+    position = launch_grid_positions(seeds_rtp, major_radius, nplanes)
     index = position.astype(int)
     return np.where(position == index, (index - 1) % nplanes, -1)
 

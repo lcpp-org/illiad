@@ -13,6 +13,7 @@ from .._plot_style import save_figure
 from ..config import ResolvedConfig
 from ..flux import FluxCalculator, FluxGradientor, FluxInterpolator, shape_profile
 from ..flux.interpolator import nearest_plane, source_plane_indices
+from ..flux.straight_angle_output import StraightAngleOutput
 from ..manifest import read_manifest, start_stage
 from ..plotting import profile_field_figure
 from ..poincare import launch_seeds, omitted_seed_planes
@@ -156,13 +157,16 @@ def _external_scalar(gradient, paths, shape):
     return np.asarray(scalar, dtype=np.float64)
 
 
-def _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info):
+def _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info, *, sampling=None):
     phi = source[indices]
     params = {**settings, "PHI_DEG": phi}
     calc = FluxCalculator(field, params, logger=log, crossing_info=crossing_info)
+    angle_output = (StraightAngleOutput(paths, calc, settings, sampling, len(source))
+                    if settings.get("PLOT_STRAIGHT_ANGLE", False) else None)
     with _plane_progress(log, "Reconstructing flux", len(indices)) as advance:
         calc.process_all_phi_angles((read_plane(i) for i in indices),
-                                    plot_dir=paths.plots / "reconstruction", on_plane=advance)
+                                    plot_dir=paths.plots / "reconstruction", on_plane=advance,
+                                    on_reconstruction=angle_output)
     with _timed_status(log, "Calculating normalized flux"):
         calc.normalize_fluxes()
     with _timed_status(log, "Saving reconstructed flux and surface geometry"):
@@ -181,6 +185,7 @@ def _reconstruct(paths, settings, field, source, indices, read_plane, log, cross
         "VALID_SURFACES_FILE": "valid_surfaces.npy", "CENTERS_FILE": "centers.npy",
         "ISLAND_INDEX_FILE": "smallest_island_index.npy", "POINT_MESH_FILE": mesh_file,
         "RECONSTRUCTION_PHI_FILE": "reconstruction_phi_deg.npy",
+        **(angle_output.finish() if angle_output is not None else {}),
     }
 
 
@@ -265,7 +270,11 @@ def run_flux_profile(resolved: ResolvedConfig, *, rerun=False):
             if section in config:
                 log.info("%s %s", section, {k: v for k, v in config[section].items() if k != "PHI_DEG"})
         log.info("Mesh: %d radial and %d poloidal nodes", field.nr, field.ntheta)
-        calc, results = _reconstruct(paths, config["FLUX"], field, source, indices, read_plane, log, crossing_info)
+        settings = config["FLUX"]
+        sampling = (read_manifest(parent)["configuration"]["SAMPLING"]
+                    if settings.get("PLOT_STRAIGHT_ANGLE", False) else None)
+        calc, results = _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info,
+                                     sampling=sampling)
         if fields:
             _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar, results, log)
         log.info("Products in %s: %s\nFigures in %s", paths.data, results, paths.plots)
