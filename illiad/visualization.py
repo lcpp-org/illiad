@@ -371,6 +371,17 @@ def _write_movie(encoder, path, size, fps, images):
         raise RuntimeError(f"Decoded MP4 size {metadata['size']} does not match requested {size}")
 
 
+def _write_png(image, path, size):
+    from PIL import Image
+
+    if image.shape != (size[1], size[0], 4) or image.dtype != np.uint8:
+        raise RuntimeError(f"Fastplotlib rendered {image.shape} {image.dtype}, expected {size[::-1] + (4,)} uint8")
+    Image.fromarray(image).save(path, format="PNG")
+    with Image.open(path) as saved:
+        if saved.size != size:
+            raise RuntimeError(f"Decoded PNG size {saved.size} does not match requested {size}")
+
+
 def _export(trace, frames, fps, size, output, options):
     encoder = _encoder() if output.suffix.lower() == ".mp4" else None
     try:
@@ -412,12 +423,7 @@ def _export(trace, frames, fps, size, output, options):
                     yield image
 
             if encoder is None:
-                from PIL import Image
-
-                Image.fromarray(next(images())).save(temporary, format="PNG")
-                with Image.open(temporary) as saved:
-                    if saved.size != size:
-                        raise RuntimeError(f"Decoded PNG size {saved.size} does not match requested {size}")
+                _write_png(next(images()), temporary, size)
             else:
                 _write_movie(encoder, temporary, size, fps, images())
         finally:

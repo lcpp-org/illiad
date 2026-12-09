@@ -35,18 +35,29 @@ def geometric_loops(mesh, ntheta):
             yield np.vstack((xy, xy[0]))
 
 
-def nested_bands(charts):
-    for (surface, q, lobe, offset), curve in charts.items():
-        neighbor = charts.get((surface + 1, q, lobe, offset))
+def nested_chart_pairs(charts):
+    for key, curve in charts.items():
+        surface, q, lobe, offset = key
+        next_key = (surface + 1, q, lobe, offset)
+        neighbor = charts.get(next_key)
         if neighbor is not None and (PolygonPath(curve).contains_points(neighbor[:-1]).all()
                                      or PolygonPath(neighbor).contains_points(curve[:-1]).all()):
-            yield (surface, q), curve, neighbor
+            yield key, next_key
+
+
+def nested_bands(charts):
+    for key, next_key in nested_chart_pairs(charts):
+        yield key[:2], charts[key], charts[next_key]
 
 
 def flux_levels(bands, psi, count):
     """Space the requested levels over the union of supported flux intervals."""
+    return sample_flux_levels((psi[surface:surface + 2] for (surface, _), *_ in bands), count - 1)
+
+
+def sample_flux_levels(bounds, count):
     intervals = []
-    for lower, upper in sorted(sorted(psi[surface:surface + 2]) for (surface, _), *_ in bands):
+    for lower, upper in sorted(sorted(pair) for pair in bounds):
         if upper - lower <= 1e-12:
             continue
         if intervals and lower <= intervals[-1][1]:
@@ -57,7 +68,7 @@ def flux_levels(bands, psi, count):
         return np.empty(0)
     lower, upper = np.array(intervals).T
     edges = np.r_[0, np.cumsum(upper - lower)]
-    distance = np.linspace(0, edges[-1], count + 1)[1:-1]
+    distance = np.linspace(0, edges[-1], count + 2)[1:-1]
     index = np.searchsorted(edges[1:], distance, side="right")
     return lower[index] + distance - edges[index]
 
@@ -79,51 +90,69 @@ def wire_segments(charts, psi, npsi, ntheta):
     return flux_lines, angle_lines, bands
 
 
+class SavedWireframe:
+    """Load the accepted charts and geometric cross-sections of a profile."""
+
+    def __init__(self, paths):
+        document = read_manifest(paths)
+        products = document["results"]
+        self.config = document["configuration"]
+        if "STRAIGHT_ANGLE_DIRECTORY" not in products:
+            raise ValueError(f"No saved straight-angle products in {paths.manifest}")
+        self.phis = np.load(paths.data / products["RECONSTRUCTION_PHI_FILE"], allow_pickle=False)
+        self.psi = np.load(paths.data / products["NORMALIZED_FLUX_FILE"], allow_pickle=False)
+        self.valid = np.load(paths.data / products["VALID_SURFACES_FILE"], allow_pickle=False)
+        report = json.loads((paths.data / products["STRAIGHT_ANGLE_DIAGNOSTICS_FILE"]).read_text())
+        self.rows = {plane_index(self.phis, plane["phi_deg"], 0): plane["surfaces"] for plane in report["planes"]}
+        self.ntheta = self.config["FLUX"]["NTHETA"]
+        self.geometry = np.load(paths.data / products["POINT_MESH_FILE"], mmap_mode="r", allow_pickle=False)
+        self.lcfs = products["SELECTED_LCFS_INDEX"]
+        self.directory = paths.data / products["STRAIGHT_ANGLE_DIRECTORY"]
+
+    def boundary(self, index):
+        geometry = self.geometry[self.lcfs] if self.geometry.ndim == 4 else self.geometry
+        return geometric_loops(geometry[index], self.ntheta)
+
+    def charts(self, index, ntheta):
+        phi = self.phis[index]
+        accepted = {(r["surface"], r["subsets"], r["lobe"], r["return_offset"]): r
+                    for r in self.rows[index] if r["status"] == "accepted"}
+        chart_path = self.directory / f"Coordinates_{index:04d}.npz"
+        charts, metadata = {}, {}
+        with np.load(chart_path, allow_pickle=False) as chart:
+            if not np.isclose(chart["phi_deg"], phi, rtol=0, atol=1e-9):
+                raise ValueError(f"Saved chart plane does not match {phi:g}°: {chart_path}")
+            coefficients = chart["coefficients"]
+            modes = (coefficients.shape[1] - 1) // 2
+            samples = ntheta * ((512 + ntheta - 1) // ntheta)
+            design = basis(np.linspace(0, 2*np.pi, samples + 1), modes)
+            for ids, offset, coeff in zip(chart["surface_lobe"], chart["return_offset"], coefficients, strict=True):
+                key = (*map(int, ids), int(offset))
+                if key in accepted and self.valid[key[0], index] and np.isfinite(self.psi[key[0], index]):
+                    charts[key] = design @ coeff
+                    metadata[key] = accepted[key]
+        return charts, metadata
+
 @plt.rc_context(SCIENTIFIC_STYLE)
 def plot_plane(paths, args):
-    document = read_manifest(paths)
-    products = document["results"]
-    if "STRAIGHT_ANGLE_DIRECTORY" not in products:
-        raise ValueError(f"No saved straight-angle products in {paths.manifest}")
-    phis = np.load(paths.data / products["RECONSTRUCTION_PHI_FILE"], allow_pickle=False)
-    index = plane_index(phis, args.phi, args.phi_index)
-    phi = phis[index]
-    psi = np.load(paths.data / products["NORMALIZED_FLUX_FILE"], allow_pickle=False)[:, index]
-    valid = np.load(paths.data / products["VALID_SURFACES_FILE"], allow_pickle=False)[:, index]
-    report = json.loads((paths.data / products["STRAIGHT_ANGLE_DIAGNOSTICS_FILE"]).read_text())
-    rows, = [plane["surfaces"] for plane in report["planes"] if np.isclose(plane["phi_deg"], phi, rtol=0, atol=1e-9)]
-    accepted = {(r["surface"], r["subsets"], r["lobe"], r["return_offset"])
-                for r in rows if r["status"] == "accepted"}
-    ntheta = document["configuration"]["FLUX"]["NTHETA"]
-    geometry = np.load(paths.data / products["POINT_MESH_FILE"], mmap_mode="r", allow_pickle=False)
-    lcfs = products["SELECTED_LCFS_INDEX"]
-    full_mesh = geometry.ndim == 4
-    if args.show_rejected and not full_mesh:
+    saved = SavedWireframe(paths)
+    index = plane_index(saved.phis, args.phi, args.phi_index)
+    phi = saved.phis[index]
+    psi = saved.psi[:, index]
+    if args.show_rejected and saved.geometry.ndim != 4:
         raise ValueError("--show-rejected requires saved surface_points.npy (FLUX.BIG_MESH)")
-    boundary = list(geometric_loops(geometry[lcfs, index] if full_mesh else geometry[index], ntheta))
-
-    charts = {}
-    chart_path = paths.data / products["STRAIGHT_ANGLE_DIRECTORY"] / f"Coordinates_{index:04d}.npz"
-    with np.load(chart_path, allow_pickle=False) as chart:
-        if not np.isclose(chart["phi_deg"], phi, rtol=0, atol=1e-9):
-            raise ValueError(f"Saved chart plane does not match {phi:g}°: {chart_path}")
-        coefficients = chart["coefficients"]
-        modes = (coefficients.shape[1] - 1) // 2
-        samples = args.n_theta * ((512 + args.n_theta - 1) // args.n_theta)
-        design = basis(np.linspace(0, 2*np.pi, samples + 1), modes)
-        for ids, offset, coeff in zip(chart["surface_lobe"], chart["return_offset"], coefficients, strict=True):
-            key = (*map(int, ids), int(offset))
-            if key in accepted and valid[key[0]] and np.isfinite(psi[key[0]]):
-                charts[key] = design @ coeff
+    boundary = list(saved.boundary(index))
+    charts, _ = saved.charts(index, args.n_theta)
 
     # The saved geometric LCFS supplies the psi=1 contour independently of chart acceptance.
     flux, angle, bands = wire_segments(charts, psi, args.n_psi, args.n_theta)
     rejected = []
     if args.show_rejected:
-        for row in rows:
+        ntheta = saved.ntheta
+        for row in saved.rows[index]:
             if row["status"] == "rejected":
                 surface, lobe = row["surface"], row["lobe"]
-                rejected.extend(geometric_loops(geometry[surface, index, lobe*ntheta:(lobe+1)*ntheta], ntheta))
+                rejected.extend(geometric_loops(saved.geometry[surface, index, lobe*ntheta:(lobe+1)*ntheta], ntheta))
 
     fig, ax = plt.subplots(figsize=(6.6, 5.5), layout="constrained")
     styles = [(rejected, "0.80", .55, "dotted", "Rejected chart"),
