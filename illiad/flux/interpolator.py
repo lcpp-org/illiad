@@ -2,14 +2,11 @@
 
 from functools import lru_cache, partial
 import logging
-import gc
-import torch
+
 import numpy as np
-from torchrbf import RBFInterpolator
+from scipy.interpolate import RBFInterpolator
 
 from .._config_schema import FIT, FIT_3D
-
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 def _polar_interp_points_to_xy(thetas, rads):
@@ -206,7 +203,7 @@ class FluxInterpolator:
         self._select_mask()
         self.plane_sample_cache.clear()
         self.perform_interpolation(on_plane=on_plane)
-        return self.interpolated_surface_parm.detach().cpu().numpy()
+        return self.interpolated_surface_parm
 
 
     def selected_profile_figure(self):
@@ -225,14 +222,7 @@ class FluxInterpolator:
         grid_shape, self.grid_theta, self.grid_rad, query_points_2d = (
             self.create_meshgrid()
         )
-        query_points_3d = torch.column_stack((
-            query_points_2d,
-            torch.zeros(
-                query_points_2d.shape[0],
-                device=query_points_2d.device,
-                dtype=query_points_2d.dtype,
-            ),
-        ))
+        query_points_3d = np.column_stack((query_points_2d, np.zeros(len(query_points_2d))))
         fit_2d = lru_cache(maxsize=2)(partial(self._fit_plane_2d, query_points=query_points_2d,
                                           grid_shape=grid_shape))
         for phi_index in range(len(self.phi_gens)):
@@ -242,15 +232,14 @@ class FluxInterpolator:
             # Skip theta=0 row because it was only added for interpolation periodicity.
             self.interpolated_surface_parm[phi_index] = interpolated_angle[1:]
 
-            if phi_index % 10 == 0:
-                gc.collect()
             if on_plane is not None:
                 on_plane()
 
 
     def _fit_plane_2d(self, index, query_points, grid_shape):
         points, values = self._interpolation_sources_2d(index)
-        return self._fit_rbf(points, values, query_points, grid_shape)
+        plane = f"2-D source plane {index} (phi={self.source_phi[index]:g} deg)"
+        return self._fit_rbf(points, values, query_points, grid_shape, plane=plane)
 
 
     def interpolate_one_phi(self, phi_index, grid_shape, query_points_2d, query_points_3d, *, fit_2d=None):
@@ -261,50 +250,53 @@ class FluxInterpolator:
                 fit_2d = partial(self._fit_plane_2d, query_points=query_points_2d, grid_shape=grid_shape)
             indices = source_plane_indices(self.source_phi, phi_deg, "2d")
             if len(indices) == 1:
-                angle = fit_2d(indices[0]).clone()
+                angle = fit_2d(indices[0]).copy()
             else:
                 left, right = indices
                 span = (self.source_phi[right] - self.source_phi[left]) % 360
                 weight = ((phi_deg - self.source_phi[left]) % 360) / span
-                angle = torch.lerp(fit_2d(left), fit_2d(right), float(weight))
+                left_angle = fit_2d(left)
+                angle = left_angle + weight * (fit_2d(right) - left_angle)
         else:
             points, values = self._interpolation_sources_3d(phi_index)
-            angle = self._fit_rbf(points, values, query_points_3d, grid_shape)
+            plane = f"3-D target plane {phi_index} (phi={phi_deg:g} deg)"
+            angle = self._fit_rbf(points, values, query_points_3d, grid_shape, plane=plane)
         return self._regularize_axis(angle, phi_deg)
 
 
-    def _fit_rbf(self, source_points, source_values, query_points, grid_shape):
-        """Fit one local RBF and evaluate its queries in bounded batches."""
-        points_torch = torch.as_tensor(source_points, device=device, dtype=torch.float64)
-        values_torch = torch.as_tensor(source_values, device=device, dtype=torch.float64)
-        query_torch = torch.as_tensor(query_points, device=device, dtype=torch.float64)
+    def _fit_rbf(self, source_points, source_values, query_points, grid_shape, *, plane):
+        """Fit an RBF and evaluate its queries in bounded batches."""
         neighbors = self.rbf_neighbors
         if neighbors is not None:
             neighbors = min(neighbors, len(source_points))
 
-        interpolation = RBFInterpolator(
-            points_torch,
-            values_torch,
-            kernel=self.rbf_kernel,
-            neighbors=neighbors,
-            smoothing=self.rbf_smoothing,
-            epsilon=self.rbf_epsilon,
-            device=device,
-        )
-
-        output_shape = (query_torch.shape[0], *values_torch.shape[1:])
-        interpolated = torch.empty(
-            output_shape,
-            device=query_torch.device,
-            dtype=query_torch.dtype,
-        )
-        with torch.inference_mode():
+        phase = "fitting source samples"
+        try:
+            # SciPy uses the same kernel-dependent default polynomial degree as torchrbf.
+            interpolation = RBFInterpolator(
+                source_points,
+                source_values,
+                kernel=self.rbf_kernel,
+                neighbors=neighbors,
+                smoothing=self.rbf_smoothing,
+                epsilon=self.rbf_epsilon,
+            )
+            interpolated = np.empty((len(query_points), *source_values.shape[1:]), dtype=np.float64)
             batch_size = self.rbf_query_batch_size
-            for start in range(0, query_torch.shape[0], batch_size):
-                stop = min(start + batch_size, query_torch.shape[0])
-                interpolated[start:stop] = interpolation(query_torch[start:stop])
+            for start in range(0, len(query_points), batch_size):
+                stop = min(start + batch_size, len(query_points))
+                phase = f"evaluating flat query indices [{start}:{stop})"
+                interpolated[start:stop] = interpolation(query_points[start:stop])
+        except np.linalg.LinAlgError as exc:
+            raise np.linalg.LinAlgError(
+                f"Flux RBF failed on {plane} while {phase} "
+                f"(kernel={self.rbf_kernel}, neighbors={neighbors}, "
+                f"smoothing={self.rbf_smoothing:g}, epsilon={self.rbf_epsilon:g}, "
+                f"source samples={len(source_points)}). "
+                f"Check for duplicate source points or insufficient polynomial rank. {exc}"
+            ) from exc
 
-        return interpolated.reshape((*grid_shape, *values_torch.shape[1:]))
+        return interpolated.reshape((*grid_shape, *source_values.shape[1:]))
 
     def _regularize_axis(self, interpolated_angle, phi_deg):
         """Apply the existing near-axis repair and poloidal axis average."""
@@ -312,16 +304,16 @@ class FluxInterpolator:
         # radial shell, then enforce a single poloidally averaged value at
         # rho=0. This removes unphysical angular variation at the coordinate
         # singularity while retaining the nearby interpolated radial profile.
-        inner_shell = interpolated_angle[:, 1].clone()
+        inner_shell = interpolated_angle[:, 1].copy()
         next_shell = interpolated_angle[:, 2]
-        invalid_inner = (~torch.isfinite(inner_shell)) | (inner_shell == 1.0)
+        invalid_inner = (~np.isfinite(inner_shell)) | (inner_shell == 1.0)
         inner_shell[invalid_inner] = next_shell[invalid_inner]
-        if not torch.all(torch.isfinite(inner_shell)):
+        if not np.isfinite(inner_shell).all():
             raise ValueError(
                 f"Flux interpolation produced nonfinite values near rho=0 at phi={phi_deg}"
             )
         interpolated_angle[:, 1] = inner_shell
-        interpolated_angle[:, 0] = torch.mean(inner_shell)
+        interpolated_angle[:, 0] = np.mean(inner_shell)
         return interpolated_angle
 
     def _interpolation_sources_2d(self, phi_index):
@@ -381,12 +373,9 @@ class FluxInterpolator:
         grid_theta, grid_rad = np.meshgrid(thetas, rads, indexing='ij')
         grid_shape = grid_theta.shape
         interpol_pts = _polar_interp_points_to_xy(grid_theta.ravel(), grid_rad.ravel())
-        interpol_pts = torch.as_tensor(interpol_pts, device=device, dtype=torch.float64)
-
-        self.interpolated_surface_parm = torch.zeros(
+        self.interpolated_surface_parm = np.zeros(
             [len(self.phi_gens), len(thetas)-1, len(rads)],
-            device=device,
-            dtype=torch.float64,
+            dtype=np.float64,
         )
 
         return grid_shape, grid_theta, grid_rad, interpol_pts

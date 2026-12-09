@@ -34,7 +34,6 @@ dependencies = [
     "matplotlib",
     "tqdm",
     "torch>=2.0",
-    "torchrbf>=1.0.0",
 ]
 
 [project.optional-dependencies]

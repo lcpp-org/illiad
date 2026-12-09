@@ -207,7 +207,7 @@ def _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar
         results.update(ALPHA=settings["ALPHA"], NORMALIZED_GRID_FILE="psi_norm_grid.npy",
                        PROFILE_PLANE_INDEX=int(fit.best_phi_index), FIELD_FILE_DENSITY="profile.npy")
         scalar_file = "profile.npy"
-        del fit, raw  # Release cached source samples and the fit device grid before differentiation.
+        del fit, raw  # Release cached source samples before differentiation.
     else:
         scalar_file = "supplied_potential.npy"
     units = gradient.get("INPUT_FIELD_UNITS", "normalized")

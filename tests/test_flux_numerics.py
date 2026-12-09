@@ -196,7 +196,7 @@ def test_rbf_target_grid_and_periodic_seam(mode, monkeypatch):
         return points, 0.4 + points[:, 1]*np.cos(points[:, 0]) + 0.03*np.cos(phi), phi
     monkeypatch.setattr(fit, "load_plane_samples", samples)
     fit.perform_interpolation()
-    actual = fit.interpolated_surface_parm.cpu().numpy()
+    actual = fit.interpolated_surface_parm
     # The source rings coincide with radial nodes 2 and 4. Node 3 is between them.
     r = np.linspace(0, 0.19, 5)[None, None, 2:]
     expected = 0.4 + np.cos(theta[None, :, None])*r + 0.03*np.cos(np.radians(targets[:, None, None]))
