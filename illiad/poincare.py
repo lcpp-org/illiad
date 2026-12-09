@@ -2,16 +2,36 @@
 
 import os
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import ExitStack, closing
+from copy import copy
 from dataclasses import dataclass
 from functools import partial
+from multiprocessing import get_context
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.optimize import brentq
 
+from .mesh import Mesh
 from .particle import FieldLine
 from .utilities.coordtrans import RTP_to_XYZ_many, XYZ_to_RTP_many
 from .utilities.phi_events import inVV
+
+
+_worker_solve = None
+
+
+def _init_trace_worker(tracer, component_paths, nplanes, events):
+    global _worker_solve
+    for component, path in component_paths.items():
+        setattr(tracer.field, component, np.load(path, mmap_mode="r", allow_pickle=False))
+    _worker_solve = partial(tracer.trace_line, nplanes=nplanes, events=events)
+
+
+def _trace_in_worker(line):
+    return _worker_solve(line)
 
 
 def _phi_from_xyz(points_xyz):
@@ -237,8 +257,26 @@ class Poincare:
         if workers == 1:
             yield from map(solve, lines)
         else:
-            with ProcessPoolExecutor(max_workers=workers) as pool:
-                yield from pool.map(solve, lines, chunksize=max(1, len(lines) // (4 * workers)))
+            with ExitStack() as stack:
+                tracer = self
+                component_paths = {}
+                # The built-in mesh's three arrays can be mapped independently.
+                # Custom fields retain their own serialization and interpolation.
+                if type(self.field) is Mesh:
+                    tracer = copy(self)
+                    tracer.field = copy(self.field)
+                    directory = Path(stack.enter_context(TemporaryDirectory(prefix="illiad-poincare-")))
+                    for component in ("Bx", "By", "Bz"):
+                        path = directory / f"{component}.npy"
+                        np.save(path, getattr(tracer.field, component), allow_pickle=False)
+                        delattr(tracer.field, component)
+                        component_paths[component] = path
+                # Shut down the pool before deleting files still mapped by workers.
+                pool = stack.enter_context(ProcessPoolExecutor(
+                    max_workers=workers, mp_context=get_context("spawn"), initializer=_init_trace_worker,
+                    initargs=(tracer, component_paths, nplanes, events),
+                ))
+                yield from pool.map(_trace_in_worker, lines, chunksize=max(1, len(lines) // (4 * workers)))
 
     def run(self, seeds_rtp, spins, nplanes, *, double_line=False, on_trace=None):
         """Combine directions per launch surface and apply the inner-LCFS procedure.
@@ -255,21 +293,22 @@ class Poincare:
         crossings = []
         traces = self.trace_lines(seeds_rtp, spins, nplanes, double_line=double_line)
         ntraces = nlines * (2 if double_line else 1)
-        for i, trace in zip(range(ntraces), traces, strict=True):
-            surface = i % nlines
-            lengths[surface] += trace.length
-            completed[surface] &= trace.reached_endpoint
-            if i < nlines:
-                crossings.append(trace.crossings)
-                if forward_counts is not None:
-                    forward_counts[surface] = [len(hits) for hits in trace.crossings]
-            else:
-                for plane, reverse in enumerate(trace.crossings):
-                    if len(reverse):
-                        forward = crossings[surface][plane]
-                        crossings[surface][plane] = np.concatenate((forward, reverse))
-            if on_trace is not None:
-                on_trace(trace)
+        with closing(traces):
+            for i, trace in zip(range(ntraces), traces, strict=True):
+                surface = i % nlines
+                lengths[surface] += trace.length
+                completed[surface] &= trace.reached_endpoint
+                if i < nlines:
+                    crossings.append(trace.crossings)
+                    if forward_counts is not None:
+                        forward_counts[surface] = [len(hits) for hits in trace.crossings]
+                else:
+                    for plane, reverse in enumerate(trace.crossings):
+                        if len(reverse):
+                            forward = crossings[surface][plane]
+                            crossings[surface][plane] = np.concatenate((forward, reverse))
+                if on_trace is not None:
+                    on_trace(trace)
 
         return PoincareResult(crossings, lengths, np.flatnonzero(completed).tolist(),
                               identify_inner_lcfs(completed), forward_counts)

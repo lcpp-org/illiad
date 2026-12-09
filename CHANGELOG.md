@@ -35,6 +35,8 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Changed
 
+- Reduce parallel CPU Poincaré tracing memory by sharing the assembled field
+  through read-only NumPy mappings and deferring PyTorch imports.
 - Consolidate static diagnostics around figure-returning Matplotlib plotters
   and a scoped scientific style. Workflows retain the existing PNG locations.
   Interpolation debug mode logs the selected profile's saved plot path.

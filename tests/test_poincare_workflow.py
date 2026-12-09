@@ -4,9 +4,12 @@ from contextlib import contextmanager
 from datetime import datetime
 from io import StringIO
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
+from textwrap import dedent
 from types import SimpleNamespace
 
 import numpy as np
@@ -191,6 +194,108 @@ def test_null_field_fails_the_installed_run(magnetic_input, tmp_path):
     run = cli(tmp_path, magnetic_input.name)
     assert run.returncode != 0 and "Field-line integration failed" in run.stderr
     assert_incomplete(resolved.paths)
+
+
+def test_parallel_tracing_workers_map_the_field_without_torch(magnetic_input, tmp_path):
+    script = tmp_path / "trace_workers.py"
+    script.write_text(dedent("""\
+        import os
+        import sys
+
+        import numpy as np
+
+        from illiad.config import resolve_config
+        from illiad.workflows import poincare
+
+        class AuditedPoincare(poincare.Poincare):
+            def trace_line(self, *args, **kwargs):
+                assert os.getpid() != self.parent_pid
+                for component, reference in zip((self.field.Bx, self.field.By, self.field.Bz),
+                                                self.components, strict=True):
+                    assert isinstance(component, np.memmap)
+                    assert not component.flags.writeable
+                    assert component.tobytes() == reference
+                trace = super().trace_line(*args, **kwargs)
+                assert 'torch' not in sys.modules
+                return trace
+
+        if __name__ == '__main__':
+            resolved = resolve_config(sys.argv[1], 'magnetic', os.getcwd())
+            field = poincare.load_field(resolved.configuration, resolved.paths.directory)
+            assert 'torch' not in sys.modules
+            tracer = AuditedPoincare(field, workers=2)
+            tracer.parent_pid = os.getpid()
+            tracer.components = [a.tobytes() for a in (field.Bx, field.By, field.Bz)]
+            seeds = poincare.launch_seeds(resolved.configuration['SAMPLING'])
+            assert len(list(tracer.trace_lines(seeds, 1, 7))) == len(seeds)
+        """))
+    env = {**os.environ, "TMPDIR": str(tmp_path)}
+    run = subprocess.run([sys.executable, "-I", str(script), str(magnetic_input)], cwd=tmp_path,
+                         env=env, capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert not list(tmp_path.glob("illiad-poincare-*"))
+
+
+def test_mapped_traces_match_serial_after_field_change(magnetic_input, tmp_path, monkeypatch):
+    resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
+    field = workflow.load_field(resolved.configuration, resolved.paths.directory)
+    seeds = workflow.launch_seeds(resolved.configuration["SAMPLING"])
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    serial = workflow.Poincare(field, solver="RK45", workers=1)
+    parallel = workflow.Poincare(field, solver="RK45", workers=2)
+    previous = None
+    for double_line, error in ((False, 0.0), (True, -0.008)):
+        field.setErrorField([0, 0, error])
+
+        def trace(tracer):
+            directions = []
+
+            def record(line):
+                directions.append((line.length, line.reached_endpoint, line.wall_xyz, tuple(line.crossings)))
+
+            result = tracer.run(seeds, 1, 7, double_line=double_line, on_trace=record)
+            assert not list(tmp_path.glob("illiad-poincare-*"))
+            return result, directions
+
+        reference, ref_directions = trace(serial)
+        result, directions = trace(parallel)
+        assert any(len(line[2]) for line in directions)
+        for actual, expected in zip(directions, ref_directions, strict=True):
+            assert actual[:2] == expected[:2]
+            np.testing.assert_array_equal(actual[2], expected[2], strict=True)
+            for hits, ref_hits in zip(actual[3], expected[3], strict=True):
+                np.testing.assert_array_equal(hits, ref_hits, strict=True)
+        assert result.available_surface_indices == reference.available_surface_indices
+        assert result.detected_lcfs_index == reference.detected_lcfs_index
+        np.testing.assert_array_equal(result.connection_lengths, reference.connection_lengths, strict=True)
+        if double_line:
+            np.testing.assert_array_equal(result.forward_counts, reference.forward_counts, strict=True)
+        else:
+            assert result.forward_counts is None
+        for actual, expected in zip(zip(*result.crossings), zip(*reference.crossings), strict=True):
+            np.testing.assert_array_equal(workflow.pack_plane(actual, field.R0),
+                                          workflow.pack_plane(expected, field.R0), strict=True)
+        if previous is not None:
+            assert directions[0][0] != previous  # Compare the same forward trace.
+        previous = directions[0][0]
+
+
+@pytest.mark.parametrize("worker_failure", [True, False])
+def test_mapped_field_cleanup_after_trace_failure(magnetic_input, tmp_path, monkeypatch, worker_failure):
+    resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
+    field = workflow.load_field(resolved.configuration, resolved.paths.directory)
+    seeds = workflow.launch_seeds(resolved.configuration["SAMPLING"])
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    def fail_in_caller(line):
+        assert len(list(tmp_path.glob("illiad-poincare-*"))) == 1
+        raise ValueError("progress callback failed")
+
+    solver, error = ("invalid", "method") if worker_failure else ("RK45", "progress callback failed")
+    tracer = workflow.Poincare(field, solver=solver, workers=2)
+    with pytest.raises(ValueError, match=error):
+        tracer.run(seeds, 1, 7, on_trace=fail_in_caller)
+    assert not list(tmp_path.glob("illiad-poincare-*"))
 
 
 def test_bidirectional_saved_counts_match_forward_run(magnetic_input, tmp_path, capsys):

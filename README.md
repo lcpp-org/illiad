@@ -291,6 +291,13 @@ The v2 command writes indexed NumPy planes, plots, a log and a manifest to
 launch surfaces and detected LCFS. See the
 [magnetic stage contract](docs/IO_ARCHITECTURE.md#running-and-reading-a-magnetic-stage).
 
+Parallel CPU tracing uses Python's `spawn` start method. In Python scripts,
+call the parallel workflow under an `if __name__ == "__main__":` guard and
+define any custom field or event objects in importable modules. Use one worker
+for interactive sessions. Parallel tracing writes one temporary copy of the
+assembled field to the system temporary directory (`TMPDIR` can override it
+on Linux).
+
 Set operating currents in kA and choose each coil's unsigned gain and polarity
 independently. The vertical basis is optional at zero vertical current. Bare
 NPY bases use the positive 1000 A reference convention. A JSON sidecar can
