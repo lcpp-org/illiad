@@ -24,6 +24,7 @@ from .mesh.warp_mesh import (
     interpolate_scalar,
     interpolate_vector,
     minor_radius,
+    torch_grid_view,
     xyz_to_rtp,
 )
 from .utilities.physical_constants import ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU
@@ -234,23 +235,9 @@ def _collision_config(solver, ions, magnetic, ion_density, ion_neutral_collision
     return config
 
 
-def _grid_view(mesh):
-    """Expose already assembled release fields to Warp without a second grid copy."""
-    periodicity = tuple(mesh.periodicity)
-    if periodicity[:2] != (0, 1) or periodicity[2] < 1:
-        raise ValueError("Warp Boris requires magnetic periodicity [0, 1, P] with P >= 1")
-    grid = VectorGrid()
-    grid.geometry = _geometry(mesh.B.shape[:3], mesh.R0, mesh.a, periodicity[2])
-    grid.values = wp.from_torch(mesh.B, dtype=wp.vec3d, requires_grad=False)
-    if mesh.errField:
-        grid.addend = wp.vec3d(*mesh.err_adder.cpu().numpy())
-    return grid
-
-
 def prepare_grids(magnetic, electric):
-    wp.init()
-    b_grid = _grid_view(magnetic)
-    e_grid = _grid_view(electric) if electric is not None else None
+    b_grid = torch_grid_view(magnetic)
+    e_grid = torch_grid_view(electric) if electric is not None else None
     if e_grid is not None:
         b, e = b_grid.geometry, e_grid.geometry
         if (e_grid.values.device != b_grid.values.device or e.periods != 1

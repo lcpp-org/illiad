@@ -1,4 +1,4 @@
-"""Batched PyTorch scrape-off-layer field-line tracing analysis.
+"""Batched scrape-off-layer field-line tracing analysis.
 
 Sparse grids outside the last-closed flux surface are launched from one or
 more toroidal planes. Each field line is traced in both directions, and its
@@ -7,13 +7,13 @@ crossing. The retained raw output stores canonical RTP crossings plus
 field-line IDs in append-only plane shards; per-crossing values are resolved
 from compact field-line metadata.
 
-CUDA is used when available, with a CPU fallback for validation. The analysis
-uses :class:`illiad.mesh.TorchMesh` field interpolation while owning its
-fixed-step integration, wall detection, crossing capture, output, and plots.
+Both tracing implementations share seed preparation, crossing sinks, output,
+and plots.
 """
 
 from contextlib import nullcontext
 import gc
+import os
 from pathlib import Path
 from time import perf_counter
 
@@ -224,6 +224,29 @@ def build_torch_magnetic_field(magnetic, geometry, device):
     )
     load_magnetic_field(magnetic_field, magnetic, periodicity=geometry["MAGNETIC_PERIODICITY"])
     return magnetic_field
+
+
+def _selected_warp_tracer():
+    method = os.environ.get("ILLIAD_SOL_METHOD", "torch")
+    if method == "torch":
+        return None
+    if method != "warp":
+        raise ValueError("ILLIAD_SOL_METHOD must be 'torch' or 'warp'")
+    try:
+        from . import tracer_warp
+    except ModuleNotFoundError as exc:
+        if exc.name != "warp":
+            raise
+        raise RuntimeError("Warp SOL requires the optional warp-lang package") from exc
+    return tracer_warp
+
+
+def build_sol_magnetic_field(magnetic, geometry, device):
+    """Assemble a field for the selected SOL implementation."""
+    warp_tracer = _selected_warp_tracer()
+    if warp_tracer is None:
+        return build_torch_magnetic_field(magnetic, geometry, device)
+    return warp_tracer.load_magnetic_grid({"MAGNETIC": magnetic, "GEOMETRY": geometry}, device=str(device))
 
 
 def minor_radius(points_xyz, major_radius):
@@ -590,7 +613,7 @@ def wall_intersections(
 
 
 class PlaneCrossingStore:
-    """Buffer GPU plane crossings and stream flushed blocks to a CPU sink."""
+    """Stream plane crossings from Torch buffers or Warp host blocks to a sink."""
 
     def __init__(self, n_planes, capacity, device, sink, dtype=torch.float64):
         if capacity <= 0:
@@ -599,18 +622,8 @@ class PlaneCrossingStore:
         self.capacity = capacity
         self.device = device
         self.sink = sink
-        self.xyz_buffer = torch.empty((capacity, 3), dtype=dtype, device=device)
-        self.plane_buffer = torch.empty(capacity, dtype=torch.int16, device=device)
-        self.fieldline_buffer = torch.empty(
-            capacity,
-            dtype=torch.int64,
-            device=device,
-        )
-        self.direction_buffer = torch.empty(
-            capacity,
-            dtype=torch.int8,
-            device=device,
-        )
+        self.dtype = dtype
+        self.xyz_buffer = None
         self.cursor = 0
         self.counts = np.zeros(n_planes, dtype=np.int64)
 
@@ -619,6 +632,11 @@ class PlaneCrossingStore:
         return int(self.counts.sum()) + self.cursor
 
     def append(self, xyz, plane_index, fieldline_id, source_direction):
+        if xyz.shape[0] and self.xyz_buffer is None:
+            self.xyz_buffer = torch.empty((self.capacity, 3), dtype=self.dtype, device=self.device)
+            self.plane_buffer = torch.empty(self.capacity, dtype=torch.int16, device=self.device)
+            self.fieldline_buffer = torch.empty(self.capacity, dtype=torch.int64, device=self.device)
+            self.direction_buffer = torch.empty(self.capacity, dtype=torch.int8, device=self.device)
         input_cursor = 0
         input_count = xyz.shape[0]
         while input_cursor < input_count:
@@ -639,11 +657,16 @@ class PlaneCrossingStore:
         if self.cursor == 0:
             return
 
-        xyz = self.xyz_buffer[: self.cursor].cpu().numpy()
-        plane = self.plane_buffer[: self.cursor].cpu().numpy()
-        fieldline_id = self.fieldline_buffer[: self.cursor].cpu().numpy()
-        source_direction = self.direction_buffer[: self.cursor].cpu().numpy()
+        self.append_host(
+            self.xyz_buffer[: self.cursor].cpu().numpy(),
+            self.plane_buffer[: self.cursor].cpu().numpy(),
+            self.fieldline_buffer[: self.cursor].cpu().numpy(),
+            self.direction_buffer[: self.cursor].cpu().numpy(),
+        )
+        self.cursor = 0
 
+    def append_host(self, xyz, plane, fieldline_id, source_direction):
+        """Group a bounded host block and pass it to the release crossing sink."""
         order = np.argsort(plane, kind="stable")
         xyz = xyz[order]
         plane = plane[order]
@@ -664,7 +687,6 @@ class PlaneCrossingStore:
                 source_direction[start:stop],
             )
             self.counts[plane_index] += count
-        self.cursor = 0
 
     def finish(self):
         self.flush()
@@ -992,6 +1014,15 @@ def integrate_directional_batch(
     }
 
 
+def _prepare_trace_batches(field, chunk_size, compile_chunks, integrator, minimum_field_magnitude, log):
+    warp_tracer = _selected_warp_tracer()
+    if warp_tracer is not None:
+        grid = warp_tracer.as_warp_grid(field)
+        return grid, grid.geometry.R0, grid.values.device.alias, warp_tracer.integrate_warp_batch, None
+    runner = StepChunkRunner(field, chunk_size, compile_chunks, integrator, minimum_field_magnitude, log)
+    return field, field.R0, field.B.device, integrate_directional_batch, runner
+
+
 def trace_connection_length_volume(
     seed_data,
     settings,
@@ -1009,7 +1040,10 @@ def trace_connection_length_volume(
     progress_refresh_steps,
     progress_interval_steps,
 ):
-    """Trace every seed in both directions in batched Torch integrations."""
+    """Trace every seed in both directions and stream raw crossing records."""
+    magnetic_field, major_radius, _, trace_batch, chunk_runner = _prepare_trace_batches(
+        magnetic_field, chunk_size, compile_chunks, integrator, minimum_field_magnitude, log,
+    )
     initial_conditions_rtp = seed_data["initial_conditions_rtp"]
     n_fieldlines = initial_conditions_rtp.shape[0]
     if n_fieldlines > np.iinfo(np.int32).max:
@@ -1018,9 +1052,9 @@ def trace_connection_length_volume(
     direction_column = np.concatenate( (np.zeros(n_fieldlines, dtype=np.int64), np.ones(n_fieldlines, dtype=np.int64)) )
     direction_sign = np.concatenate( (np.ones(n_fieldlines, dtype=np.float64), -np.ones(n_fieldlines, dtype=np.float64)) )
     directional_rtp = initial_conditions_rtp[fieldline_id]
-    directional_xyz = RTP_to_XYZ_many(directional_rtp, magnetic_field.R0)
+    directional_xyz = RTP_to_XYZ_many(directional_rtp, major_radius)
     directional_phi = directional_rtp[:, 2]
-    max_length = 2.0 * np.pi * magnetic_field.R0 * settings["SPINS"]
+    max_length = 2.0 * np.pi * major_radius * settings["SPINS"]
 
     direction_length = np.full((n_fieldlines, 2), np.nan)
     wall_xyz = np.full((n_fieldlines, 2, 3), np.nan)
@@ -1030,12 +1064,11 @@ def trace_connection_length_volume(
 
     directional_count = directional_xyz.shape[0]
     batch_count = int(np.ceil(directional_count / batch_size))
-    chunk_runner = StepChunkRunner(magnetic_field, chunk_size, compile_chunks, integrator, minimum_field_magnitude, log)
 
     trace_start = perf_counter()
     for batch_index, start in enumerate(range(0, directional_count, batch_size), start=1):
         stop = min(start + batch_size, directional_count)
-        result = integrate_directional_batch(
+        result = trace_batch(
             directional_xyz[start:stop],
             directional_phi[start:stop],
             fieldline_id[start:stop],
@@ -1070,9 +1103,9 @@ def trace_connection_length_volume(
     connection_length[~np.all(valid_trace, axis=1)] = np.nan
     wall_rtp = np.full_like(wall_xyz, np.nan)
     finite_wall = np.all(np.isfinite(wall_xyz), axis=-1)
-    wall_rtp[finite_wall] = XYZ_to_RTP_many(wall_xyz[finite_wall], magnetic_field.R0)
+    wall_rtp[finite_wall] = XYZ_to_RTP_many(wall_xyz[finite_wall], major_radius)
     trace_elapsed = perf_counter() - trace_start
-    log.info("ALL TORCH SOLVERS FINISHED IN %.3f seconds; captured %d crossings.", trace_elapsed, crossing_store.counts.sum())
+    log.info("SOL tracing finished in %.3f seconds; captured %d crossings.", trace_elapsed, crossing_store.counts.sum())
     return {
         "direction_length": direction_length,
         "connection_length": connection_length,
@@ -1110,21 +1143,16 @@ def trace_connection_length_volume_paired(
     progress_interval_steps,
 ):
     """Trace paired directions and resolve each bounded crossing spool."""
+    magnetic_field, major_radius, device, trace_batch, chunk_runner = _prepare_trace_batches(
+        magnetic_field, chunk_size, compile_chunks, integrator, minimum_field_magnitude, log,
+    )
     initial_conditions_rtp = seed_data["initial_conditions_rtp"]
     n_fieldlines = initial_conditions_rtp.shape[0]
     if n_fieldlines > np.iinfo(np.int32).max:
         raise ValueError("The fieldline count exceeds the int32 spool-ID range.")
-    max_length = 2.0 * np.pi * magnetic_field.R0 * settings["SPINS"]
+    max_length = 2.0 * np.pi * major_radius * settings["SPINS"]
     fieldlines_per_batch = max(1, batch_size // 2)
     batch_count = int(np.ceil(n_fieldlines / fieldlines_per_batch))
-    chunk_runner = StepChunkRunner(
-        magnetic_field,
-        chunk_size,
-        compile_chunks,
-        integrator,
-        minimum_field_magnitude,
-        log,
-    )
 
     direction_length = np.full((n_fieldlines, 2), np.nan)
     connection_length = np.full(n_fieldlines, np.nan)
@@ -1160,17 +1188,17 @@ def trace_connection_length_volume_paired(
         directional_rtp = initial_conditions_rtp[fieldline_id]
         directional_xyz = RTP_to_XYZ_many(
             directional_rtp,
-            magnetic_field.R0,
+            major_radius,
         )
         sink = sink_factory(batch_number)
         crossing_store = PlaneCrossingStore(
             settings["N_PLANES"],
             crossing_buffer_size,
-            magnetic_field.B.device,
+            device,
             sink,
         )
         try:
-            result = integrate_directional_batch(
+            result = trace_batch(
                 directional_xyz,
                 directional_rtp[:, 2],
                 fieldline_id,
@@ -1235,10 +1263,10 @@ def trace_connection_length_volume_paired(
     finite_wall = np.all(np.isfinite(wall_xyz), axis=-1)
     wall_rtp[finite_wall] = XYZ_to_RTP_many(
         wall_xyz[finite_wall],
-        magnetic_field.R0,
+        major_radius,
     )
     log.info(
-        "ALL PAIRED TORCH SOLVERS FINISHED IN %.3f seconds; processed %d "
+        "Paired SOL tracing finished in %.3f seconds; processed %d "
         "crossings through bounded batch spools.",
         perf_counter() - trace_start,
         total_crossings,
@@ -1342,7 +1370,7 @@ def save_torch_outputs(
         "connection_length"
     ]
     log.info(
-        "Saved %d raw Torch samples across %d toroidal planes: %s",
+        "Saved %d raw SOL samples across %d toroidal planes: %s",
         crossing_writer.counts.sum(),
         crossing_writer.n_planes,
         data_dir,
@@ -1743,7 +1771,12 @@ def validate_runtime_settings(params):
     ):
         raise ValueError("PLOT_MAX_SAMPLES must be null or a positive integer.")
 
-    plane_spacing = 2.0 * np.pi / params["N_PLANES"]
+    validate_crossing_step(step_size, major_radius, vessel_radius, params["N_PLANES"])
+
+
+def validate_crossing_step(step_size, major_radius, vessel_radius, n_planes):
+    """Require short steps for the release single-plane crossing reconstruction."""
+    plane_spacing = 2.0 * np.pi / n_planes
     conservative_limit = (
         0.5 * (major_radius - vessel_radius) * plane_spacing
     )

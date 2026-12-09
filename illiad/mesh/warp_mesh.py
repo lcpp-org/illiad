@@ -74,10 +74,15 @@ def _wrap_angle(angle: wp.float64):
 
 
 @wp.func
-def xyz_to_rtp(x: wp.vec3d, R0: wp.float64):
+def xyz_to_rtp(x: wp.vec3d, R0: wp.float64, expanded_radius: bool = False):
     """Return (minor radius, outboard-to-up theta, clockwise phi)."""
-    dR = wp.length(wp.vec2d(x[0], x[1])) - R0
+    R = wp.length(wp.vec2d(x[0], x[1]))
+    dR = R - R0
     r = wp.length(wp.vec2d(dR, x[2]))
+    if expanded_radius:
+        # The fixed-step SOL sampler uses this form to select its radial cell.
+        r2 = x[0] * x[0] + x[1] * x[1] + x[2] * x[2] + R0 * R0 - wp.float64(2.0) * R0 * R
+        r = wp.sqrt(wp.max(r2, wp.float64(0.0)))
     theta = wp.float64(0.0)
     if r > wp.float64(0.0):
         theta = _wrap_angle(wp.atan2(x[2], dR))
@@ -101,13 +106,15 @@ def rotate_z(v: wp.vec3d, angle: wp.float64):
 
 
 @wp.func
-def get_weights(g: GridGeometry, rtp: wp.vec3d, clamp_exterior: bool = False):
+def get_weights(g: GridGeometry, rtp: wp.vec3d, clamp_exterior: bool = False,
+                remainder_at_wall: bool = False):
     """Eight opposing subcell volumes, with the radial index changing fastest.
 
     Pass a nonnegative minor radius. Theta is zero on the axis. At the wall
     the last radial cell has a full upper fraction. Beyond the wall, keep the
     radial remainder in that cell for NumPy/SOL trial steps, or select the
-    TorchMesh outer-node rule with clamp_exterior=True.
+    TorchMesh outer-node rule with clamp_exterior=True. Fixed-step SOL retains
+    the radial remainder at the wall itself.
     """
     zero = wp.float64(0.0)
     half = wp.float64(0.5)
@@ -124,7 +131,7 @@ def get_weights(g: GridGeometry, rtp: wp.vec3d, clamp_exterior: bool = False):
     if r < g.a:
         ir = wp.min(int(wp.floor(r / g.dr)), g.nr - 2)
         er = wp.clamp(r - wp.float64(ir) * g.dr, zero, g.dr)
-    elif r > g.a and not clamp_exterior:
+    elif not clamp_exterior and (r > g.a or remainder_at_wall):
         er = r % g.dr
 
     it = wp.min(int(wp.floor(theta / g.dtheta)), g.ntheta - 1)
@@ -269,6 +276,20 @@ def make_grid(values, *, R0, a, periods, device, addend=(0.0, 0.0, 0.0)):
     grid.geometry = _geometry(values.shape[:3], R0, a, periods)
     grid.values = _upload(values, wp.vec3d, device)
     grid.addend = wp.vec3d(*addend)
+    return grid
+
+
+def torch_grid_view(mesh):
+    """Expose an assembled TorchMesh to Warp without copying its vectors."""
+    period = tuple(mesh.periodicity)
+    if len(period) != 3 or period[:2] != (0, 1) or period[2] < 1:
+        raise ValueError("Warp magnetic grids require periodicity [0, 1, P] with P >= 1")
+    wp.init()
+    grid = VectorGrid()
+    grid.geometry = _geometry(mesh.B.shape[:3], mesh.R0, mesh.a, period[2])
+    grid.values = wp.from_torch(mesh.B, dtype=wp.vec3d, requires_grad=False)
+    if mesh.errField:
+        grid.addend = wp.vec3d(*mesh.err_adder.cpu().numpy())
     return grid
 
 
