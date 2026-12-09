@@ -160,23 +160,39 @@ def _write_products(paths, history, ids, dt, mass, field, log, launch_temperatur
             "TRACE_SAMPLING_FILE": "trace_sampling.npz"}
 
 
-def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
+def run_ion_transport(resolved: ResolvedConfig, *, rerun=False, method="torch"):
     """Run a resolved ion transport configuration and return its published results."""
     paths = resolved.paths
     if paths.stage != StageType.ION_TRANSPORT:
         raise ValueError("run_ion_transport requires an ion-transport configuration")
     _check_stage_directory(paths, rerun)
     config = resolved.configuration
+    collisions = config["COLLISIONS"]
+    collision_options = dict(ion_neutral_collisions=collisions["ION_NEUTRAL"],
+                             ion_ion_collisions=collisions["ION_ION"])
+    if method not in ("torch", "warp"):
+        raise ValueError("ILLIAD_BORIS_METHOD must be 'torch' or 'warp'")
+    if method == "warp":
+        try:
+            from .. import boris_warp
+        except ModuleNotFoundError as exc:
+            if exc.name != "warp":
+                raise
+            raise RuntimeError("Warp Boris requires the optional warp-lang package") from exc
+        boris_warp.require_collisionless(**collision_options)
+
     magnetic, profile = paths.ancestors
     started = perf_counter()
     print(f"Loading magnetic and plasma fields for {paths.directory}", flush=True)
     field = load_field(config, paths.directory, mesh_type=TorchMesh)
     electric, density = _plasma_fields(paths, config, field)
+    if method == "warp":
+        warp_fields = boris_warp.prepare_grids(field, electric)
     sampling, tracking = config["SAMPLING"], config["TRACKING"]
     launch_index = sampling["LAUNCH_SURFACE_INDEX"]
     surfaces = _launch_surfaces(magnetic, sampling["PHI_DEG"], launch_index)
     ion, plasma = config["ION"], config["PLASMA"]
-    integration, collisions = config["INTEGRATION"], config["COLLISIONS"]
+    integration = config["INTEGRATION"]
     lcfs = config["FLUX"]["LCFS_INDEX"]
     ids = tracked_indices(sampling, tracking)
 
@@ -190,7 +206,7 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
         log.info("Scaling normalized E = -grad(psi) [1/m] by %g V (%s)",
                  plasma["PLASMA_POTENTIAL"], plasma["POTENTIAL_SOURCE"])
         device = field.B.device
-        log.info("Torch %s on %s; preflight %.3f s", torch.__version__,
+        log.info("Boris method %s, Torch %s on %s; preflight %.3f s", method, torch.__version__,
                  torch.cuda.get_device_name(device) if device.type == "cuda" else device, perf_counter()-started)
         status(log, f"Generating {sampling['N_PARTICLES']} ions on {sampling['N_EMITTERS']} emitters at surface {launch_index}")
         launch_plots = paths.plots / "launch"
@@ -214,9 +230,12 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
                              m_gas_amu=plasma["BACKGROUND_MASS_AMU"],
                              Z_b=plasma["BACKGROUND_ION_CHARGE_NUM"], max_time_levels=integration["MAX_TIME_LEVELS"])
         status(log, f"Running Boris on {device}, tracking {len(ids)} ions")
-        history = solver.integrate(ions, field, electric, density, ids, tracking["STRIDE"],
-                                   ion_neutral_collisions=collisions["ION_NEUTRAL"], ion_ion_collisions=collisions["ION_ION"],
-                                   max_saved_levels=tracking["MAX_SAVED_LEVELS"])
+        history_options = dict(trace_IDs=ids, trace_stride=tracking["STRIDE"],
+                               max_saved_levels=tracking["MAX_SAVED_LEVELS"], **collision_options)
+        if method == "warp":
+            history = boris_warp.integrate_warp(solver, ions, *warp_fields, **history_options)
+        else:
+            history = solver.integrate(ions, field, electric, density, **history_options)
         status(log, "Processing wall impacts and trajectories")
         results = _write_products(paths, history, ids, integration["DT"], ions[0].mass, field, log, ion["INITIAL_TEMP_EV"])
         results.update(SELECTED_LCFS_INDEX=lcfs, LAUNCH_SURFACE_INDEX=launch_index,
@@ -224,7 +243,7 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
                        N_TRACKED=len(ids), COLLISIONS=collisions, PLASMA_POTENTIAL=plasma["PLASMA_POTENTIAL"],
                        POTENTIAL_SOURCE=plasma["POTENTIAL_SOURCE"], ELECTRIC_FIELD_UNITS="1/m",
                        ELECTRIC_FIELD_CONVENTION="-grad(psi)",
-                       ELECTRIC_FIELD_MULTIPLIER_V=plasma["PLASMA_POTENTIAL"], DEVICE=str(device))
+                       ELECTRIC_FIELD_MULTIPLIER_V=plasma["PLASMA_POTENTIAL"], DEVICE=str(device), BORIS_METHOD=method)
         log.info("Results %s\nData %s\nPlots %s", results, paths.data, paths.plots)
         attempt.mark_complete(results)
     print(f"Completed {paths.directory} ({results['N_WALL_IMPACTS']} wall impacts, "
