@@ -3,9 +3,7 @@
 import math
 
 import numpy as np
-import torch
 
-from illiad.utilities import coordtrans
 from illiad.utilities.coordtrans import RTP_to_XYZ_many, XYZ_to_RTP, XYZ_to_RTP_many
 
 
@@ -42,10 +40,3 @@ def test_xyz_to_rtp_round_trips_interior_positions_and_wraps_angles():
     expected[..., 1:] %= 2 * np.pi
     np.testing.assert_allclose(batch, expected, rtol=0, atol=4e-15)
     np.testing.assert_allclose(RTP_to_XYZ_many(batch), xyz, rtol=0, atol=4e-16)
-
-
-def test_torch_transform_respects_an_explicit_device(monkeypatch):
-    # A meta tensor makes the override observable even in the CPU-only suite.
-    monkeypatch.setattr(coordtrans, "device", torch.device("meta"))
-    converted = coordtrans.XYZ_to_RTP2([[0.8, 0.02, 0.01]])
-    assert converted.device.type == "meta"

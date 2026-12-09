@@ -9,7 +9,6 @@ from .crossings import (
 )
 from .tracer import (
     build_sol_magnetic_field,
-    build_torch_magnetic_field,
     load_lcfs_boundary,
     minimum_boundary_distance,
     resolve_device,
@@ -22,7 +21,6 @@ __all__ = [
     "ShardedPlaneCrossingSource",
     "stitching",
     "build_sol_magnetic_field",
-    "build_torch_magnetic_field",
     "load_lcfs_boundary",
     "minimum_boundary_distance",
     "resolve_device",

@@ -272,7 +272,7 @@ class FluxInterpolator:
 
         phase = "fitting source samples"
         try:
-            # SciPy uses the same kernel-dependent default polynomial degree as torchrbf.
+            # Leave the polynomial degree at SciPy's kernel-dependent default.
             interpolation = RBFInterpolator(
                 source_points,
                 source_values,

@@ -39,7 +39,7 @@ earlier releases.
   rotational transform.
 - Integrate toroidal flux and interpolate normalized interior profiles with
   independent 2-D or periodically wrapped local 3-D RBF fits.
-- Trace open SOL field lines on CPU or CUDA with the PyTorch-backed
+- Trace open SOL field lines on CPU or CUDA with the Warp
   functions in `illiad.sol.tracer`, retaining compact plane-sorted crossing data, and regularize
   saved crossings onto the package-standard scalar-field mesh.
 - Generate a Cartesian electric field from either a newly interpolated flux
@@ -56,7 +56,7 @@ earlier releases.
 - `illiad/sol/`: numerical routines for SOL tracing, connection-length regularization,
   density and potential profiles, and LCFS geometry.
 - `illiad/flux/`: flux calculation, interpolation, and gradient analyses.
-- `illiad/mesh/`: NumPy-backed `Mesh` and PyTorch-backed `TorchMesh` classes.
+- `illiad/mesh/`: NumPy-backed `Mesh` and native Warp grids.
 - `illiad/fieldsolver.py`: Biot–Savart field calculation from coil geometry.
 - `illiad/`: Poincare, Boris, collision, particle, and plotting code.
 - `misc_scripts/`: source-only research and plotting scripts. They are not
@@ -73,33 +73,18 @@ Release artifact contents are summarized in
 
 ## Requirements and Installation
 
-Python 3.13 with PyTorch 2.11.0 is the recommended, tested environment.
-Both the CPU and CUDA 12.8 PyTorch builds were tested. The minimum package
-requirements are Python 3.11 and PyTorch 2.0.
+Use Python 3.11 or newer. CI uses Python 3.13. The package installs Warp
+alongside NumPy, SciPy, Matplotlib, and tqdm. Warp runs on the CPU and can
+use a supported NVIDIA GPU with a compatible driver.
 
-Clone the v2.0 release branch and create a virtual environment in the checkout.
+Clone the Warp feature branch and create a virtual environment in the checkout.
 
 ```bash
-git clone --branch release/2.0 https://github.com/lcpp-org/illiad.git
+git clone --branch feature/warp https://github.com/lcpp-org/illiad.git
 cd illiad
 python3.13 -m venv .venv
 source .venv/bin/activate
 ```
-
-Install one PyTorch build. For CPU-only runs, use the CPU build.
-
-```bash
-python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
-```
-
-For a supported NVIDIA GPU with a compatible driver, use the CUDA 12.8 build.
-
-```bash
-python -m pip install --index-url https://download.pytorch.org/whl/cu128 torch==2.11.0
-```
-
-The prebuilt CUDA distribution supplies its runtime libraries. A separately
-installed CUDA toolkit is generally unnecessary.
 
 Install ILLIAD from the repository root. The base installation provides the
 numerical commands and static figures.
@@ -130,12 +115,10 @@ setup and package installation were verified on a login node. CUDA execution
 on a GPU compute node remains unverified. Keep the checkout and production
 environment on persistent project storage because scratch storage can be purged.
 If `type -a python` lists a shell alias first, remove it with `unalias python`
-before creating the environment. From the checkout, load the cluster's default
-Python and CUDA modules.
+before creating the environment. From the checkout, load the cluster's Python module.
 
 ```bash
 module load python/3.13.2
-module load cuda/12.8
 
 unset PYTHONPATH PYTHONHOME
 export PYTHONNOUSERSITE=1
@@ -154,17 +137,16 @@ python --version
 python -m pip --version
 ```
 
-Continue with the PyTorch and ILLIAD installation commands above.
+Continue with the ILLIAD installation command above.
 
 Load the same modules, apply the same environment variable settings, and
 activate the existing virtual environment in each Slurm batch job. For CUDA,
 run the checks below in a GPU allocation. CUDA availability is unnecessary on
-the login node. On the allocated node, the CUDA build should report runtime
-version `12.8` and availability `True`.
+the login node. On the allocated node, Warp should list the visible GPU.
 
 ```bash
 nvidia-smi
-python -c 'import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())'
+python -c 'import warp as wp; print(wp.get_devices())'
 ```
 
 ### Verify the installation
@@ -200,8 +182,7 @@ python -m pip check
 ```
 
 If you use extras, repeat the corresponding install command above in place of
-`python -m pip install .`. Pip keeps the installed PyTorch build as long as it
-satisfies the package requirements. See the [contributor guide](CONTRIBUTING.md#running-the-tests)
+`python -m pip install .`. See the [contributor guide](CONTRIBUTING.md#running-the-tests)
 for development setup and tests.
 
 ## Commands
@@ -244,7 +225,7 @@ inputs. The preferred Python imports include:
 ```python
 from illiad.config import resolve_config
 from illiad.stages import StagePaths
-from illiad.mesh import Mesh, TorchMesh, load_field
+from illiad.mesh import Mesh, load_field
 from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
 from illiad.sol.tracer import trace_connection_length_volume
 ```
@@ -365,7 +346,7 @@ Background charge states above one require an explicit `PLASMA.PLASMA_POTENTIAL`
 
 Plasma fields span the full torus on the magnetic mesh nodes. Each enabled collision operator runs once
 per timestep between the two frequency-corrected magnetic half-rotations.
-Choose `INTEGRATION.DT` to resolve both gyromotion and collisions. PyTorch
+Choose `INTEGRATION.DT` to resolve both gyromotion and collisions. Warp
 uses CUDA when available and otherwise runs on CPU.
 See the [transport I/O contract](docs/IO_ARCHITECTURE.md#ion-transport) for grid
 definitions, tracking times and output arrays.

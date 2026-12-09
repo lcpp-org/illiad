@@ -126,14 +126,12 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, Bfield, genNormals
                 output_ind[i] = np.array([output_ind_geo[i][1], output_ind_geo[i][0], output_ind_geo[i][2]])
                 output_ind_XYZ[i] = RTP_to_XYZ(output_ind[i], Bfield.R0)
             if genNormals:
-                # The reference E-field queries round launch coordinates to float32.
+                # Round the E-field query coordinates to the established launch precision.
                 points = output_ind_XYZ.astype(np.float32)
                 if callable(Efield):
                     vectors = Efield(points)
                 else:
-                    vectors = Efield.interpField(points, Cart=True).T
-                    if hasattr(vectors, "cpu"):
-                        vectors = vectors.cpu().numpy()
+                    vectors = np.asarray(Efield.interpField(points, Cart=True)).T
                 lengths = np.linalg.norm(vectors, axis=1)
                 valid = np.isfinite(lengths) & (lengths > 0)
                 output_ind_normal[valid] = vectors[valid] / lengths[valid, None]

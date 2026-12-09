@@ -7,13 +7,10 @@ crossing. The retained raw output stores canonical RTP crossings plus
 field-line IDs in append-only plane shards; per-crossing values are resolved
 from compact field-line metadata.
 
-Both tracing implementations share seed preparation, crossing sinks, output,
-and plots.
+Raw and paired tracing share seed preparation, output, and plots.
 """
 
-from contextlib import nullcontext
 import gc
-import os
 from pathlib import Path
 from time import perf_counter
 
@@ -25,7 +22,16 @@ import numpy as np
 from scipy.interpolate import splev, splprep
 from scipy.spatial import cKDTree
 from tqdm import tqdm
-from tqdm.contrib.logging import logging_redirect_tqdm
+import warp as wp
+
+from ..mesh.warp_mesh import (
+    VectorGrid,
+    get_weights,
+    interpolate_vector,
+    load_magnetic_grid,
+    minor_radius,
+    xyz_to_rtp,
+)
 
 from illiad.poincare_io import load_plane, plane_index_at_angle, plane_path
 from illiad.utilities.coordtrans import RTP_to_XYZ_many, XYZ_to_RTP_many
@@ -36,6 +42,11 @@ from .crossings import (
     TRACE_VESSEL_RADIUS_FILENAME,
     ShardedPlaneCrossingSource,
 )
+
+
+# Preserve the release radial cell selection near the wall and keep nested loops intact.
+wp.set_module_options({"max_unroll": 0, "fuse_fp": False, "enable_backward": False})
+_TAU = wp.constant(wp.float64(2.0 * np.pi))
 
 
 LCFS_SPLINE_SMOOTHING = 1.0e-5
@@ -191,509 +202,35 @@ def make_seed_initial_conditions(
 
 
 def resolve_device(requested):
-    """Resolve a device for the selected SOL implementation."""
-    if requested not in ("auto", "cuda", "cpu"):
-        raise ValueError('DEVICE must be one of "auto", "cuda", or "cpu".')
-    if _selected_warp_tracer() is not None:
-        import warp as wp
-
-        if requested == "auto":
-            return wp.get_preferred_device()
-        if requested == "cuda" and not wp.is_cuda_available():
-            raise RuntimeError("CUDA was requested, but Warp found no CUDA device.")
-        return wp.get_device(requested)
-
-    import torch
-
-    from illiad.mesh import torch_mesh as torch_mesh_module
-    from illiad.utilities import coordtrans as coordtrans_module
-
+    """Select a Warp device for SOL tracing."""
     if requested == "auto":
-        selected = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    elif requested == "cuda":
-        if not torch.cuda.is_available():
-            raise RuntimeError("CUDA was requested, but torch.cuda.is_available() is False.")
-        selected = torch.device("cuda")
-    else:
-        selected = torch.device("cpu")
-
-    # TorchMesh and XYZ_to_RTP2 use module-level device selectors. Updating
-    # both keeps an explicit --device choice internally consistent.
-    torch_mesh_module.device = selected
-    coordtrans_module.device = selected
-    return selected
-
-
-def build_torch_magnetic_field(magnetic, geometry, device):
-    """Build the configured magnetic field on the selected Torch device."""
-    from illiad.mesh import load_magnetic_field, torch_mesh as torch_mesh_module
-    from illiad.utilities import coordtrans as coordtrans_module
-
-    torch_mesh_module.device = device
-    coordtrans_module.device = device
-    magnetic_field = torch_mesh_module.TorchMesh(
-        R0=geometry["RMAJOR_M"],
-        a=geometry["RMINOR_M"],
-    )
-    load_magnetic_field(magnetic_field, magnetic, periodicity=geometry["MAGNETIC_PERIODICITY"])
-    return magnetic_field
-
-
-def _selected_warp_tracer():
-    method = os.environ.get("ILLIAD_SOL_METHOD", "torch")
-    if method == "torch":
-        return None
-    if method != "warp":
-        raise ValueError("ILLIAD_SOL_METHOD must be 'torch' or 'warp'")
-    from . import tracer_warp
-
-    return tracer_warp
+        return wp.get_preferred_device()
+    if requested == "cuda" and not wp.is_cuda_available():
+        raise RuntimeError("CUDA was requested, but Warp found no CUDA device.")
+    if requested not in ("cuda", "cpu"):
+        raise ValueError('DEVICE must be one of "auto", "cuda", or "cpu".')
+    return wp.get_device(requested)
 
 
 def build_sol_magnetic_field(magnetic, geometry, device):
-    """Assemble a field for the selected SOL implementation."""
-    warp_tracer = _selected_warp_tracer()
-    if warp_tracer is None:
-        return build_torch_magnetic_field(magnetic, geometry, device)
-    return warp_tracer.load_magnetic_grid({"MAGNETIC": magnetic, "GEOMETRY": geometry}, device=str(device))
-
-
-def minor_radius(points_xyz, major_radius):
-    import torch
-
-    cylindrical_radius = torch.linalg.vector_norm(points_xyz[..., :2], dim=-1)
-    return torch.sqrt((cylindrical_radius - major_radius) ** 2 + points_xyz[..., 2] ** 2)
-
-
-def wrapped_phi(points_xyz):
-    import torch
-
-    phi = -torch.atan2(points_xyz[..., 1], points_xyz[..., 0])
-    return torch.remainder(phi, 2.0 * torch.pi)
-
-
-def compile_safe_weights(magnetic_field, positions):
-    """Reproduce ``TorchMesh.get_weights`` with compile-safe tensor shapes."""
-    import torch
-
-    x, y, z = positions.unbind(dim=1)
-    cylindrical_radius = torch.sqrt(x * x + y * y)
-    radius = torch.sqrt(x * x + y * y + z * z + magnetic_field.R0 * magnetic_field.R0 - 2.0 * magnetic_field.R0 * cylindrical_radius)
-    theta = torch.remainder(torch.atan2(z, cylindrical_radius - magnetic_field.R0), 2.0 * torch.pi)
-    phi = torch.remainder(-torch.atan2(y, x), 2.0 * torch.pi)
-
-    theta_local = torch.remainder(theta, magnetic_field.theta_max)
-    phi_local = torch.remainder(phi, magnetic_field.phi_max)
-    phi_period = torch.div(phi, magnetic_field.phi_max, rounding_mode="floor")
-    radius_index = torch.where(radius >= magnetic_field.r_max, magnetic_field.nr - 2, torch.div(radius, magnetic_field.dr, rounding_mode="floor"))
-    radius_element = torch.remainder(radius, magnetic_field.dr)
-    theta_index = torch.div(theta_local, magnetic_field.dtheta, rounding_mode="floor")
-    theta_element = torch.remainder(theta_local, magnetic_field.dtheta)
-    phi_index = torch.div(phi_local, magnetic_field.dphi, rounding_mode="floor")
-    phi_element = torch.remainder(phi_local, magnetic_field.dphi)
-
-    radius_low = radius_index * magnetic_field.dr
-    theta_low = (theta_index + 1.0) * magnetic_field.dtheta
-    inverse_radius_element = magnetic_field.dr - radius_element
-    inverse_theta_element = magnetic_field.dtheta - theta_element
-    inverse_phi_element = magnetic_field.dphi - phi_element
-    radius_low_element = (radius_low + 0.5 * radius_element) * radius_element
-    radius_inverse_element = (radius + 0.5 * inverse_radius_element) * inverse_radius_element
-
-    low_theta_factor = magnetic_field.R0 + radius_low * torch.cos(theta_low)
-    high_theta_factor = magnetic_field.R0 + radius * torch.cos(theta_low)
-    low_local_factor = magnetic_field.R0 + radius_low * torch.cos(theta)
-    high_local_factor = magnetic_field.R0 + radius * torch.cos(theta)
-    weights = torch.stack(
-        (
-            low_theta_factor * radius_low_element * theta_element * phi_element,
-            high_theta_factor * radius_inverse_element * theta_element * phi_element,
-            low_local_factor * radius_low_element * inverse_theta_element * phi_element,
-            high_local_factor * radius_inverse_element * inverse_theta_element * phi_element,
-            low_theta_factor * radius_low_element * theta_element * inverse_phi_element,
-            high_theta_factor * radius_inverse_element * theta_element * inverse_phi_element,
-            low_local_factor * radius_low_element * inverse_theta_element * inverse_phi_element,
-            high_local_factor * radius_inverse_element * inverse_theta_element * inverse_phi_element,
-        )
-    )
-
-    radius_high = (radius_index + 1).to(torch.int32)
-    radius_low_index = radius_index.to(torch.int32)
-    theta_high = theta_index.to(torch.int32)
-    theta_low_index = (theta_index - 1).to(torch.int32)
-    phi_high = phi_index.to(torch.int32)
-    phi_low = (phi_index - 1).to(torch.int32)
-    corner_indices = torch.stack(
-        (
-            torch.stack(
-                (
-                    radius_high,
-                    radius_low_index,
-                    radius_high,
-                    radius_low_index,
-                    radius_high,
-                    radius_low_index,
-                    radius_high,
-                    radius_low_index,
-                )
-            ),
-            torch.stack(
-                (
-                    theta_high,
-                    theta_high,
-                    theta_low_index,
-                    theta_low_index,
-                    theta_high,
-                    theta_high,
-                    theta_low_index,
-                    theta_low_index,
-                )
-            ),
-            torch.stack(
-                (
-                    phi_high,
-                    phi_high,
-                    phi_high,
-                    phi_high,
-                    phi_low,
-                    phi_low,
-                    phi_low,
-                    phi_low,
-                )
-            ),
-        )
-    )
-    return weights, corner_indices, phi_period
-
-
-def compile_safe_interp_field(magnetic_field, positions):
-    """Evaluate ``TorchMesh`` without data-dependent Python branches."""
-    import torch
-
-    weights, corner_indices, phi_period = compile_safe_weights(magnetic_field, positions)
-    phi_high = corner_indices[2, 0]
-    corner_vectors = torch.movedim(magnetic_field.B[corner_indices[0], corner_indices[1], corner_indices[2],], -1, 1)
-
-    lower = corner_vectors[4:]
-    cos_phi = torch.cos(magnetic_field.phi_max)
-    sin_phi = torch.sin(magnetic_field.phi_max)
-    rotated_lower = torch.stack(
-        (
-            cos_phi * lower[:, 0] - sin_phi * lower[:, 1],
-            sin_phi * lower[:, 0] + cos_phi * lower[:, 1],
-            lower[:, 2],
-        ),
-        dim=1,
-    )
-    corner_vectors = torch.cat(
-        (
-            corner_vectors[:4],
-            torch.where(
-                (phi_high == 0)[None, None, :],
-                rotated_lower,
-                lower,
-            ),
-        ),
-        dim=0,
-    )
-
-    total_volume = weights.sum(dim=0)
-    vectors = ((corner_vectors * weights[:, None]).sum(dim=0) / total_volume[None, :])
-
-    phi_rotation = -phi_period * magnetic_field.phi_max
-    cos_rotation = torch.cos(phi_rotation)
-    sin_rotation = torch.sin(phi_rotation)
-    vectors = torch.stack(
-        (
-            cos_rotation * vectors[0] - sin_rotation * vectors[1],
-            sin_rotation * vectors[0] + cos_rotation * vectors[1],
-            vectors[2],
-        ),
-        dim=0,
-    )
-    if magnetic_field.errField:
-        vectors = vectors + magnetic_field.err_adder[:, None]
-    return vectors
-
-
-def normalized_field_direction(
-    magnetic_field,
-    positions,
-    direction_sign,
-    minimum_field_magnitude,
-):
-    """Evaluate batched +/- B/|B| and identify invalid field samples."""
-    import torch
-
-    field_vectors = compile_safe_interp_field(
-        magnetic_field,
-        positions,
-    ).transpose(0, 1)
-    field_magnitude = torch.linalg.vector_norm(field_vectors, dim=1)
-    valid = (
-        torch.all(torch.isfinite(field_vectors), dim=1)
-        & torch.isfinite(field_magnitude)
-        & (field_magnitude > minimum_field_magnitude)
-    )
-    safe_magnitude = torch.where(
-        valid,
-        field_magnitude,
-        torch.ones_like(field_magnitude),
-    )
-    derivative = (
-        field_vectors / safe_magnitude[:, None] * direction_sign[:, None]
-    )
-    derivative = torch.where(valid[:, None], derivative, 0.0)
-    return derivative, valid
-
-
-def fieldline_step(
-    magnetic_field,
-    positions,
-    direction_sign,
-    step_size,
-    integrator,
-    minimum_field_magnitude,
-):
-    """Advance a batch by one fixed path-length step."""
-    import torch
-
-    if integrator == "midpoint":
-        k1, valid1 = normalized_field_direction(
-            magnetic_field,
-            positions,
-            direction_sign,
-            minimum_field_magnitude,
-        )
-        k2, valid2 = normalized_field_direction(
-            magnetic_field,
-            positions + 0.5 * step_size * k1,
-            direction_sign,
-            minimum_field_magnitude,
-        )
-        next_positions = positions + step_size * k2
-        valid = valid1 & valid2
-    elif integrator == "rk4":
-        k1, valid1 = normalized_field_direction(
-            magnetic_field,
-            positions,
-            direction_sign,
-            minimum_field_magnitude,
-        )
-        k2, valid2 = normalized_field_direction(
-            magnetic_field,
-            positions + 0.5 * step_size * k1,
-            direction_sign,
-            minimum_field_magnitude,
-        )
-        k3, valid3 = normalized_field_direction(
-            magnetic_field,
-            positions + 0.5 * step_size * k2,
-            direction_sign,
-            minimum_field_magnitude,
-        )
-        k4, valid4 = normalized_field_direction(
-            magnetic_field,
-            positions + step_size * k3,
-            direction_sign,
-            minimum_field_magnitude,
-        )
-        next_positions = positions + (step_size / 6.0) * (
-            k1 + 2.0 * k2 + 2.0 * k3 + k4
-        )
-        valid = valid1 & valid2 & valid3 & valid4
-    else:
-        raise ValueError('INTEGRATOR must be either "rk4" or "midpoint".')
-
-    valid &= torch.all(torch.isfinite(next_positions), dim=1)
-    return next_positions, valid
-
-
-def make_step_chunk_function(
-    magnetic_field,
-    chunk_size,
-    integrator,
-    minimum_field_magnitude,
-):
-    """Create a fixed-size stepping kernel for execution between host checks."""
-    import torch
-
-    def step_chunk(positions, direction_sign, step_sizes):
-        current = positions
-        alive = torch.ones(
-            positions.shape[0],
-            dtype=torch.bool,
-            device=positions.device,
-        )
-        starts = []
-        candidates = []
-        valid_segments = []
-        wall_hits = []
-        invalid_segments = []
-
-        for local_step in range(chunk_size):
-            step_size = step_sizes[local_step]
-            enabled = step_size > 0.0
-            start = current
-            candidate, field_valid = fieldline_step(
-                magnetic_field,
-                start,
-                direction_sign,
-                step_size,
-                integrator,
-                minimum_field_magnitude,
-            )
-            evaluated = alive & enabled
-            segment_valid = evaluated & field_valid
-            invalid = evaluated & ~field_valid
-            hit_wall = segment_valid & (
-                minor_radius(candidate, magnetic_field.R0) >= magnetic_field.a
-            )
-            survives = segment_valid & ~hit_wall
-            current = torch.where(survives[:, None], candidate, current)
-            alive = torch.where(enabled, survives, alive)
-
-            starts.append(start)
-            candidates.append(candidate)
-            valid_segments.append(segment_valid)
-            wall_hits.append(hit_wall)
-            invalid_segments.append(invalid)
-
-        return (
-            torch.stack(starts),
-            torch.stack(candidates),
-            torch.stack(valid_segments),
-            torch.stack(wall_hits),
-            torch.stack(invalid_segments),
-            current,
-            alive,
-        )
-
-    return step_chunk
-
-
-class StepChunkRunner:
-    """Compile a chunk kernel when possible and fall back cleanly to eager."""
-
-    def __init__(
-        self,
-        magnetic_field,
-        chunk_size,
-        compile_chunks,
-        integrator,
-        minimum_field_magnitude,
-        log,
-    ):
-        import torch
-
-        self.eager = make_step_chunk_function(
-            magnetic_field,
-            chunk_size,
-            integrator,
-            minimum_field_magnitude,
-        )
-        self.function = self.eager
-        self.compiled = False
-        self.log = log
-        if compile_chunks and magnetic_field.B.device.type == "cuda":
-            self.function = torch.compile(
-                self.eager,
-                dynamic=True,
-                fullgraph=True,
-            )
-            self.compiled = True
-
-    def __call__(self, positions, direction_sign, step_sizes):
-        try:
-            return self.function(positions, direction_sign, step_sizes)
-        except Exception as exc:
-            if not self.compiled:
-                raise
-            self.log.warning("Compiled step chunks are unavailable; falling back to eager "
-                "chunk execution: %s", exc)
-            self.function = self.eager
-            self.compiled = False
-            return self.function(positions, direction_sign, step_sizes)
-
-
-def wall_intersections(
-    start_xyz,
-    stop_xyz,
-    major_radius,
-    vessel_radius,
-    bisection_steps,
-):
-    """Refine line-segment wall intersections with batched bisection."""
-    import torch
-
-    low = torch.zeros(start_xyz.shape[0], dtype=start_xyz.dtype, device=start_xyz.device)
-    high = torch.ones_like(low)
-    segment = stop_xyz - start_xyz
-    for _ in range(bisection_steps):
-        middle = 0.5 * (low + high)
-        middle_xyz = start_xyz + middle[:, None] * segment
-        middle_inside = minor_radius(middle_xyz, major_radius) < vessel_radius
-        low = torch.where(middle_inside, middle, low)
-        high = torch.where(middle_inside, high, middle)
-    intersections = start_xyz + high[:, None] * segment
-    return intersections, high
+    """Assemble calibrated magnetic bases and upload the native SOL field."""
+    return load_magnetic_grid({"MAGNETIC": magnetic, "GEOMETRY": geometry}, device=device)
 
 
 class PlaneCrossingStore:
-    """Stream plane crossings from Torch buffers or Warp host blocks to a sink."""
+    """Group bounded host blocks of plane crossings for a sink."""
 
-    def __init__(self, n_planes, capacity, device, sink, dtype=None):
+    def __init__(self, n_planes, capacity, sink):
         if capacity <= 0:
             raise ValueError("CROSSING_BUFFER_SIZE must be positive.")
         self.n_planes = n_planes
         self.capacity = capacity
-        self.device = device
         self.sink = sink
-        self.dtype = dtype
-        self.xyz_buffer = None
-        self.cursor = 0
         self.counts = np.zeros(n_planes, dtype=np.int64)
 
     @property
     def count(self):
-        return int(self.counts.sum()) + self.cursor
-
-    def append(self, xyz, plane_index, fieldline_id, source_direction):
-        if xyz.shape[0] and self.xyz_buffer is None:
-            import torch
-
-            dtype = torch.float64 if self.dtype is None else self.dtype
-            self.xyz_buffer = torch.empty((self.capacity, 3), dtype=dtype, device=self.device)
-            self.plane_buffer = torch.empty(self.capacity, dtype=torch.int16, device=self.device)
-            self.fieldline_buffer = torch.empty(self.capacity, dtype=torch.int64, device=self.device)
-            self.direction_buffer = torch.empty(self.capacity, dtype=torch.int8, device=self.device)
-        input_cursor = 0
-        input_count = xyz.shape[0]
-        while input_cursor < input_count:
-            available = self.capacity - self.cursor
-            take = min(available, input_count - input_cursor)
-            target = slice(self.cursor, self.cursor + take)
-            source = slice(input_cursor, input_cursor + take)
-            self.xyz_buffer[target] = xyz[source]
-            self.plane_buffer[target] = plane_index[source]
-            self.fieldline_buffer[target] = fieldline_id[source]
-            self.direction_buffer[target] = source_direction[source]
-            self.cursor += take
-            input_cursor += take
-            if self.cursor == self.capacity:
-                self.flush()
-
-    def flush(self):
-        if self.cursor == 0:
-            return
-
-        self.append_host(
-            self.xyz_buffer[: self.cursor].cpu().numpy(),
-            self.plane_buffer[: self.cursor].cpu().numpy(),
-            self.fieldline_buffer[: self.cursor].cpu().numpy(),
-            self.direction_buffer[: self.cursor].cpu().numpy(),
-        )
-        self.cursor = 0
+        return int(self.counts.sum())
 
     def append_host(self, xyz, plane, fieldline_id, source_direction):
         """Group a bounded host block and pass it to the release crossing sink."""
@@ -718,343 +255,266 @@ class PlaneCrossingStore:
             )
             self.counts[plane_index] += count
 
-    def finish(self):
-        self.flush()
-        return self
+
+@wp.func
+def field_direction(grid: VectorGrid, x: wp.vec3d, sign: wp.float64, minimum: wp.float64):
+    if not wp.isfinite(x):
+        return wp.vec3d(), False
+    g = grid.geometry
+    rtp = xyz_to_rtp(x, g.R0, True)
+    b = interpolate_vector(grid, get_weights(g, rtp, False, True))
+    magnitude = wp.length(b)
+    valid = wp.isfinite(b) and wp.isfinite(magnitude) and magnitude > minimum
+    direction = wp.vec3d()
+    if valid:
+        direction = (b / magnitude) * sign
+    return direction, valid
 
 
-def capture_plane_crossings(
-    start_xyz,
-    stop_xyz,
-    start_phi_unwrapped,
-    stop_phi_unwrapped,
-    fieldline_id,
-    source_direction,
-    crossing_store,
-    valid_segment=None,
+@wp.func
+def sol_step(grid: VectorGrid, x: wp.vec3d, sign: wp.float64, h: wp.float64,
+             rk4: bool, minimum: wp.float64):
+    k1, valid1 = field_direction(grid, x, sign, minimum)
+    k2, valid2 = field_direction(grid, x + wp.float64(0.5) * h * k1, sign, minimum)
+    candidate = x + h * k2
+    valid = valid1 and valid2
+    if rk4:
+        k3, valid3 = field_direction(grid, x + wp.float64(0.5) * h * k2, sign, minimum)
+        k4, valid4 = field_direction(grid, x + h * k3, sign, minimum)
+        candidate = x + (h / wp.float64(6.0)) * (k1 + wp.float64(2.0) * k2 + wp.float64(2.0) * k3 + k4)
+        valid = valid and valid3 and valid4
+    return candidate, valid and wp.isfinite(candidate)
+
+
+@wp.func
+def _wall_fraction(x: wp.vec3d, segment: wp.vec3d, R0: wp.float64, a: wp.float64, bisections: int):
+    low = wp.float64(0.0)
+    high = wp.float64(1.0)
+    for _ in range(bisections):
+        middle = wp.float64(0.5) * (low + high)
+        if minor_radius(x + middle * segment, R0) < a:
+            low = middle
+        else:
+            high = middle
+    return high
+
+
+@wp.func
+def _plane_target(plane_id: wp.int64, spacing: wp.float64):
+    # Preserve the float32 plane targets used by the release tracing method.
+    return wp.float64(wp.float32(plane_id) * wp.float32(spacing))
+
+
+@wp.struct
+class CrossingEvents:
+    xyz: wp.array(dtype=wp.vec3d)
+    plane: wp.array(dtype=wp.int32)
+    row: wp.array(dtype=wp.int32)
+    counters: wp.array(dtype=wp.int32)  # Events, active legs and overflow.
+
+
+@wp.func
+def _capture_crossing(start: wp.vec3d, end: wp.vec3d, phi: wp.float64, delta: wp.float64,
+                      row: int, n_planes: int, events: CrossingEvents):
+    spacing = _TAU / wp.float64(n_planes)
+    epsilon = wp.float64(1.0e-10)
+    if wp.abs(delta) <= epsilon:
+        return
+    plane_id = wp.int64(0)
+    if delta > epsilon:
+        plane_id = wp.int64(wp.floor((phi + epsilon) / spacing)) + wp.int64(1)
+    else:
+        plane_id = wp.int64(wp.ceil((phi - epsilon) / spacing)) - wp.int64(1)
+    target = _plane_target(plane_id, spacing)
+    endpoint_phi = phi + delta
+    if (delta > epsilon and endpoint_phi + epsilon >= target) or (delta < -epsilon and endpoint_phi - epsilon <= target):
+        slot = wp.atomic_add(events.counters, 0, 1)
+        if 0 <= slot and slot < events.xyz.shape[0]:
+            alpha = wp.clamp((target - phi) / delta, wp.float64(0.0), wp.float64(1.0))
+            events.xyz[slot] = start + alpha * (end - start)
+            planes = wp.int64(n_planes)
+            events.plane[slot] = int(((plane_id - wp.int64(1)) % planes + planes) % planes)
+            events.row[slot] = row
+        else:
+            wp.atomic_add(events.counters, 2, 1)
+
+
+@wp.kernel
+def trace_chunk(
+    grid: VectorGrid,
+    positions: wp.array(dtype=wp.vec3d),
+    phi: wp.array(dtype=wp.float64),
+    signs: wp.array(dtype=wp.float64),
+    lengths: wp.array(dtype=wp.float64),
+    status: wp.array(dtype=wp.int32),
+    walls: wp.array(dtype=wp.vec3d),
+    first_step: int,
+    steps: int,
+    max_steps: int,
+    step_size: wp.float64,
+    max_length: wp.float64,
+    rk4: bool,
+    minimum: wp.float64,
+    bisections: int,
+    n_planes: int,
+    events: CrossingEvents,
 ):
-    """Linearly reconstruct at most one plane crossing per short step."""
-    import torch
+    row = wp.tid()
+    if status[row] != 0:
+        return
+    x = positions[row]
+    unwrapped = phi[row]
+    distance = lengths[row]
+    state = int(0)  # Active, wall, length limit or invalid field.
+    R0, a = grid.geometry.R0, grid.geometry.a
+    for local_step in range(steps):
+        step = first_step + local_step
+        h = wp.min(step_size, max_length - wp.float64(step) * step_size)
+        if h <= wp.float64(0.0):
+            state = 2
+            break
+        candidate, valid = sol_step(grid, x, signs[row], h, rk4, minimum)
+        if not valid:
+            state = 3
+            break
 
-    plane_spacing = (2.0 * torch.pi) / crossing_store.n_planes
-    epsilon = 1.0e-10
-    delta_phi = stop_phi_unwrapped - start_phi_unwrapped
+        fraction = wp.float64(1.0)
+        if minor_radius(candidate, R0) >= a:
+            segment = candidate - x
+            fraction = _wall_fraction(x, segment, R0, a, bisections)
+            candidate = x + fraction * segment
+            walls[row] = candidate
+            state = 1
 
-    positive_id = torch.floor(
-        (start_phi_unwrapped + epsilon) / plane_spacing
-    ).to(torch.int64) + 1
-    positive_target = positive_id * plane_spacing
-    positive_crossing = (
-        (delta_phi > epsilon)
-        & (stop_phi_unwrapped + epsilon >= positive_target)
-    )
+        angle_change = -wp.atan2(candidate[1], candidate[0]) + wp.atan2(x[1], x[0])
+        delta = wp.atan2(wp.sin(angle_change), wp.cos(angle_change))
+        _capture_crossing(x, candidate, unwrapped, delta, row, n_planes, events)
+        distance = distance + h * fraction
+        x = candidate
+        unwrapped = unwrapped + delta
+        if state == 1:
+            break
+        if step + 1 == max_steps:
+            state = 2
+            break
 
-    negative_id = torch.ceil(
-        (start_phi_unwrapped - epsilon) / plane_spacing
-    ).to(torch.int64) - 1
-    negative_target = negative_id * plane_spacing
-    negative_crossing = (
-        (delta_phi < -epsilon)
-        & (stop_phi_unwrapped - epsilon <= negative_target)
-    )
-
-    crossing = positive_crossing | negative_crossing
-    if valid_segment is not None:
-        crossing &= valid_segment
-
-    crossing_id = torch.where(positive_crossing, positive_id, negative_id)
-    crossing_target = crossing_id * plane_spacing
-    safe_delta_phi = torch.where(
-        torch.abs(delta_phi) > epsilon,
-        delta_phi,
-        torch.ones_like(delta_phi),
-    )
-    alpha = (crossing_target - start_phi_unwrapped) / safe_delta_phi
-    alpha = torch.clamp(alpha, 0.0, 1.0)
-    crossing_xyz = start_xyz + alpha[:, None] * (stop_xyz - start_xyz)
-    plane_index = torch.remainder(
-        crossing_id - 1,
-        crossing_store.n_planes,
-    ).to(torch.int16)
-    crossing_store.append(
-        crossing_xyz[crossing],
-        plane_index[crossing],
-        fieldline_id[crossing],
-        source_direction[crossing],
-    )
+    positions[row] = x
+    phi[row] = unwrapped
+    lengths[row] = distance
+    status[row] = state
+    if state == 0:
+        wp.atomic_add(events.counters, 1, 1)
 
 
-def integrate_directional_batch(
-    initial_xyz,
-    initial_phi,
-    fieldline_id,
-    direction_column,
-    direction_sign,
-    magnetic_field,
-    max_length,
-    step_size,
-    crossing_store,
-    log,
-    batch_number,
-    batch_count,
-    show_progress,
-    chunk_size,
-    compile_chunks,
-    integrator,
-    minimum_field_magnitude,
-    wall_bisection_steps,
-    progress_refresh_steps,
-    progress_interval_steps,
-    chunk_runner=None,
-):
-    """Integrate one batch and return directional trace metadata."""
-    import torch
-
-    device = magnetic_field.B.device
-    positions = torch.as_tensor(
-        initial_xyz,
-        dtype=torch.float64,
-        device=device,
-    ).clone()
-    phi_unwrapped = torch.as_tensor(
-        initial_phi,
-        dtype=torch.float64,
-        device=device,
-    ).clone()
-    fieldline_id = torch.as_tensor(fieldline_id, dtype=torch.int64, device=device)
-    direction_column = torch.as_tensor(
-        direction_column,
-        dtype=torch.int64,
-        device=device,
-    )
-    direction_sign = torch.as_tensor(
-        direction_sign,
-        dtype=torch.float64,
-        device=device,
-    )
-    source_direction = direction_sign.to(torch.int8)
-
-    batch_size = positions.shape[0]
-    path_length = torch.zeros(batch_size, dtype=torch.float64, device=device)
-    wall_xyz = torch.full(
-        (batch_size, 3),
-        torch.nan,
-        dtype=torch.float64,
-        device=device,
-    )
-    hit_wall = torch.zeros(batch_size, dtype=torch.bool, device=device)
-    reached_limit = torch.zeros(batch_size, dtype=torch.bool, device=device)
-    failed = torch.zeros(batch_size, dtype=torch.bool, device=device)
-    running = torch.arange(batch_size, dtype=torch.int64, device=device)
-    max_steps = int(np.ceil(max_length / step_size))
-    if chunk_runner is None:
-        chunk_runner = StepChunkRunner(
-            magnetic_field,
-            chunk_size,
-            compile_chunks,
-            integrator,
-            minimum_field_magnitude,
-            log,
+def _drain_events(events, crossing_store, ids, directions, first_step):
+    captured, active, overflow = map(int, events.counters.numpy())
+    if overflow or not 0 <= captured <= len(events.xyz):
+        raise RuntimeError(
+            f"Warp SOL crossing buffer overflow at step {first_step}: {captured} events for {len(events.xyz)} slots."
         )
+    if captured:
+        rows = events.row[:captured].numpy()
+        crossing_store.append_host(events.xyz[:captured].numpy(), events.plane[:captured].numpy(),
+                                   ids[rows], directions[rows])
+    return active
 
-    log.info(
-        "Torch batch %d/%d: %d directional traces, up to %d integration "
-        "steps in %d-step GPU chunks.",
-        batch_number,
-        batch_count,
-        batch_size,
-        max_steps,
-        chunk_size,
-    )
-    start_time = perf_counter()
-    progress_bar = tqdm(
-        total=max_steps,
-        desc=f"Torch batch {batch_number}/{batch_count}",
-        unit="step",
-        dynamic_ncols=True,
-        mininterval=5.0,
-        disable=not show_progress,
-    )
-    log_context = (
-        logging_redirect_tqdm(loggers=[log])
-        if show_progress
-        else nullcontext()
-    )
-    with torch.inference_mode(), log_context:
-        for chunk_start in range(0, max_steps, chunk_size):
-            if running.numel() == 0:
+
+def _trace_partition(xyz, phi, ids, signs, grid, max_length, step_size, max_steps,
+                     crossing_store, log, show_progress, chunk_size, integrator,
+                     minimum, bisections, progress_refresh_steps, progress_interval_steps):
+    device = grid.values.device
+    count = len(xyz)
+    chunk_size = min(chunk_size, max_steps, crossing_store.capacity // count)
+    positions = wp.array(xyz, dtype=wp.vec3d, device=device)
+    unwrapped = wp.array(phi, dtype=wp.float64, device=device)
+    direction = wp.array(signs, dtype=wp.float64, device=device)
+    lengths = wp.zeros(count, dtype=wp.float64, device=device)
+    status = wp.zeros(count, dtype=wp.int32, device=device)
+    walls = wp.full(count, wp.vec3d(float("nan")), dtype=wp.vec3d, device=device)
+    source_direction = signs.astype(np.int8)
+    events = CrossingEvents()
+    slots = count * chunk_size
+    events.xyz = wp.empty(slots, dtype=wp.vec3d, device=device)
+    events.plane = wp.empty(slots, dtype=wp.int32, device=device)
+    events.row = wp.empty(slots, dtype=wp.int32, device=device)
+    events.counters = wp.empty(3, dtype=wp.int32, device=device)
+    log.info("Warp SOL: %d directions, %d steps per chunk, %d crossing slots.", count, chunk_size, slots)
+    with tqdm(total=max_steps, desc="Warp SOL", unit="step", disable=not show_progress) as progress:
+        for first in range(0, max_steps, chunk_size):
+            steps = min(chunk_size, max_steps - first)
+            events.counters.zero_()
+            wp.launch(trace_chunk, count, [
+                grid, positions, unwrapped, direction, lengths, status, walls, first, steps, max_steps,
+                step_size, max_length, integrator == "rk4", minimum, bisections,
+                crossing_store.n_planes, events,
+            ], device=device)
+            active = _drain_events(events, crossing_store, ids, source_direction, first)
+            completed = first + steps
+            progress.update(steps)
+            if show_progress and (completed % progress_refresh_steps < steps or active == 0):
+                progress.set_postfix(active=active, crossings=crossing_store.count, refresh=False)
+            if completed % progress_interval_steps < steps or active == 0:
+                log.info("Warp SOL step %d/%d: %d active.", completed, max_steps, active)
+            if active == 0:
+                if completed < max_steps:
+                    progress.total = progress.n
                 break
+    return lengths.numpy(), walls.numpy(), status.numpy()
 
-            active_global = running
-            active_xyz = positions[active_global]
-            active_direction = direction_sign[active_global]
-            steps_this_chunk = min(chunk_size, max_steps - chunk_start)
-            step_sizes_cpu = np.zeros(chunk_size, dtype=np.float64)
-            for local_step in range(steps_this_chunk):
-                distance_before_step = (chunk_start + local_step) * step_size
-                step_sizes_cpu[local_step] = min(
-                    step_size,
-                    max_length - distance_before_step,
-                )
-            step_sizes = torch.as_tensor(
-                step_sizes_cpu,
-                dtype=torch.float64,
-                device=device,
-            )
-            (
-                segment_start,
-                segment_stop,
-                segment_valid,
-                segment_hit_wall,
-                segment_invalid,
-                final_positions,
-                survives_chunk,
-            ) = chunk_runner(
-                active_xyz,
-                active_direction,
-                step_sizes,
-            )
 
-            hit_step, hit_row = torch.nonzero(
-                segment_hit_wall,
-                as_tuple=True,
-            )
-            wall_points, wall_fraction = wall_intersections(
-                segment_start[hit_step, hit_row],
-                segment_stop[hit_step, hit_row],
-                magnetic_field.R0,
-                magnetic_field.a,
-                wall_bisection_steps,
-            )
-            segment_endpoint = segment_stop.clone()
-            segment_endpoint[hit_step, hit_row] = wall_points
-            final_positions[hit_row] = wall_points
+def integrate_directional_batch(initial_xyz, initial_phi, fieldline_id, direction_column, direction_sign,
+                         magnetic_field, max_length, step_size, crossing_store, log, batch_number, batch_count,
+                         show_progress, chunk_size, integrator, minimum_field_magnitude,
+                         wall_bisection_steps, progress_refresh_steps, progress_interval_steps):
+    """Trace release directional batches with a bounded, device-side event buffer."""
+    grid = magnetic_field
+    g = grid.geometry
+    if not np.isfinite(step_size) or step_size <= 0 or not np.isfinite(max_length) or max_length <= 0:
+        raise ValueError("SOL step size and maximum length must be positive and finite")
+    if not 1 <= crossing_store.n_planes <= np.iinfo(np.int16).max:
+        raise ValueError("N_PLANES must fit the release int16 crossing-index range")
+    validate_crossing_step(step_size, g.R0, g.a, crossing_store.n_planes)
+    steps = max_length / step_size
+    capacity = crossing_store.capacity
+    if steps > np.iinfo(np.int32).max or not 1 <= capacity <= np.iinfo(np.int32).max:
+        raise ValueError("Warp SOL step count and crossing capacity must fit int32")
+    if chunk_size <= 0 or integrator not in ("midpoint", "rk4"):
+        raise ValueError("Warp SOL requires a positive chunk size and midpoint or rk4 integration")
+    max_steps = int(np.ceil(steps))
+    xyz = np.asarray(initial_xyz, dtype=np.float64)
+    phi = np.asarray(initial_phi, dtype=np.float64)
+    ids = np.asarray(fieldline_id, dtype=np.int64)
+    columns = np.asarray(direction_column, dtype=np.int64)
+    signs = np.asarray(direction_sign, dtype=np.float64)
+    count = len(xyz)
+    if xyz.shape != (count, 3) or any(a.shape != (count,) for a in (phi, ids, signs, columns)):
+        raise ValueError("SOL directional batch arrays must have one entry per seed leg")
+    if not np.isfinite(phi).all() or not np.isin(signs, [-1, 1]).all():
+        raise ValueError("SOL seed angles must be finite and direction signs must be +/-1")
 
-            start_phi_wrapped = wrapped_phi(segment_start)
-            endpoint_phi_wrapped = wrapped_phi(segment_endpoint)
-            delta_phi = torch.atan2(
-                torch.sin(endpoint_phi_wrapped - start_phi_wrapped),
-                torch.cos(endpoint_phi_wrapped - start_phi_wrapped),
-            )
-            delta_phi = torch.where(segment_valid, delta_phi, 0.0)
-            cumulative_delta = torch.cumsum(delta_phi, dim=0)
-            start_phi_unwrapped = (
-                phi_unwrapped[active_global][None, :]
-                + cumulative_delta
-                - delta_phi
-            )
-            endpoint_phi_unwrapped = start_phi_unwrapped + delta_phi
-
-            segment_fieldline = fieldline_id[active_global][None, :].expand(
-                chunk_size,
-                -1,
-            )
-            segment_direction = source_direction[active_global][None, :].expand(
-                chunk_size,
-                -1,
-            )
-            capture_plane_crossings(
-                segment_start.reshape(-1, 3),
-                segment_endpoint.reshape(-1, 3),
-                start_phi_unwrapped.reshape(-1),
-                endpoint_phi_unwrapped.reshape(-1),
-                segment_fieldline.reshape(-1),
-                segment_direction.reshape(-1),
-                crossing_store,
-                valid_segment=segment_valid.reshape(-1),
-            )
-
-            length_increment = (
-                segment_valid.to(torch.float64) * step_sizes[:, None]
-            )
-            length_increment[hit_step, hit_row] = (
-                step_sizes[hit_step] * wall_fraction
-            )
-            path_length[active_global] += length_increment.sum(dim=0)
-            positions[active_global] = final_positions
-            phi_unwrapped[active_global] += cumulative_delta[-1]
-
-            wall_global = active_global[hit_row]
-            hit_wall[wall_global] = True
-            wall_xyz[wall_global] = wall_points
-
-            invalid_rows = torch.any(segment_invalid, dim=0)
-            invalid_global = active_global[invalid_rows]
-            failed[invalid_global] = True
-
-            completed_steps = chunk_start + steps_this_chunk
-            if completed_steps == max_steps:
-                reached_limit[active_global[survives_chunk]] = True
-                running = running[:0]
-            else:
-                running = active_global[survives_chunk]
-
-            if show_progress:
-                progress_bar.update(steps_this_chunk)
-
-            if show_progress and (
-                completed_steps % progress_refresh_steps < steps_this_chunk
-                or running.numel() == 0
-            ):
-                progress_bar.set_postfix(
-                    active=running.numel(),
-                    walls=torch.count_nonzero(hit_wall).item(),
-                    crossings=crossing_store.count,
-                    refresh=False,
-                )
-
-            if (
-                completed_steps % progress_interval_steps < steps_this_chunk
-                or running.numel() == 0
-            ):
-                elapsed = perf_counter() - start_time
-                log.info(
-                    "Torch batch %d/%d step %d/%d: %d active, "
-                    "%d wall hits, %d failed, %.1f sec.",
-                    batch_number,
-                    batch_count,
-                    completed_steps,
-                    max_steps,
-                    running.numel(),
-                    torch.count_nonzero(hit_wall).item(),
-                    torch.count_nonzero(failed).item(),
-                    elapsed,
-                )
-
-            if running.numel() == 0 and completed_steps < max_steps:
-                if show_progress:
-                    progress_bar.total = progress_bar.n
-                break
-
-    progress_bar.close()
-
-    if device.type == "cuda":
-        torch.cuda.synchronize(device)
-    elapsed = perf_counter() - start_time
-    log.info(
-        "Torch batch %d/%d finished in %.3f sec.",
-        batch_number,
-        batch_count,
-        elapsed,
-    )
+    length = np.empty(count, dtype=np.float64)
+    wall_xyz = np.empty((count, 3), dtype=np.float64)
+    status = np.empty(count, dtype=np.int32)
+    started = perf_counter()
+    # Each leg can emit at most one event per step. Tile batches that
+    # exceed the capacity before choosing the number of steps per launch.
+    for start in range(0, count, capacity):
+        block = slice(start, min(start + capacity, count))
+        length[block], wall_xyz[block], status[block] = _trace_partition(
+            xyz[block], phi[block], ids[block], signs[block], grid, max_length, step_size, max_steps,
+            crossing_store, log, show_progress, chunk_size, integrator,
+            minimum_field_magnitude, wall_bisection_steps, progress_refresh_steps, progress_interval_steps,
+        )
+    log.info("Warp SOL batch %d/%d finished in %.3f sec.", batch_number, batch_count, perf_counter() - started)
     return {
-        "fieldline_id": fieldline_id.cpu().numpy(),
-        "direction_column": direction_column.cpu().numpy(),
-        "path_length": path_length.cpu().numpy(),
-        "wall_xyz": wall_xyz.cpu().numpy(),
-        "hit_wall": hit_wall.cpu().numpy(),
-        "reached_limit": reached_limit.cpu().numpy(),
-        "valid_trace": (hit_wall | reached_limit).cpu().numpy(),
+        "fieldline_id": ids,
+        "direction_column": columns,
+        "path_length": length,
+        "wall_xyz": wall_xyz,
+        "hit_wall": status == 1,
+        "reached_limit": status == 2,
+        "valid_trace": (status == 1) | (status == 2),
     }
-
-
-def _prepare_trace_batches(field, chunk_size, compile_chunks, integrator, minimum_field_magnitude, log):
-    warp_tracer = _selected_warp_tracer()
-    if warp_tracer is not None:
-        grid = warp_tracer.as_warp_grid(field)
-        return grid, grid.geometry.R0, grid.values.device.alias, warp_tracer.integrate_warp_batch, None
-    runner = StepChunkRunner(field, chunk_size, compile_chunks, integrator, minimum_field_magnitude, log)
-    return field, field.R0, field.B.device, integrate_directional_batch, runner
 
 
 def trace_connection_length_volume(
@@ -1067,7 +527,6 @@ def trace_connection_length_volume(
     log,
     show_progress,
     chunk_size,
-    compile_chunks,
     integrator,
     minimum_field_magnitude,
     wall_bisection_steps,
@@ -1075,9 +534,7 @@ def trace_connection_length_volume(
     progress_interval_steps,
 ):
     """Trace every seed in both directions and stream raw crossing records."""
-    magnetic_field, major_radius, _, trace_batch, chunk_runner = _prepare_trace_batches(
-        magnetic_field, chunk_size, compile_chunks, integrator, minimum_field_magnitude, log,
-    )
+    major_radius = magnetic_field.geometry.R0
     initial_conditions_rtp = seed_data["initial_conditions_rtp"]
     n_fieldlines = initial_conditions_rtp.shape[0]
     if n_fieldlines > np.iinfo(np.int32).max:
@@ -1102,7 +559,7 @@ def trace_connection_length_volume(
     trace_start = perf_counter()
     for batch_index, start in enumerate(range(0, directional_count, batch_size), start=1):
         stop = min(start + batch_size, directional_count)
-        result = trace_batch(
+        result = integrate_directional_batch(
             directional_xyz[start:stop],
             directional_phi[start:stop],
             fieldline_id[start:stop],
@@ -1117,13 +574,11 @@ def trace_connection_length_volume(
             batch_count,
             show_progress,
             chunk_size,
-            compile_chunks,
             integrator,
             minimum_field_magnitude,
             wall_bisection_steps,
             progress_refresh_steps,
             progress_interval_steps,
-            chunk_runner,
         )
         result_index = (result["fieldline_id"], result["direction_column"])
         direction_length[result_index] = result["path_length"]
@@ -1132,7 +587,6 @@ def trace_connection_length_volume(
         reached_limit[result_index] = result["reached_limit"]
         valid_trace[result_index] = result["valid_trace"]
 
-    crossing_store.finish()
     connection_length = np.sum(direction_length, axis=1)
     connection_length[~np.all(valid_trace, axis=1)] = np.nan
     wall_rtp = np.full_like(wall_xyz, np.nan)
@@ -1169,7 +623,6 @@ def trace_connection_length_volume_paired(
     log,
     show_progress,
     chunk_size,
-    compile_chunks,
     integrator,
     minimum_field_magnitude,
     wall_bisection_steps,
@@ -1177,9 +630,7 @@ def trace_connection_length_volume_paired(
     progress_interval_steps,
 ):
     """Trace paired directions and resolve each bounded crossing spool."""
-    magnetic_field, major_radius, device, trace_batch, chunk_runner = _prepare_trace_batches(
-        magnetic_field, chunk_size, compile_chunks, integrator, minimum_field_magnitude, log,
-    )
+    major_radius = magnetic_field.geometry.R0
     initial_conditions_rtp = seed_data["initial_conditions_rtp"]
     n_fieldlines = initial_conditions_rtp.shape[0]
     if n_fieldlines > np.iinfo(np.int32).max:
@@ -1228,11 +679,10 @@ def trace_connection_length_volume_paired(
         crossing_store = PlaneCrossingStore(
             settings["N_PLANES"],
             crossing_buffer_size,
-            device,
             sink,
         )
         try:
-            result = trace_batch(
+            result = integrate_directional_batch(
                 directional_xyz,
                 directional_rtp[:, 2],
                 fieldline_id,
@@ -1247,15 +697,12 @@ def trace_connection_length_volume_paired(
                 batch_count,
                 show_progress,
                 chunk_size,
-                compile_chunks,
                 integrator,
                 minimum_field_magnitude,
                 wall_bisection_steps,
                 progress_refresh_steps,
                 progress_interval_steps,
-                chunk_runner,
             )
-            crossing_store.finish()
             result_index = (
                 result["fieldline_id"],
                 result["direction_column"],
@@ -1366,7 +813,7 @@ def save_trace_metadata(
     return data_dir
 
 
-def save_torch_outputs(
+def save_trace_outputs(
     data_dir,
     seed_data,
     trace_data,
@@ -1714,7 +1161,7 @@ def _require_positive_integer(params, key):
 
 
 def validate_runtime_settings(params):
-    """Validate connection-length inputs before allocating large tensors."""
+    """Validate connection-length inputs before allocating tracing buffers."""
     if not isinstance(params.get("PLOT_EXTEND_TO_WALL", False), bool):
         raise ValueError("PLOT_EXTEND_TO_WALL must be a boolean.")
     for key in (
@@ -1755,7 +1202,6 @@ def validate_runtime_settings(params):
         raise ValueError("PLOT_SAMPLE_SEED must be an integer.")
 
     for key in (
-        "COMPILE_STEP_CHUNKS",
         "SHOW_PROGRESS",
         "GENERATE_PLOTS",
         "ENABLE_ERRFIELD",

@@ -2,12 +2,12 @@
 
 from pathlib import Path
 
-from ..mesh import Mesh, _load_field
+from ..mesh import load_field as load_magnetic_mesh
 
 
-def load_field(config, stage_directory, *, mesh_type=Mesh):
+def load_field(config, stage_directory):
     magnetic = config["MAGNETIC"]
     for key in ("FIELD_FILE_TOR", "FIELD_FILE_HEL", "FIELD_FILE_VERT"):
         if key in magnetic and Path(magnetic[key]).is_relative_to(stage_directory):
             raise ValueError(f"MAGNETIC.{key} must survive stage replacement: {magnetic[key]}")
-    return _load_field(config, mesh_type)
+    return load_magnetic_mesh(config)

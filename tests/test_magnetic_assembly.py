@@ -4,12 +4,12 @@ import json
 
 import numpy as np
 import pytest
-import torch
 
 from illiad.config import ConfigError, resolve_config
 from illiad.manifest import start_stage
-from illiad.mesh import Mesh, TorchMesh, load_field, load_magnetic_field, torch_mesh
-from illiad.sol.tracer import build_torch_magnetic_field, compile_safe_interp_field
+from illiad.mesh import Mesh, load_field, load_magnetic_field
+from illiad.mesh.warp_mesh import sample_vectors, upload_magnetic_grid
+from illiad.sol.tracer import build_sol_magnetic_field
 from illiad.utilities import coordtrans
 from illiad.workflows.flux import _lcfs_plane_index, _physical_field_periods
 
@@ -21,8 +21,7 @@ COUNTS = (4, 8, 12)
 
 
 @pytest.fixture
-def sources(tmp_path, monkeypatch):
-    monkeypatch.setattr(torch_mesh, "device", torch.device("cpu"))
+def sources(tmp_path):
     for coil, vector in zip(("tor", "hel", "vert"), VECTORS):
         array = np.broadcast_to(vector[:, None, None, None], (3, *COUNTS))
         np.save(tmp_path / f"{coil}.npy", array.astype(np.float32))
@@ -69,12 +68,11 @@ def test_signed_normalization_and_unsigned_coils(sources, active):
     np.testing.assert_allclose([settings[f"MULTIPLIER_{key}"] for key in ("TOR", "HEL", "VERT")],
                                expected_multipliers)
     expected = np.broadcast_to((expected_multipliers @ VECTORS)[:, None, None, None], (3, *COUNTS))
-    for mesh_type in (Mesh, TorchMesh):
-        mesh = mesh_type(0.72, 0.19)
-        load_magnetic_field(mesh, settings)
-        np.testing.assert_allclose(np.stack((mesh.Bx, mesh.By, mesh.Bz)), expected, rtol=0, atol=4e-15)
     before = set(sources.iterdir())
     field = load_field(config)
+    np.testing.assert_allclose(np.stack((field.Bx, field.By, field.Bz)), expected, rtol=0, atol=4e-15)
+    grid = upload_magnetic_grid(field, device="cpu")
+    np.testing.assert_allclose(grid.values.numpy(), np.moveaxis(expected, 0, -1), rtol=0, atol=4e-15)
     phi = 1.5 * field.dphi
     points = np.array([[0.08, 0.4, phi], [0.08, 0.4, phi + field.phi_max]])
     bx, by, bz = expected_multipliers @ VECTORS
@@ -82,8 +80,8 @@ def test_signed_normalization_and_unsigned_coils(sources, active):
     probes = [[bx, by, bz], [bx * cos_phi + by * sin_phi, by * cos_phi - bx * sin_phi, bz]]
     result = field.evaluate(points, "toroidal")
     np.testing.assert_allclose(result, probes, rtol=0, atol=6e-15)
-    np.testing.assert_allclose(result, mesh.interpField(torch.as_tensor(points), Cart=False).T.numpy(),
-                               rtol=0, atol=6e-15)
+    xyz = coordtrans.RTP_to_XYZ_many(points, field.R0)
+    np.testing.assert_allclose(sample_vectors(grid, xyz), result, rtol=0, atol=6e-15)
     assert set(sources.iterdir()) == before
 
 
@@ -140,7 +138,7 @@ def test_descendant_keeps_the_published_calibration(sources):
 
 @pytest.mark.parametrize("vector", [[0., 0., 0.], [0.003, -0.001, 0.], [0., 0., 0.002], [0.003, 0., -0.002]])
 @pytest.mark.parametrize("current", [0., 0.625])
-def test_cartesian_error_added_once_in_each_sector_and_sol(sources, vector, current, monkeypatch):
+def test_cartesian_error_added_once_in_each_sector_and_sol(sources, vector, current):
     # Build coil nodes from a continuous, rotating vector for a seam test.
     phi = np.arange(1, 13) * np.pi / 30
     values = np.stack([np.cos(phi), -np.sin(phi), np.full_like(phi, 2.0)])
@@ -161,14 +159,10 @@ def test_cartesian_error_added_once_in_each_sector_and_sol(sources, vector, curr
     public_field = load_field(on)
     np.testing.assert_allclose(public_field.evaluate(rtp, "toroidal"), numpy_field, rtol=0., atol=2e-15)
     np.testing.assert_allclose(public_field.evaluate(xyz), expected, rtol=0., atol=2e-15)
-    dev = torch.device("cpu")
-    monkeypatch.setattr(coordtrans, "device", dev)
-    mesh = build_torch_magnetic_field(on["MAGNETIC"], on["GEOMETRY"], dev)
-    torch_field = mesh.interpField(torch.as_tensor(rtp), Cart=False).T.cpu().numpy()
-    np.testing.assert_allclose(torch_field, expected, rtol=0., atol=2e-15)
-    sol_field = compile_safe_interp_field(mesh, torch.as_tensor(xyz)).T.cpu().numpy()
+    grid = build_sol_magnetic_field(on["MAGNETIC"], on["GEOMETRY"], "cpu")
+    sol_field = sample_vectors(grid, xyz)
     np.testing.assert_allclose(sol_field, expected, rtol=0., atol=2e-15)
-    np.testing.assert_allclose(torch_field[1], torch_field[2], rtol=0., atol=9e-10)
+    np.testing.assert_allclose(sol_field[1], sol_field[2], rtol=0., atol=9e-10)
 
 
 @pytest.mark.parametrize("settings,periods", [

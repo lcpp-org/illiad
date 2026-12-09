@@ -5,6 +5,7 @@ from functools import partial
 from time import perf_counter
 
 import numpy as np
+import warp as wp
 
 from .. import plotting
 from .._plot_style import save_figure
@@ -13,6 +14,7 @@ from ..boris import Boris
 from ..boris_diagnostics import deposition_histogram, impact_diagnostics, residence_time
 from ..config import ResolvedConfig
 from ..manifest import read_manifest, start_stage
+from ..mesh.warp_mesh import make_density_grid, make_grid, sample_vectors, upload_magnetic_grid
 from ..poincare_io import PHI_FILENAME, load_plane, load_plane_coordinates
 from ..stages import StageType, _check_stage_directory
 from ..utilities.point_generators import ionInitializer
@@ -43,7 +45,7 @@ def _launch_surfaces(parent, angles, launch_index):
     return surfaces
 
 
-def _plasma_fields(paths, config, magnetic, *, warp_device=None):
+def _plasma_fields(paths, config, magnetic, *, device):
     plasma = config["PLASMA"]
     profile = paths.ancestors[1]
     parent = read_manifest(profile)
@@ -80,26 +82,12 @@ def _plasma_fields(paths, config, magnetic, *, warp_device=None):
         scalar = load("FIELD_FILE_DENSITY", (count, magnetic.ntheta, magnetic.nr))
         ion_density_scale = plasma["ELECTRON_DENSITY"] / plasma["BACKGROUND_ION_CHARGE_NUM"]
 
+    geometry = dict(R0=magnetic.R0, a=magnetic.a, device=device)
     with np.errstate(over="raise", invalid="raise"):
-        if warp_device is not None:
-            from ..mesh.warp_mesh import make_density_grid, make_grid
-
-            geometry = dict(R0=magnetic.R0, a=magnetic.a, device=warp_device)
-            values = np.multiply(np.moveaxis(vector, 0, -1), plasma["PLASMA_POTENTIAL"],
-                                 dtype=np.float64, order="C")
-            electric = make_grid(values, periods=1, **geometry)
-            density = make_density_grid(scalar, scale=ion_density_scale, **geometry) if scalar is not None else None
-            return electric, density
-
-        from ..mesh import TorchMesh
-
-        full_period = [0, 1, 1]
-        electric = TorchMesh(magnetic.R0, magnetic.a)
-        electric.loadCartesianField(vector, period_=full_period, att_mult=plasma["PLASMA_POTENTIAL"])
-        density = None
-        if scalar is not None:
-            density = TorchMesh(magnetic.R0, magnetic.a)
-            density.loadScalarField(scalar, period_=full_period, att_mult=ion_density_scale)
+        values = np.multiply(np.moveaxis(vector, 0, -1), plasma["PLASMA_POTENTIAL"],
+                             dtype=np.float64, order="C")
+        electric = make_grid(values, periods=1, **geometry)
+        density = make_density_grid(scalar, scale=ion_density_scale, **geometry) if scalar is not None else None
     return electric, density
 
 
@@ -113,15 +101,11 @@ def tracked_indices(sampling, tracking):
     return (emitters[:, :, None] * sampling["NPARTICLES_PER_EMITTER"] + copies).ravel()
 
 
-def _host_array(array):
-    return array if isinstance(array, np.ndarray) else array.cpu().numpy()
-
-
 def _write_products(paths, history, ids, dt, mass, field, log, launch_temperature):
-    hit_ids = _host_array(history.impact_ids)
-    last_inside = _host_array(history.last_inside_step)
+    hit_ids = history.impact_ids
+    last_inside = history.last_inside_step
     wall, energy, angles, toroidal = impact_diagnostics(
-        _host_array(history.wall_xyz), _host_array(history.wall_velocity),
+        history.wall_xyz, history.wall_velocity,
         last_inside[hit_ids], mass, field.R0)
     # The original wall table records the last inside step. Residence ends
     # at the first outside update. Survivors are censored at the final update.
@@ -133,11 +117,11 @@ def _write_products(paths, history, ids, dt, mass, field, log, launch_temperatur
     survival = active / len(last_inside)
     residence, tail, slope = residence_time(survival, dt)
     histogram = deposition_histogram(wall[:3])
-    positions = _host_array(history.positions)
+    positions = history.positions
     steps = np.asarray(history.saved_steps)
     status(log, "Saving transport arrays and figures")
     np.save(paths.data / "Ion_traces.npy", positions)
-    np.save(paths.data / "Ion_velocities.npy", _host_array(history.velocities))
+    np.save(paths.data / "Ion_velocities.npy", history.velocities)
     np.savez(paths.data / "trace_sampling.npz", particle_ids=ids, steps=steps, time_s=steps*dt,
              velocity_time_s=np.maximum(steps - 0.5, 0)*dt)
     np.save(paths.data / "Wallpt_OUTPUT.npy", wall)
@@ -178,7 +162,7 @@ def _write_products(paths, history, ids, dt, mass, field, log, launch_temperatur
             "TRACE_SAMPLING_FILE": "trace_sampling.npz"}
 
 
-def run_ion_transport(resolved: ResolvedConfig, *, rerun=False, method="torch"):
+def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
     """Run a resolved ion transport configuration and return its published results."""
     paths = resolved.paths
     if paths.stage != StageType.ION_TRANSPORT:
@@ -188,37 +172,16 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False, method="torch"):
     collisions = config["COLLISIONS"]
     collision_options = dict(ion_neutral_collisions=collisions["ION_NEUTRAL"],
                              ion_ion_collisions=collisions["ION_ION"])
-    if method not in ("torch", "warp"):
-        raise ValueError("ILLIAD_BORIS_METHOD must be 'torch' or 'warp'")
     magnetic, profile = paths.ancestors
     started = perf_counter()
     print(f"Loading magnetic and plasma fields for {paths.directory}", flush=True)
-    if method == "warp":
-        import warp as wp
-
-        from .. import boris_warp
-        from ..mesh.warp_mesh import sample_vectors, upload_magnetic_grid
-
-        device = wp.get_device()
-        mesh = load_field(config, paths.directory)
-        electric, density = _plasma_fields(paths, config, mesh, warp_device=device)
-        magnetic_grid = upload_magnetic_grid(mesh, device=device)
-        del mesh
-        field = magnetic_grid.geometry
-        launch_electric = partial(sample_vectors, electric, clamp_exterior=True)
-        backend = f"Warp {wp.__version__}"
-        device_name = device.name
-    else:
-        import torch
-
-        from ..mesh import TorchMesh
-
-        field = load_field(config, paths.directory, mesh_type=TorchMesh)
-        electric, density = _plasma_fields(paths, config, field)
-        launch_electric = electric
-        device = field.B.device
-        backend = f"Torch {torch.__version__}"
-        device_name = torch.cuda.get_device_name(device) if device.type == "cuda" else str(device)
+    device = wp.get_device()
+    mesh = load_field(config, paths.directory)
+    electric, density = _plasma_fields(paths, config, mesh, device=device)
+    magnetic_grid = upload_magnetic_grid(mesh, device=device)
+    del mesh
+    field = magnetic_grid.geometry
+    launch_electric = partial(sample_vectors, electric, clamp_exterior=True)
     sampling, tracking = config["SAMPLING"], config["TRACKING"]
     launch_index = sampling["LAUNCH_SURFACE_INDEX"]
     surfaces = _launch_surfaces(magnetic, sampling["PHI_DEG"], launch_index)
@@ -236,7 +199,7 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False, method="torch"):
             log.info("%s %s", name, config[name])
         log.info("Scaling normalized E = -grad(psi) [1/m] by %g V (%s)",
                  plasma["PLASMA_POTENTIAL"], plasma["POTENTIAL_SOURCE"])
-        log.info("Boris method %s, %s on %s; preflight %.3f s", method, backend, device_name, perf_counter()-started)
+        log.info("Boris with Warp %s on %s; preflight %.3f s", wp.__version__, device.name, perf_counter()-started)
         status(log, f"Generating {sampling['N_PARTICLES']} ions on {sampling['N_EMITTERS']} emitters at surface {launch_index}")
         launch_plots = paths.plots / "launch"
         ions, initial, normals = ionInitializer(
@@ -262,10 +225,7 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False, method="torch"):
         status(log, f"Running Boris on {device}, tracking {len(ids)} ions")
         history_options = dict(trace_IDs=ids, trace_stride=tracking["STRIDE"],
                                max_saved_levels=tracking["MAX_SAVED_LEVELS"], **collision_options)
-        if method == "warp":
-            history = boris_warp.integrate_warp(solver, ions, magnetic_grid, electric, ion_density=density, **history_options)
-        else:
-            history = solver.integrate(ions, field, electric, density, **history_options)
+        history = solver.integrate(ions, magnetic_grid, electric, ion_density=density, **history_options)
         status(log, "Processing wall impacts and trajectories")
         results = _write_products(paths, history, ids, integration["DT"], ions[0].mass, field, log, ion["INITIAL_TEMP_EV"])
         results.update(SELECTED_LCFS_INDEX=lcfs, LAUNCH_SURFACE_INDEX=launch_index,
@@ -273,7 +233,7 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False, method="torch"):
                        N_TRACKED=len(ids), COLLISIONS=collisions, PLASMA_POTENTIAL=plasma["PLASMA_POTENTIAL"],
                        POTENTIAL_SOURCE=plasma["POTENTIAL_SOURCE"], ELECTRIC_FIELD_UNITS="1/m",
                        ELECTRIC_FIELD_CONVENTION="-grad(psi)",
-                       ELECTRIC_FIELD_MULTIPLIER_V=plasma["PLASMA_POTENTIAL"], DEVICE=str(device), BORIS_METHOD=method)
+                       ELECTRIC_FIELD_MULTIPLIER_V=plasma["PLASMA_POTENTIAL"], DEVICE=str(device), BORIS_METHOD="warp")
         log.info("Results %s\nData %s\nPlots %s", results, paths.data, paths.plots)
         attempt.mark_complete(results)
     print(f"Completed {paths.directory} ({results['N_WALL_IMPACTS']} wall impacts, "

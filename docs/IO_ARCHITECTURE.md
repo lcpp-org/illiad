@@ -46,9 +46,8 @@ Finite offsets are reduced to the interval `[-180, 180)` degrees. Effective
 zero leaves the vertices untouched. A rigid rotation preserves the set's
 toroidal rotational symmetry.
 
-The existing PyTorch midpoint Biot–Savart solver evaluates the field on CPU
-or CUDA. Mesh coordinates use the PyTorch default floating dtype (normally
-float32), with float64 filament coordinates and float64 field accumulation.
+The Warp midpoint Biot–Savart solver evaluates the field on CPU
+or CUDA. Mesh coordinates use float32, with float64 filament coordinates and float64 field accumulation.
 The production mesh `[191, 180, 360]` stores a field of shape
 `(3, 191, 180, 72)` in `(component, r, theta, phi)` order, with `Bx, By, Bz`
 in tesla. Nodes run from 0 through 0.19 m radially, 2° through 360° poloidally,
@@ -675,7 +674,7 @@ Historical manifests retain their original configuration fields and units.
 The run lives under `profiles/<PROFILE>/transport/<RUN>/`. Its manifest results
 and `logs/boris.log` record both the profile's `SELECTED_LCFS_INDEX` and the
 effective `LAUNCH_SURFACE_INDEX`. The log also records settings, timings,
-device, counts and diagnostic output. PyTorch uses
+device, counts and diagnostic output. Warp uses
 CUDA when available, otherwise CPU. The same float64 pusher runs on both.
 Memory for saved positions and velocities scales with the tracked particle
 count and the saved time levels. Large production runs can exceed device memory.
@@ -911,6 +910,5 @@ previous run, first confirm it completed, keep writers stopped, move any partial
 target aside, and restore the archived stage directory as a unit to its original
 path. This keeps the manifest paired with the products it describes.
 
-Experimental SOL tracing and stitching, new background-plasma models and the
-NVIDIA Warp implementation are outside the initial JOSS release. A later stage
-can define its own inputs, parent requirements and results using the same contract.
+The initial JOSS release scope applies to `release/2.0`. The Warp feature branch
+provides library routines for SOL tracing with the existing crossing formats.

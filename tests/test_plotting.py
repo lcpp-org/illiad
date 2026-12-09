@@ -10,7 +10,6 @@ import matplotlib.pyplot as plt
 from matplotlib.quiver import Quiver
 import numpy as np
 import pytest
-import torch
 
 from illiad import plotting
 from illiad._plot_style import save_figure
@@ -253,9 +252,9 @@ def test_untracked_transport_still_writes_mandatory_figures(tmp_path):
     data.mkdir()
     plots.mkdir()
     history = SimpleNamespace(
-        positions=torch.zeros((1, 0, 3)), velocities=torch.zeros((1, 0, 3)),
-        wall_xyz=torch.zeros((0, 3)), wall_velocity=torch.zeros((0, 3)),
-        impact_ids=torch.empty(0, dtype=torch.long), last_inside_step=torch.zeros(2, dtype=torch.long),
+        positions=np.zeros((1, 0, 3)), velocities=np.zeros((1, 0, 3)),
+        wall_xyz=np.zeros((0, 3)), wall_velocity=np.zeros((0, 3)),
+        impact_ids=np.empty(0, dtype=np.int64), last_inside_step=np.zeros(2, dtype=np.int64),
         updates=0, saved_steps=[0],
     )
     fig = plt.figure()

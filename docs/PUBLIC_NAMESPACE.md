@@ -19,7 +19,7 @@ from illiad import __version__
 from illiad.config import ConfigError, resolve_config
 from illiad.manifest import read_manifest
 from illiad.stages import StagePaths
-from illiad.mesh import Mesh, TorchMesh, load_field, load_magnetic_field
+from illiad.mesh import Mesh, load_field, load_magnetic_field
 ```
 
 Pass the magnetic stage's data directory to `illiad.poincare_io.load_plane`
@@ -64,7 +64,7 @@ Use `illiad-fieldsolver` for per-set bases, clockwise offsets and sidecars.
 Its [configuration](IO_ARCHITECTURE.md#magnetic-basis-generation) is independent
 of `resolve_config` and `StagePaths`.
 
-`illiad.sol.build_torch_magnetic_field` takes resolved `MAGNETIC` and `GEOMETRY`
+`illiad.sol.build_sol_magnetic_field` takes resolved `MAGNETIC` and `GEOMETRY`
 sections and a device. `load_lcfs_boundary(magnetic_data, phi_deg, lcfs_index)`
 fits the selected surface on an indexed magnetic plane. The tracer and regularizer
 share plane shards in the `illiad-plane-crossings-v1` format through
@@ -76,7 +76,7 @@ routines take arrays and use the LCFS geometry helpers in `illiad.sol.stitching`
 ```python
 from illiad.particle import Particle, FieldLine, Ion
 from illiad.boris import Boris
-from illiad.collisions import Collisions, coulomb_factors
+from illiad.collisions import coulomb_factors
 from illiad.utilities.physical_constants import (
     ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU, VACUUM_PERMITTIVITY,
     SPECIES_MASS_AMU, get_species_mass_amu,
@@ -122,12 +122,10 @@ Maxwellian speeds and cosine-weighted hemispherical directions.
 from illiad.utilities.coordtrans import (
     RTP_to_XYZ,
     XYZ_to_RTP,
-    XYZ_to_RTP2,
     RTP_to_XYZ_many,
     XYZ_to_RTP_many,
     rot_vecXYZ_byPHI,
     RTP_XYZ_JAC,
-    RTP_XYZ_JAC2,
     axisShift,
     align_z_to_vector,
 )

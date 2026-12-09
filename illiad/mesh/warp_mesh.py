@@ -113,7 +113,7 @@ def get_weights(g: GridGeometry, rtp: wp.vec3d, clamp_exterior: bool = False,
     Pass a nonnegative minor radius. Theta is zero on the axis. At the wall
     the last radial cell has a full upper fraction. Beyond the wall, keep the
     radial remainder in that cell for NumPy/SOL trial steps, or select the
-    TorchMesh outer-node rule with clamp_exterior=True. Fixed-step SOL retains
+    Boris outer-node rule with clamp_exterior=True. Fixed-step SOL retains
     the radial remainder at the wall itself.
     """
     zero = wp.float64(0.0)

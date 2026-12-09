@@ -174,9 +174,9 @@ radial rays. The analytical outward normal supplies the emission direction when
 the electric field is zero or invalid.
 
 The workflow prepares the emitter-major initial conditions and publishes numerical arrays,
-plots and a log. `Boris.integrate` advances prepared ions with PyTorch meshes
+plots and a log. `Boris.integrate` advances prepared ions with native Warp grids
 and returns wall hits and strided particle histories in memory. Its optional
-`ion_density` argument takes a mesh or scalar of background ion number density
+`ion_density` argument takes a Warp scalar grid or scalar of background ion number density
 in m⁻³. `setConditions` accepts the background temperature `T_b_eV`, charge
 state `Z_b`, and shared neutral and ion mass `m_gas_amu`. With Coulomb enabled,
 the prepared ions must share their mass and charge. The

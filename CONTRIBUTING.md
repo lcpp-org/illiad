@@ -24,10 +24,8 @@ The existing [public API documentation](docs/PUBLIC_API.md) describes v1.1 and i
 
 The [v2.0 I/O specification](docs/IO_ARCHITECTURE.md) defines the planned
 directory hierarchy, nested configurations, inheritance and manifests.
-The initial JOSS release will exclude experimental extensions and the NVIDIA
-Warp backend.
-Existing release documentation describes the current tree, not the planned
-v2.0 scope; discuss scope questions in an issue before extending these areas.
+The initial JOSS release scope applies to `release/2.0`. The `feature/warp`
+branch uses Warp for field generation, transport, and SOL tracing.
 
 ## Making a pull request
 
@@ -48,7 +46,7 @@ v2.0 scope; discuss scope questions in an issue before extending these areas.
 ## Running the tests
 
 Follow the [README installation procedure](README.md#requirements-and-installation)
-with Python 3.13, the CPU PyTorch build, and the `test` extra to match CI.
+with Python 3.13 and the `test` extra to match CPU CI.
 For development directly from the checkout, you can install the test extra
 in editable mode with `python -m pip install -e ".[test]"`. Use the ordinary
 installation when checking the installed package as CI does.

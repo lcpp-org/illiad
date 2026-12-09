@@ -15,7 +15,7 @@ The wheel contains:
   console commands, `illiad-fieldsolver`, `illiad-poincare`,
   `illiad-flux-profile` and `illiad-boris`.
 
-`illiad-boris` runs the PyTorch selected-surface emitter workflow from
+`illiad-boris` runs the Warp selected-surface emitter workflow from
 `illiad.workflows.transport` using completed v2 stages. Production field
 arrays and run directories are supplied separately.
 The core installation produces static workflow figures with Matplotlib on

@@ -9,14 +9,14 @@ import subprocess
 
 import numpy as np
 import pytest
-import torch
 import warp as wp
 
 from illiad import fieldsolver
 from illiad._magnetic_basis import BASIS_LAYOUT
 from illiad.config import ConfigError, resolve_config
 from illiad.manifest import read_manifest
-from illiad.mesh import Mesh, TorchMesh, load_magnetic_field, torch_mesh
+from illiad.mesh import Mesh, load_magnetic_field
+from illiad.mesh.warp_mesh import upload_magnetic_grid
 from illiad.poincare import Poincare, launch_seeds
 from illiad.poincare_io import FORWARD_COUNTS_FILENAME, load_plane, load_plane_coordinates
 from illiad.workflows import fieldsolver as workflow
@@ -28,8 +28,7 @@ SMOKE_INPUT = RESOURCES / "v2_fieldsolver_smoke.example.json"
 
 
 @pytest.fixture(autouse=True)
-def cpu(monkeypatch):
-    monkeypatch.setattr(torch_mesh, "device", torch.device("cpu"))
+def cpu():
     with wp.ScopedDevice("cpu"):
         yield
 
@@ -247,10 +246,11 @@ def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch
         magnetic_input.write_text(json.dumps(analysis))
         resolved = resolve_config(magnetic_input, "magnetic")
         assert resolved.configuration["MAGNETIC"]["REFERENCE_CURRENT_A_TOR"] == reference
-        for mesh_type in (Mesh, TorchMesh):
-            mesh = mesh_type(.72, .19)
-            load_magnetic_field(mesh, resolved.configuration["MAGNETIC"])
-            np.testing.assert_allclose(np.stack((mesh.Bx, mesh.By, mesh.Bz)), expected, rtol=0, atol=3e-16)
+        mesh = Mesh(.72, .19)
+        load_magnetic_field(mesh, resolved.configuration["MAGNETIC"])
+        np.testing.assert_allclose(np.stack((mesh.Bx, mesh.By, mesh.Bz)), expected, rtol=0, atol=3e-16)
+        grid = upload_magnetic_grid(mesh, device="cpu")
+        np.testing.assert_allclose(grid.values.numpy(), np.moveaxis(expected, 0, -1), rtol=0, atol=3e-16)
 
     run = subprocess.run(["illiad-poincare", str(magnetic_input)], cwd=tmp_path,
                          capture_output=True, text=True, timeout=120)

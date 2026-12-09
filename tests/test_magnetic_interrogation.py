@@ -2,26 +2,24 @@
 
 import numpy as np
 import pytest
-import torch
 
-from illiad.mesh import Mesh, TorchMesh, torch_mesh
+from illiad.mesh import Mesh
+from illiad.mesh.warp_mesh import sample_vectors, upload_magnetic_grid
 from illiad.utilities.coordtrans import RTP_to_XYZ_many
 
 
 @pytest.mark.parametrize("a,nr", [(0.25, 3), (0.25, 5), (0.19, 191)])
-def test_radial_interpolation_reaches_both_endpoints(a, nr, monkeypatch):
-    monkeypatch.setattr(torch_mesh, "device", torch.device("cpu"))
+def test_radial_interpolation_reaches_both_endpoints(a, nr):
     field = Mesh(1., a)
-    tensor_field = TorchMesh(1., a)
     values = np.zeros((3, nr, 4, 4))
     values[0] = np.arange(nr)[:, None, None]
-    for mesh in (field, tensor_field):
-        mesh.loadCartesianField(values, [0, 1, 1], att_mult=1.)
+    field.loadCartesianField(values, [0, 1, 1], att_mult=1.)
     radii = np.r_[np.linspace(0., a, nr), np.nextafter(a, 0.), a * np.array([0.09, 0.23, 0.62, 0.97])]
     rtp = np.column_stack((radii, np.zeros((len(radii), 2))))
     low_level = np.stack([field.interpField(point, Cart=False)[0] for point in rtp])
-    tensor = tensor_field.interpField(torch.as_tensor(rtp), Cart=False).T.numpy()
-    np.testing.assert_allclose(low_level, tensor, rtol=0, atol=1e-12)
+    grid = upload_magnetic_grid(field, device="cpu")
+    sampled = sample_vectors(grid, RTP_to_XYZ_many(rtp, field.R0), clamp_exterior=True)
+    np.testing.assert_allclose(low_level, sampled, rtol=0, atol=1e-12)
     np.testing.assert_allclose(low_level[:nr, 0], np.arange(nr), rtol=0, atol=1e-12)
     assert low_level[nr, 0] == pytest.approx(nr - 1, rel=0, abs=1e-12)
     np.testing.assert_allclose(field.evaluate(rtp, "toroidal"), low_level, rtol=0, atol=1e-12)

@@ -4,27 +4,8 @@
 # r-theta-phi (RTP) coordinates and Cartesian (XYZ) coordinates.
 # """
 
-from functools import cache
-import sys
-
 import numpy as np
 
-
-@cache
-def _torch_device():
-    import torch
-
-    return torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
-
-def __getattr__(name):
-    if name == "device":
-        return _torch_device()
-    if name == "torch":
-        import torch
-
-        return torch
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 def RTP_to_XYZ(p_RTP, Rmajor=0.72):
     """Converts r-theta-phi coordinates to Cartesian coordinates.
@@ -81,53 +62,6 @@ def XYZ_to_RTP(p_XYZ, Rmajor=0.72):
         phi += 2 * np.pi
 
     p_RTP = np.array([r, theta, phi])
-
-    return p_RTP
-
-def XYZ_to_RTP2(p_XYZ, Rmajor=0.72):
-    """Converts Cartesian coordinates to r-theta-phi coordinates.
-
-    This function transforms a point or array of points from Cartesian (x, y, z)
-    coordinates to r-theta-phi (RTP) coordinates, using a specified major radius.
-    The conventions used are:
-      - When looking at a cross-section to the right of the +z axis, +theta is counterclockwise.
-      - +phi is clockwise when viewed from above.
-
-    Args:
-        p_XYZ (array-like or torch.Tensor): Input point(s) in Cartesian coordinates,
-            shape (..., 3).
-        Rmajor (float, optional): Major radius for the coordinate transformation.
-            Defaults to 0.72.
-
-    Returns:
-        torch.Tensor: Transformed point(s) in r-theta-phi coordinates, same shape as input.
-    """
-    import torch
-
-    # SOL can override the module's device selector for an explicit CPU or CUDA run.
-    device = getattr(sys.modules[__name__], "device")
-    if torch.is_tensor(p_XYZ):
-        p_XYZ = p_XYZ.to(device=device, dtype=torch.float64)
-    else:
-        p_XYZ = torch.as_tensor(p_XYZ, dtype=torch.float64, device=device)
-
-    p_RTP = torch.empty_like(p_XYZ, dtype=torch.float64, device=device)
-
-    x, y, z = p_XYZ.unbind(-1)
-    x2 = x*x
-    y2 = y*y
-    R = torch.sqrt(x2 + y2)
-
-    p_RTP[..., 0] = torch.hypot(R - Rmajor, z)
-
-    den = R - Rmajor
-    theta = torch.arctan2(z,den) # arctan2 returns radians from (-pi to +pi)
-    # here we shift the domain to (0 to 2*pi)
-    p_RTP[..., 1] = torch.where(theta < 0, theta + 2*torch.pi, theta)
-
-    phi = (-1) * torch.arctan2(y,x) # arctan2 returns radians from (-pi to +pi)
-    # here we shift the domain to (0 to 2*pi)
-    p_RTP[..., 2] = torch.where(phi < 0, phi + 2*torch.pi, phi)
 
     return p_RTP
 
@@ -226,48 +160,6 @@ def RTP_XYZ_JAC(p_rtp, vec_in, form='xyz2rtp'):
         return np.dot(Xform, vec_in)
     else:
         raise ValueError("form must be 'rtp2xyz' or 'xyz2rtp'")
-
-def RTP_XYZ_JAC2(p_rtp, vec_in, form='xyz2rtp'):
-    """
-    Converts a vector between Cartesian (XYZ) and r-theta-phi (RTP) coordinates using torch
-
-    Args:
-        p_rtp (torch tensor): The r-theta-phi coordinates [r, theta, phi] of the point. (N,3)
-        vec_in (torch tensor): The vector to be transformed. (3,N)
-        form (str, optional): Transformation direction.
-            'xyz2rtp' converts from Cartesian to RTP.
-            'rtp2xyz' converts from RTP to Cartesian.
-            Defaults to 'xyz2rtp'.
-
-    Returns:
-        torch.Tensor: The transformed vector. (N,3)
-
-    Raises:
-        ValueError: If `form` is not 'rtp2xyz' or 'xyz2rtp'.
-    """
-    import torch
-    # p_rtp: (N,3), vec_in: (N,3)
-    ctheta = torch.cos(p_rtp[:,1])
-    stheta = torch.sin(p_rtp[:,1])
-    cphi = torch.cos(p_rtp[:,2])
-    sphi = torch.sin(p_rtp[:,2])
-
-    Xform = torch.stack([
-        torch.stack([ctheta*cphi, -stheta*cphi, -sphi], dim=1),
-        torch.stack([-ctheta*sphi,  stheta*sphi, -cphi], dim=1),
-        torch.stack([      stheta,       ctheta,     torch.zeros_like(ctheta)], dim=1)
-    ], dim=1)
-
-    if form == 'rtp2xyz':
-        result = torch.einsum('nij,jn->in', Xform, vec_in)  # (N,3)
-        return result
-    elif form == 'xyz2rtp':
-        result = torch.einsum('nji,jn->in', Xform, vec_in)  # (N,3)
-        return result
-    else:
-        raise ValueError("form must be 'rtp2xyz' or 'xyz2rtp'")
-
-
 
 def axisShift(theta, radius, d_theta, d_radius):
     """

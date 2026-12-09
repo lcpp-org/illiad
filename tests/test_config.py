@@ -166,16 +166,12 @@ def test_required_identity(workspace, stage, analysis, missing):
         resolve(workspace, stage, ANALYSIS=analysis)
 
 
-@pytest.mark.parametrize("backend", ["numpy", "torch"])
 @pytest.mark.parametrize("tor,tor_sign", [("default_toroidal", 1), ("reverse_toroidal", -1)])
 @pytest.mark.parametrize("hel,hel_sign", [("default_helical", -1), ("reverse_helical", 1)])
-def test_magnetic_override_loads_requested_basis_in_ka(workspace, monkeypatch, backend, tor, tor_sign, hel, hel_sign):
-    import torch
-    from illiad.mesh import Mesh, TorchMesh, load_magnetic_field
-    from illiad.mesh import torch_mesh
+def test_magnetic_override_loads_requested_basis_in_ka(workspace, monkeypatch, tor, tor_sign, hel, hel_sign):
+    from illiad.mesh import Mesh, load_magnetic_field
 
     monkeypatch.chdir(workspace / "input_files")
-    monkeypatch.setattr(torch_mesh, "device", torch.device("cpu"))
     tor_basis = np.zeros((3, 3, 3, 3))
     hel_basis = np.zeros_like(tor_basis)
     tor_basis[0] = 1.0
@@ -189,8 +185,7 @@ def test_magnetic_override_loads_requested_basis_in_ka(workspace, monkeypatch, b
     })
     config = resolved.configuration["MAGNETIC"]
     assert Path(config["FIELD_FILE_TOR"]) == workspace / "base.npy"
-    mesh_type = Mesh if backend == "numpy" else TorchMesh
-    mesh = mesh_type(R0=0.72, a=0.19)
+    mesh = Mesh(R0=0.72, a=0.19)
     load_magnetic_field(mesh, config)
     assert not mesh.errField
     np.testing.assert_allclose(mesh.Bx, tor_sign * 0.486 * 0.9448)

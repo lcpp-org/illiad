@@ -273,7 +273,6 @@ class Mesh:
             np.ndarray: Array of shape (3, Npts), where Npts is the number of input points.
             Each column corresponds to the interpolated field components [Bx, By, Bz] at the respective point.
         """
-        ## Sanitize input (or make sure we are passing torch tensors!)
         Npts = 1 #Npts = point_XYZ.shape[0]
 
         if Cart: point_RTP = XYZ_to_RTP(point_XYZ, self.R0) #.to(device)
@@ -440,7 +439,6 @@ class Mesh:
         theta: dtheta -> theta_max (2pi/Nperiods)
         phi:     dphi -> phi_max   (2pi/Nperiods)
         """
-        ## Sanitize input (or make sure we are passing torch tensors!)
         Npts = 1 #Npts = point_XYZ.shape[0]
 
         if Cart: point_RTP = XYZ_to_RTP(point_XYZ, self.R0) #.to(device)
