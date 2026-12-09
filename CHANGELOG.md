@@ -63,6 +63,8 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ### Fixed
 
+- Close the periodic LCFS spline explicitly so every unique Poincaré crossing
+  enters the fit. Adapted from `post_ISLA` (`499041f`).
 - Register HIDRA port overlays in each static deposition plot's historical
   coordinate system using the existing CSV-to-computational transform.
 - Render launch arrows with the correct local coordinate order and matching
