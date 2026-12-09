@@ -93,6 +93,7 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     assert result["N_EMITTERS"] == 12 and result["N_PARTICLES"] == 24 and result["N_TRACKED"] == 4
     assert result["SELECTED_LCFS_INDEX"] == 1 and result["INTEGRATION_UPDATES"] == 3
     assert result["LAUNCH_SURFACE_INDEX"] == 1
+    assert doc["configuration"]["SAMPLING"]["POLOIDAL_ANGLE"] == "geometric"
     log = (paths.logs / "boris.log").read_text()
     assert "Profile LCFS index: 1" in log and "Ion launch surface index: 1" in log
     assert "Fourier launch surface 1 at 180 degrees: 5 fitted modes" in log
@@ -217,7 +218,7 @@ def test_effective_fields_and_collision_parameters(magnetic, tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("problem", ["units", "shape", "angles", "count", "density", "missing_plane",
-                                    "stage_local", "stale_parent"])
+                                    "stage_local", "stale_parent", "missing_chart"])
 def test_preflight_preserves_stage(magnetic, tmp_path, problem):
     paths = profile(tmp_path, units="V/m" if problem == "units" else "1/m",
                     count=11 if problem == "count" else 10, with_density=problem != "density")
@@ -227,6 +228,15 @@ def test_preflight_preserves_stage(magnetic, tmp_path, problem):
         assert not (paths.directory / "transport").exists()
         return
     cfg = transport_input(tmp_path)
+    if problem == "missing_chart":
+        with start_stage(cfg.paths, cfg.configuration) as run:
+            run.mark_complete({"old": True})
+        cfg = transport_input(tmp_path, SAMPLING={"NPHI": 2, "NTHETA": 3, "NPARTICLES_PER_EMITTER": 2,
+                                                 "POLOIDAL_ANGLE": "straight"})
+        with pytest.raises(ValueError, match="enable FLUX.STRAIGHT_ANGLE"):
+            transport.run_ion_transport(cfg, rerun=True)
+        assert read_manifest(cfg.paths)["results"] == {"old": True}
+        return
     if problem == "shape":
         np.save(paths.data / "E.npy", np.zeros((3, 6, 4, 10)))
     elif problem == "angles":
@@ -249,6 +259,45 @@ def test_preflight_preserves_stage(magnetic, tmp_path, problem):
     else:
         assert not cfg.paths.directory.parent.exists()
     assert not list(cfg.paths.output_root.glob(".illiad/torus/archive-*"))
+
+
+def test_straight_launch_from_plotless_profile(magnetic, tmp_path):
+    frequency = .3123456
+    angles = [180, 360]
+    for phi, index in zip(angles, [1, 3], strict=True):
+        phase = 2*np.pi*frequency*(np.arange(170) + (phi-306)/360)
+        r = np.array([.15, .10, .045, 0.0])[:, None] * np.ones_like(phase)
+        np.save(plane_path(magnetic.data, index), np.stack((np.broadcast_to(phase % (2*np.pi), r.shape), r), axis=1))
+    np.save(tmp_path/"potential.npy", np.broadcast_to(np.linspace(1, 0, 4), (10, 6, 4)))
+    parent = resolve(tmp_path, "flux_profile", ANALYSIS={"NAME": "torus", "PROFILE": "core"},
+                     FLUX={"LCFS_INDEX": 1, "NPHI": 2, "PLOT_ALL": False, "STRAIGHT_ANGLE": True},
+                     INTERPOLATION={"NPHI": 10}, GRADIENT={"INPUT_FIELD_FILE": "potential.npy", "FILTER_OUTSIDE_LCFS": False})
+    results = flux.run_flux_profile(parent)
+    assert (parent.paths.data/results["STRAIGHT_ANGLE_DIAGNOSTICS_FILE"]).is_file()
+    assert not (parent.paths.plots/"straight_angle").exists()
+    charts = transport._launch_charts(parent.paths, angles, 1)
+    np.testing.assert_array_equal(charts[-1], transport._launch_charts(parent.paths, [0], 1)[0])
+    with pytest.raises(ValueError, match="no unique parent reconstruction plane"):
+        transport._launch_charts(parent.paths, [90], 1)
+    with pytest.raises(ValueError, match="No unique accepted single-loop chart"):
+        transport._launch_charts(parent.paths, angles, 3)
+
+    cfg = transport_input(tmp_path, SAMPLING={"NPHI": 2, "NTHETA": 3, "NPARTICLES_PER_EMITTER": 2,
+                                             "DELTRS": [0., .004], "POLOIDAL_ANGLE": "straight"})
+    results = transport.run_ion_transport(cfg)
+    assert (results["N_EMITTERS"], results["N_PARTICLES"], results["N_TRACKED"]) == (12, 24, 4)
+    positions = np.load(cfg.paths.data/results["INITIAL_CONDITIONS_FILE"])[:, 3:].reshape(2, 2, 3, 2, 3)
+    np.testing.assert_array_equal(positions[..., 0, :], positions[..., 1, :])
+    radii = np.hypot(np.hypot(positions[..., 0], positions[..., 1])-.72, positions[..., 2])
+    np.testing.assert_allclose(radii, np.broadcast_to(np.array([.10, .104])[None, :, None, None], radii.shape), atol=1e-12)
+
+    chart_path = parent.paths.data / "straight_angle/Coordinates_0001.npz"
+    with np.load(chart_path) as saved:
+        arrays = dict(saved)
+    arrays["phase_origin_rad"] += .1
+    np.savez(chart_path, **arrays)
+    with pytest.raises(ValueError, match="does not share the frequency and phase reference"):
+        transport._launch_charts(parent.paths, angles, 1)
 
 
 @pytest.mark.parametrize("failure", ["integration", "output"])

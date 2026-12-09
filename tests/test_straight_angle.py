@@ -91,7 +91,7 @@ def test_chart_identity_and_phase_on_multiple_planes(tmp_path, double, direction
 
     settings = dict(PHI_DEG=phis, LCFS_INDEX=0, NTHETA=48, MAX_SUBSETS=3, INTEGRATE_EPSABS=1e-6,
                     INTEGRATE_EPSREL=1e-4, PLOT_ALL=False, BIG_MESH=True, SL_NTHETA=12, SL_MODES=4,
-                    SL_REGULARIZATION=1e-10, SL_MAX_REL_ERROR=.03)
+                    SL_REGULARIZATION=1e-10, SL_MAX_REL_ERROR=.03, PLOT_STRAIGHT_ANGLE=True)
     sampling = dict(START_RADIUS=.15, END_RADIUS=0., IC_THETA_DEG=0., IC_PHI_DEG=launch, NLINES=4)
 
     def field_vector(point, Cart=True):

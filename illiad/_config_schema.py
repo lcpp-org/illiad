@@ -183,7 +183,7 @@ PROFILE = {
         "FOURIER_MAX_GAP_DEG": (bounded(number, positive=True, maximum=360), 90.0),
         "INTEGRATE_EPSABS": (positive, 1e-2), "INTEGRATE_EPSREL": (positive, 1e-2),
         "PLOT_ALL": (boolean, True), "BIG_MESH": (boolean, True),
-        "PLOT_STRAIGHT_ANGLE": (boolean, False), "SL_NTHETA": (count, 16),
+        "STRAIGHT_ANGLE": (boolean, False), "PLOT_STRAIGHT_ANGLE": (boolean, False), "SL_NTHETA": (count, 16),
         "SL_MODES": (count, 8), "SL_REGULARIZATION": (nonnegative, 1e-8),
         "SL_MAX_REL_ERROR": (positive, 0.03),
     },
@@ -217,6 +217,7 @@ TRANSPORT = {
     "SAMPLING": {
         "NPHI": (planes, 120), "NTHETA": (count, 60), "NPARTICLES_PER_EMITTER": (count, 10),
         "LAUNCH_SURFACE_INDEX": (nullable(index), None), "DELTRS": (array(number), [0.0]),
+        "POLOIDAL_ANGLE": (choices("geometric", "straight"), "geometric"),
     },
     "TRACKING": {
         "NPHI": (planes, 60), "NTHETA": (count, 30), "NPARTICLES_PER_EMITTER": (count, 1),

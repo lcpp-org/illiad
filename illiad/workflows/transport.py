@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 from functools import partial
 from time import perf_counter
+from zipfile import BadZipFile
 
 import numpy as np
 import warp as wp
@@ -43,6 +44,51 @@ def _launch_surfaces(parent, angles, launch_index):
         # Retain only the selected crossings and release each plane's memory map.
         surfaces.append(plane[launch_index].copy())
     return surfaces
+
+
+def _launch_charts(profile, angles, launch_index):
+    """Load the S1b accepted single-loop chart on each requested emitter plane."""
+    document = read_manifest(profile)
+    directory = document["results"].get("STRAIGHT_ANGLE_DIRECTORY")
+    if directory != "straight_angle":
+        raise ValueError(f"Straight-angle launch surface {launch_index} requires coordinates from {profile.manifest}; "
+                         "enable FLUX.STRAIGHT_ANGLE in the parent profile")
+    config = document["configuration"]
+    source = np.array(config["FLUX"]["PHI_DEG"])
+    major_radius = config["GEOMETRY"]["RMAJOR_M"]
+    charts = []
+    reference = None
+    for phi in angles:
+        label = f"Straight-angle launch surface {launch_index} at {phi:g} degrees"
+        delta = (source - phi + 180) % 360 - 180
+        index = np.flatnonzero(np.abs(delta) < 1e-10)
+        if len(index) != 1:
+            raise ValueError(f"{label}: no unique parent reconstruction plane; align FLUX.NPHI with SAMPLING.NPHI")
+        path = profile.data / directory / f"Coordinates_{index[0]:04d}.npz"
+        try:
+            with np.load(path, allow_pickle=False) as chart:
+                if (not np.isclose(float(chart["phi_deg"]), source[index[0]], rtol=0, atol=1e-10)
+                        or float(chart["major_radius_m"]) != major_radius):
+                    raise ValueError("Saved chart plane or major radius disagrees with the profile")
+                ids = chart["surface_lobe"]
+                matches = np.flatnonzero((ids == [launch_index, 1, 0]).all(axis=1))
+                if len(matches) != 1 or np.count_nonzero(ids[:, 0] == launch_index) != 1:
+                    raise ValueError("No unique accepted single-loop chart; the surface is missing, rejected, or an island")
+                row = matches[0]
+                coeff = chart["coefficients"][row]
+                state = np.array([chart["frequency_per_return"][row], chart["phase_origin_rad"][row]])
+                if (coeff.ndim != 2 or coeff.shape[1] != 2 or len(coeff) < 3 or len(coeff) % 2 != 1
+                        or not np.isfinite(coeff).all() or not np.isfinite(state).all()
+                        or not 0 < state[0] < .5 or chart["return_offset"][row] != 0):
+                    raise ValueError("Invalid Fourier coefficients or phase metadata")
+                if reference is None:
+                    reference = state
+                elif not np.allclose(reference, state, rtol=0, atol=1e-12):
+                    raise ValueError("Chart does not share the frequency and phase reference of the other emitter planes")
+                charts.append(coeff)
+        except (OSError, EOFError, BadZipFile, ValueError, KeyError, IndexError, TypeError) as exc:
+            raise ValueError(f"{label}: {exc} ({path})") from exc
+    return charts
 
 
 def _plasma_fields(paths, config, magnetic, *, device):
@@ -174,6 +220,10 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
                              ion_ion_collisions=collisions["ION_ION"])
     magnetic, profile = paths.ancestors
     started = perf_counter()
+    sampling, tracking = config["SAMPLING"], config["TRACKING"]
+    launch_index = sampling["LAUNCH_SURFACE_INDEX"]
+    angle = sampling.get("POLOIDAL_ANGLE", "geometric")
+    charts = _launch_charts(profile, sampling["PHI_DEG"], launch_index) if angle == "straight" else None
     print(f"Loading magnetic and plasma fields for {paths.directory}", flush=True)
     device = wp.get_device()
     mesh = load_field(config, paths.directory)
@@ -182,8 +232,6 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
     del mesh
     field = magnetic_grid.geometry
     launch_electric = partial(sample_vectors, electric, clamp_exterior=True)
-    sampling, tracking = config["SAMPLING"], config["TRACKING"]
-    launch_index = sampling["LAUNCH_SURFACE_INDEX"]
     surfaces = _launch_surfaces(magnetic, sampling["PHI_DEG"], launch_index)
     ion, plasma = config["ION"], config["PLASMA"]
     integration = config["INTEGRATION"]
@@ -195,6 +243,7 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
         log = logs.enter_context(stage_log(resolved, "boris"))
         log.info("Magnetic parent %s\nProfile parent %s\nProfile LCFS index: %d\nIon launch surface index: %d",
                  magnetic.directory, profile.directory, lcfs, launch_index)
+        log.info("Poloidal emitter sampling: %s", angle)
         for name in ("MAGNETIC", "GEOMETRY", "ION", "PLASMA", "COLLISIONS", "INTEGRATION"):
             log.info("%s %s", name, config[name])
         log.info("Scaling normalized E = -grad(psi) [1/m] by %g V (%s)",
@@ -206,7 +255,7 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
             [launch_index, sampling["NPHI"], sampling["NTHETA"], sampling["DELTRS"], sampling["NPARTICLES_PER_EMITTER"]],
             [ion["MASS_AMU"], ion["CHARGE_NUM"], ion["INITIAL_TEMP_EV"]], field, launch_electric,
             plot_dir=launch_plots, logger=log,
-            phi_deg=sampling["PHI_DEG"], surfaces=surfaces,
+            phi_deg=sampling["PHI_DEG"], surfaces=surfaces, straight_angle_coefficients=charts,
             fourier_settings=dict(modes=config["FLUX"]["FOURIER_MODES"],
                                   regularization=config["FLUX"]["FOURIER_REGULARIZATION"],
                                   max_gap=np.deg2rad(config["FLUX"]["FOURIER_MAX_GAP_DEG"])))

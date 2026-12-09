@@ -132,8 +132,9 @@ Both use the completed magnetic parent. `--rerun` (Python `rerun=True`)
 archives an existing leaf profile. A successful call returns the same results
 dictionary published in the manifest.
 
-Set `FLUX.PLOT_STRAIGHT_ANGLE` to `true` to save straight-angle coordinates on
-the `FLUX.NPHI` reconstruction planes. The optional controls are `SL_NTHETA`
+Set `FLUX.STRAIGHT_ANGLE` to `true` to save numerical straight-angle coordinates on
+the `FLUX.NPHI` reconstruction planes. `FLUX.PLOT_STRAIGHT_ANGLE` enables both
+the coordinates and their plots. The optional controls are `SL_NTHETA`
 (16), `SL_MODES` (8), `SL_REGULARIZATION` (1e-8), and `SL_MAX_REL_ERROR` (0.03
 of cross-section diameter). The manifest points to `data/straight_angle` and
 its `diagnostics.json`. Each plane NPZ stores `(surface, multiplicity, lobe)`
@@ -172,6 +173,12 @@ results = run_ion_transport(resolved)
 `illiad-boris --inputs INPUTS` uses this workflow. Both interfaces require
 completed magnetic and profile ancestors. `rerun=True` in Python corresponds
 to `--rerun`. The return value is the published transport results dictionary.
+
+`SAMPLING.POLOIDAL_ANGLE` defaults to `"geometric"`. Use `"straight"` to space
+emitters uniformly in straight-line poloidal angle on the existing launch
+contour. The parent profile must supply an accepted single-loop chart for
+`LAUNCH_SURFACE_INDEX` on every requested emitter plane. Use matching profile
+and emitter planes, for example by setting both `NPHI` values to the same count.
 
 The resolver stores the profile LCFS in `FLUX.LCFS_INDEX`. Omitting
 `SAMPLING.LAUNCH_SURFACE_INDEX` or setting it to `null` selects that LCFS for

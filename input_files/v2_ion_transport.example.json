@@ -23,6 +23,7 @@
   },
   "SAMPLING": {
     "LAUNCH_SURFACE_INDEX": 45,
+    "POLOIDAL_ANGLE": "geometric",
     "NPHI": 120,
     "NTHETA": 120,
     "NPARTICLES_PER_EMITTER": 100,

@@ -3,6 +3,7 @@ import numpy as np
 from illiad._plot_style import save_figure
 from illiad.plotting import launch_plane_figure
 from illiad.flux.fourier import fit_fourier_contour
+from illiad.flux.straight_angle import basis
 from illiad.particle import Ion
 from .coordtrans import RTP_to_XYZ, RTP_XYZ_JAC, axisShift, align_z_to_vector
 from .physical_constants import JOULES_PER_EV, KG_PER_AMU
@@ -33,8 +34,26 @@ def _filter_unique_poincare_pairs(thetas, radii):
     return finite_thetas, finite_radii, nonfinite_count, duplicate_count
 
 
+def _straight_launch_angles(phase, coefficients, center):
+    """Map straight phase to rays of the existing geometric launch contour."""
+    modes = (len(coefficients) - 1) // 2
+
+    def local_xy(angle):
+        return (basis(angle, modes) @ coefficients - center).T
+
+    x, z = local_xy(np.linspace(0, 2*np.pi, max(512, 64*modes) + 1))
+    winding = np.unwrap(np.arctan2(z, x))
+    turns = winding[-1] - winding[0]
+    if (np.any(np.hypot(x, z) <= 1e-12) or not np.isclose(abs(turns), 2*np.pi)
+            or np.any(np.sign(turns)*np.diff(winding) <= 0)):
+        raise ValueError("chart must traverse each geometric launch ray once")
+    x, z = local_xy(phase)
+    return np.arctan2(z, x)
+
+
 def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, Bfield, genNormals=False,
-                       Efield=None, *, surfaces, plot_dir, logger=None, fourier_settings=None):
+                       Efield=None, *, surfaces, plot_dir, logger=None, fourier_settings=None,
+                       straight_angle_coefficients=None):
     """
     Generates seed points on shells around the selected magnetic launch surface.
 
@@ -50,6 +69,7 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, Bfield, genNormals
             Required if genNormals is True.
         surfaces: Selected (theta, radius) samples in phi_array order.
         plot_dir: Destination for indexed launch-plane figures.
+        straight_angle_coefficients: Optional accepted XY charts in phi_array order.
 
     Returns:
         tuple: A tuple containing:
@@ -82,6 +102,11 @@ def generateSeedShells(drList, Ntheta, phi_array, lcfs_index, Bfield, genNormals
         log.info("Fourier launch surface %d at %g degrees: %d fitted modes",
                                lcfs_index, phi_deg, contour.modes)
         theta_evals = np.linspace(0, 2*np.pi, Ntheta, endpoint=False)
+        if straight_angle_coefficients is not None:
+            try:
+                theta_evals = _straight_launch_angles(theta_evals, straight_angle_coefficients[index], (cx, cz))
+            except ValueError as exc:
+                raise ValueError(f"Straight-angle launch surface {lcfs_index} at {phi_deg:g} degrees: {exc}") from exc
         seedPts_0 = contour(theta_evals)
         derivs = contour.derivative(theta_evals)
 
@@ -238,7 +263,7 @@ def generate_MB_velocities(N_particles, normals_list, ion_temp, ion_mass, nparti
 
 
 def ionInitializer(initial_conditions, ion_properties, bfield, efield, *,
-                   phi_deg, surfaces, plot_dir, logger=None, fourier_settings=None):
+                   phi_deg, surfaces, plot_dir, logger=None, fourier_settings=None, straight_angle_coefficients=None):
     """Prepare emitter-major ions, (velocity, position) rows, and launch normals.
 
     V2 supplies its resolved angles and matching selected (theta, radius) surfaces.
@@ -252,7 +277,7 @@ def ionInitializer(initial_conditions, ion_properties, bfield, efield, *,
     seed_list, normals_list = generateSeedShells(
         deltrs, ntheta, phi_deg, launch_index, bfield,
         Efield=efield, genNormals=True, logger=logger, surfaces=surfaces, plot_dir=plot_dir,
-        fourier_settings=fourier_settings)
+        fourier_settings=fourier_settings, straight_angle_coefficients=straight_angle_coefficients)
     ## GENERATE INITIAL VELOCITIES
     initVel_array = generate_MB_velocities(N_particles=n_particles, normals_list=normals_list,
                                            ion_temp=temperature, ion_mass=mass,

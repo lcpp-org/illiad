@@ -18,7 +18,8 @@ def test_periodic_fourier_derivative():
 
 @pytest.mark.parametrize("a,b,cx,cz", [(0.08, 0.08, 0, 0), (0.08, 0.08, -0.03, 0.02),
                                        (0.10, 0.075, 0.03, -0.02)])
-def test_emitter_geometry_and_directions(a, b, cx, cz, monkeypatch, tmp_path):
+@pytest.mark.parametrize("straight", [False, True], ids=["geometric", "straight"])
+def test_emitter_geometry_and_directions(a, b, cx, cz, straight, monkeypatch, tmp_path):
     monkeypatch.setattr(np.random, "uniform", np.random.default_rng(17).uniform)
     monkeypatch.setattr(np.random, "chisquare", np.random.default_rng(18).chisquare)
     # Parameterize crossings by eccentric anomaly, independently of local ray angle.
@@ -35,11 +36,18 @@ def test_emitter_geometry_and_directions(a, b, cx, cz, monkeypatch, tmp_path):
     phi = [45, 210]
     offsets = [0, 0.01, -0.005]
     n = 16
+    # The straight chart advances clockwise in the poloidal section.
+    coeff = np.array([[cx, cz], [a, 0], [0, -b]])
     _, vp, normals = seeds.ionInitializer(
         [0, 2, n, offsets, 2], [4, 1, 2], SimpleNamespace(R0=0.72, a=0.2),
         SimpleNamespace(interpField=electric), plot_dir=tmp_path,
-        phi_deg=phi, surfaces=[row, row], fourier_settings=dict(modes=24, regularization=0))
+        phi_deg=phi, surfaces=[row, row], fourier_settings=dict(modes=24, regularization=0),
+        straight_angle_coefficients=[coeff, coeff] if straight else None)
     theta = np.arange(n) * (2*np.pi/n)
+    if straight:
+        rays = seeds._straight_launch_angles(theta + 2*np.pi, coeff, (cx, cz))
+        theta = np.arctan2(-b*np.sin(theta), a*np.cos(theta))
+        np.testing.assert_allclose(np.exp(1j*rays), np.exp(1j*theta), atol=1e-14)
     c, s = np.cos(theta), np.sin(theta)
     radius = 1/np.hypot(c/a, s/b)
     slope = radius**3 * c*s*(1/a**2 - 1/b**2)
@@ -58,6 +66,12 @@ def test_emitter_geometry_and_directions(a, b, cx, cz, monkeypatch, tmp_path):
     np.testing.assert_allclose(normals, np.repeat(directions, 2, axis=0), atol=2e-10)
     np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1)
     assert np.all(np.sum(vp[:, :3]*normals, axis=1) > 0)
+
+
+def test_straight_angle_fold_rejected():
+    chart = np.array([[0., 0.], [.07, 0.], [.06, 0.], [0., .05], [0., 0.]])
+    with pytest.raises(ValueError, match="each geometric launch ray once"):
+        seeds._straight_launch_angles(np.linspace(0, 2*np.pi, 32), chart, (0., 0.))
 
 
 def test_conflicting_local_radii(tmp_path):

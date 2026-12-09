@@ -162,7 +162,7 @@ def _reconstruct(paths, settings, field, source, indices, read_plane, log, cross
     params = {**settings, "PHI_DEG": phi}
     calc = FluxCalculator(field, params, logger=log, crossing_info=crossing_info)
     angle_output = (StraightAngleOutput(paths, calc, settings, sampling, len(source))
-                    if settings.get("PLOT_STRAIGHT_ANGLE", False) else None)
+                    if settings.get("STRAIGHT_ANGLE") or settings.get("PLOT_STRAIGHT_ANGLE") else None)
     with _plane_progress(log, "Reconstructing flux", len(indices)) as advance:
         calc.process_all_phi_angles((read_plane(i) for i in indices),
                                     plot_dir=paths.plots / "reconstruction", on_plane=advance,
@@ -272,7 +272,7 @@ def run_flux_profile(resolved: ResolvedConfig, *, rerun=False):
         log.info("Mesh: %d radial and %d poloidal nodes", field.nr, field.ntheta)
         settings = config["FLUX"]
         sampling = (read_manifest(parent)["configuration"]["SAMPLING"]
-                    if settings.get("PLOT_STRAIGHT_ANGLE", False) else None)
+                    if settings["STRAIGHT_ANGLE"] else None)
         calc, results = _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info,
                                      sampling=sampling)
         if fields:

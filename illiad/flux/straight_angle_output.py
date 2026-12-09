@@ -49,9 +49,10 @@ class StraightAngleOutput:
         self.plotted = set()
         self.complete = None
         self.data = paths.data / "straight_angle"
-        self.plots = paths.plots / "straight_angle"
+        self.plots = paths.plots / "straight_angle" if settings.get("PLOT_STRAIGHT_ANGLE") else None
         self.data.mkdir()
-        self.plots.mkdir()
+        if self.plots is not None:
+            self.plots.mkdir()
         field = calc.field
         seeds = launch_seeds(sampling)
         self.nplanes = nplanes
@@ -129,19 +130,21 @@ class StraightAngleOutput:
                 coefficients.append(coeff)
                 points.append(basis(self.levels, self.modes) @ coeff)
                 traces.append(np.column_stack((direction*(integers + delta), phase)))
-                curve = self.design @ coeff
-                curves.setdefault((q, return_offset), {})[surface] = (points[-1], curve)
-                kind = "island" if q > 1 else "nested"
-                if kind not in self.plotted:
-                    self._plot_trace(kind, phi, entry, data, curve, direction*(integers + delta), phase)
-                    self.plotted.add(kind)
+                if self.plots is not None:
+                    curve = self.design @ coeff
+                    curves.setdefault((q, return_offset), {})[surface] = (points[-1], curve)
+                    kind = "island" if q > 1 else "nested"
+                    if kind not in self.plotted:
+                        self._plot_trace(kind, phi, entry, data, curve, direction*(integers + delta), phase)
+                        self.plotted.add(kind)
                 accepted += 1
             if accepted == q:
                 complete.add((surface, q))
         self.complete = complete if self.complete is None else self.complete & complete
         self.report["planes"].append(report)
         self._save_plane(phi_index, phi, records, coefficients, points, traces)
-        self._plot_plane(phi_index, phi, curves)
+        if self.plots is not None:
+            self._plot_plane(phi_index, phi, curves)
         calc.log.info("Straight angle at %g deg: %d accepted charts, %d rejected", phi, len(records),
                       sum(row["status"] == "rejected" for row in report["surfaces"]))
 
