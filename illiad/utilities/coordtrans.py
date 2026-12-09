@@ -4,19 +4,27 @@
 # r-theta-phi (RTP) coordinates and Cartesian (XYZ) coordinates.
 # """
 
+from functools import cache
+import sys
+
 import numpy as np
-try:
+
+
+@cache
+def _torch_device():
     import torch
-except ModuleNotFoundError:
-    torch = None
 
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu') if torch else None
-#device = torch.device('cpu')
+    return torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
 
-def _require_torch():
-    if torch is None:
-        raise ImportError("PyTorch is required for this torch-based coordinate transform.")
+def __getattr__(name):
+    if name == "device":
+        return _torch_device()
+    if name == "torch":
+        import torch
+
+        return torch
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 def RTP_to_XYZ(p_RTP, Rmajor=0.72):
     """Converts r-theta-phi coordinates to Cartesian coordinates.
@@ -94,7 +102,10 @@ def XYZ_to_RTP2(p_XYZ, Rmajor=0.72):
     Returns:
         torch.Tensor: Transformed point(s) in r-theta-phi coordinates, same shape as input.
     """
-    _require_torch()
+    import torch
+
+    # SOL can override the module's device selector for an explicit CPU or CUDA run.
+    device = getattr(sys.modules[__name__], "device")
     if torch.is_tensor(p_XYZ):
         p_XYZ = p_XYZ.to(device=device, dtype=torch.float64)
     else:
@@ -234,7 +245,7 @@ def RTP_XYZ_JAC2(p_rtp, vec_in, form='xyz2rtp'):
     Raises:
         ValueError: If `form` is not 'rtp2xyz' or 'xyz2rtp'.
     """
-    _require_torch()
+    import torch
     # p_rtp: (N,3), vec_in: (N,3)
     ctheta = torch.cos(p_rtp[:,1])
     stheta = torch.sin(p_rtp[:,1])

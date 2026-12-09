@@ -1,12 +1,24 @@
 """NumPy- and PyTorch-backed field meshes."""
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 
 from .._magnetic_basis import read_basis
 from .numpy_mesh import Mesh
-from .torch_mesh import TorchMesh
+
+if TYPE_CHECKING:
+    from .torch_mesh import TorchMesh
 
 __all__ = ["Mesh", "TorchMesh", "load_field", "load_magnetic_field"]
+
+
+def __getattr__(name):
+    if name == "TorchMesh":
+        from .torch_mesh import TorchMesh
+
+        return TorchMesh
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def load_field(configuration) -> Mesh:

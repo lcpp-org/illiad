@@ -1,5 +1,6 @@
 """Independent field-line solutions and properties, with no file I/O."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -80,8 +81,12 @@ def test_both_directions_preserve_order_and_one_sided_hits():
 
 
 @pytest.mark.parametrize("double_line, expected", [(False, 2), (True, 4)])
-def test_parent_callback_preserves_results(double_line, expected):
-    solver = Poincare(HelicalField(0.003), workers=2)
+def test_parent_callback_preserves_results(double_line, expected, monkeypatch):
+    # Spawn needs to import the module defining the custom field in each worker.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
+    from test_poincare_numerics import HelicalField as ImportableHelicalField
+
+    solver = Poincare(ImportableHelicalField(0.003), workers=2)
     seeds = [[0.10, 0, 0.2], [0.05, 0, 0.2]]
     baseline = solver.run(seeds, 0.5, 4, double_line=double_line)
     consumed = []
