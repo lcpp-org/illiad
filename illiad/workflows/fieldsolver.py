@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import numpy as np
+import warp as wp
 
 from .. import __version__, _config_schema as schema, fieldsolver
 from .._magnetic_basis import BASIS_LAYOUT
@@ -127,7 +128,7 @@ def run_fieldsolver(input_file):
     output_dir.mkdir(parents=True, exist_ok=True)
     major, minor = geometry["RMAJOR_M"], geometry["RMINOR_M"]
     print(f"Rmajor {major:g} m, Rminor {minor:g} m, periodicity {geometry['MAGNETIC_PERIODICITY']}, "
-          f"full mesh {full_counts}, stored mesh {stored_counts}, device {fieldsolver.device}", flush=True)
+          f"full mesh {full_counts}, stored mesh {stored_counts}, device {wp.get_device()}", flush=True)
     mesh = fieldsolver._coil_mesh(full_counts, geometry["MAGNETIC_PERIODICITY"], major, minor)
     common_metadata = {
         **geometry, **BASIS_LAYOUT,
@@ -138,7 +139,7 @@ def run_fieldsolver(input_file):
         "TURN_WEIGHT_CONVENTION": "signed_file_turns_times_reference_current_along_vertex_order",
         "ILLIAD_VERSION": __version__,
         "SOLVER_METHOD": "closed_filament_midpoint_biot_savart",
-        "MESH_COORDINATE_DTYPE": str(mesh.dtype).removeprefix("torch."),
+        "MESH_COORDINATE_DTYPE": mesh.dtype.name,
     }
     for coil, (basis, sidecar) in zip(coil_sets, outputs):
         label, current = coil["LABEL"], coil["REFERENCE_CURRENT_A"]

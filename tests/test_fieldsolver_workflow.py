@@ -10,6 +10,7 @@ import subprocess
 import numpy as np
 import pytest
 import torch
+import warp as wp
 
 from illiad import fieldsolver
 from illiad._magnetic_basis import BASIS_LAYOUT
@@ -28,8 +29,9 @@ SMOKE_INPUT = RESOURCES / "v2_fieldsolver_smoke.example.json"
 
 @pytest.fixture(autouse=True)
 def cpu(monkeypatch):
-    monkeypatch.setattr(fieldsolver, "device", torch.device("cpu"))
     monkeypatch.setattr(torch_mesh, "device", torch.device("cpu"))
+    with wp.ScopedDevice("cpu"):
+        yield
 
 
 @pytest.fixture
@@ -88,7 +90,7 @@ def test_offset_clockwise_covariance_of_direct_field():
     original = xyz.copy()
 
     def direct(vertices, points):
-        mesh = torch.as_tensor(points.T[:, None, None, :])
+        mesh = points.T[:, None, None, :]
         return fieldsolver._field_on_mesh(mesh, [("loop", -2, vertices)], {"loop": 1000})[:, 0, 0].T
 
     reference = direct(xyz, probes)
@@ -111,7 +113,7 @@ def test_vertical_filaments_match_two_coaxial_circular_loops():
     vertical = [filament for filament in fieldsolver._parse_coils(COIL_FILE.read_text())
                 if filament[0] == "Vertical_Field_Coil"]
     z = np.array([-.3, 0, .3])
-    probes = torch.as_tensor(np.stack([np.zeros_like(z), np.zeros_like(z), z])[:, None, None, :])
+    probes = np.stack([np.zeros_like(z), np.zeros_like(z), z])[:, None, None, :]
     measured = fieldsolver._field_on_mesh(probes, vertical, {"Vertical_Field_Coil": 1000})[:, 0, 0]
     # Two counterclockwise 1.5 m loops at z = ±0.82 m, each with 64 turns.
     expected = sum(2e-7 * np.pi * 64_000 * 1.5**2 / (1.5**2 + (z - center)**2)**1.5
@@ -228,7 +230,8 @@ def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch
     assert not np.array_equal(fields["offset"], fields["tor"])
     combined = fieldsolver.field_from_coils(COIL_FILE, [5, 12, 60], [0, 1, 5], .72, .19,
                                           {"toroidal_field": 1000, "Helix": 1000, "Vertical_Field_Coil": 1000})
-    np.testing.assert_allclose(combined, fields["tor"] + fields["hel"] + fields["vert"], rtol=0, atol=3e-16)
+    # The combined solve accumulates segments in file order across coil sets.
+    np.testing.assert_allclose(combined, fields["tor"] + fields["hel"] + fields["vert"], rtol=0, atol=1e-15)
 
     analysis = {
         "ANALYSIS": {"NAME": "smoke"},

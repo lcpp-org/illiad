@@ -1,14 +1,11 @@
 """Generate magnetic-field arrays from coil geometry."""
 
 from pathlib import Path
-from time import perf_counter
 
 import numpy as np
-import torch
+import warp as wp
 
 from .utilities.coordtrans import rot_vecXYZ_byPHI
-
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
 # The tracked coil file differs by up to about 1 micrometre after rounding.
 _CLOSURE_TOLERANCE_M = 2e-6
@@ -74,70 +71,42 @@ def _offset_vertices(xyz, offset_deg):
     return rot_vecXYZ_byPHI(xyz, np.deg2rad(offset_deg))
 
 
+@wp.kernel(enable_backward=False)
+def _biot_savart_points(
+    nodes: wp.array(dtype=wp.vec3d),
+    midpoints: wp.array(dtype=wp.vec3d),
+    current_lengths: wp.array(dtype=wp.vec3d),
+    field: wp.array(dtype=wp.vec3d),
+):
+    i = wp.tid()
+    node = nodes[i]
+    total = wp.vec3d(wp.float64(0.0))
+    for j in range(midpoints.shape[0]):
+        displacement = node - midpoints[j]
+        distance = wp.length(displacement)
+        # A coincident midpoint remains singular and fails basis validation.
+        total += wp.cross(current_lengths[j], displacement) / (distance * distance * distance)
+    field[i] = wp.float64(1e-7) * total
+
+
+def _segment_data(filaments, currents):
+    midpoints = []
+    current_lengths = []
+    for label, turns, vertices in filaments:
+        previous = np.roll(vertices, 1, axis=0)
+        midpoints.append((previous + vertices) / 2)
+        current_lengths.append((turns * currents[label]) * (vertices - previous))
+    return np.concatenate(midpoints), np.concatenate(current_lengths)
+
+
 def biotsavart_mesh(mesh, filament, current, Npoints):
-    """Calculates the magnetic field on a mesh of Cartesian points using the Biot-Savart Law for a single current filament.
-    Args:
-        mesh (torch.Tensor): A tensor of shape (3, nr, ntheta, nphi) representing the Cartesian coordinates of the mesh points where the magnetic field is to be calculated.
-        filament (torch.Tensor): A tensor of shape (3, Npoints) representing the 3D coordinates of the filament points defining the current path.
-        current (float or torch.Tensor): The current (in Amperes) flowing through the filament.
-        Npoints (int): The number of points along the filament (must match filament's second dimension).
-    Returns:
-        torch.Tensor: A tensor of the same shape as `mesh`, representing the magnetic field vectors (in Tesla) at each mesh point.
-    Notes:
-        - The calculation uses the Biot-Savart Law and returns the field in SI units (Tesla).
-        - The result is scaled by 1.0e-7 (i.e., μ₀/(4π)).
-        - Assumes all tensors are on the same device and have compatible shapes.
+    """Return a single closed filament's field on a Cartesian NumPy mesh.
+
+    The mesh has axes (component, r, theta, phi). The filament has shape
+    (3, Npoints) in metres, and current is in amperes.
     """
-
-    B = torch.zeros(mesh.shape, dtype=torch.float64, device=device)
-
-    for i in range(Npoints):
-        P1 = filament[:,i-1] # [meters]
-        P2 = filament[:,i] # [meters]
-
-        dl = P2 - P1
-        dI = current * dl # [Amps*meters]
-
-        midpoint = (P1 + P2) / 2
-        Rv = (mesh.T - midpoint)
-
-        Rm = torch.norm(Rv, dim=3).T
-        Rm3 = Rm*Rm*Rm
-
-        B += torch.linalg.cross( dI.expand_as(Rv), Rv, dim=3 ).T / Rm3[:None]
-
-    return 1.0e-7 * B # [Tesla]
-
-def loop_through_coils(Bxyz, xyz_mesh, mycoils, coiltype, turns, currents):
-    """
-    Computes and sums the magnetic field contributions from multiple coils over a mesh grid.
-    For each coil in `mycoils`, determines the current based on its type and number of turns,
-    computes the magnetic field using the Biot-Savart law, and accumulates the result in `Bxyz`.
-    Args:
-        Bxyz (np.ndarray or torch.Tensor): The array or tensor to accumulate the total magnetic field (shape: [..., 3]).
-        xyz_mesh (np.ndarray or torch.Tensor): The mesh grid of Cartesian coordinates where the field is evaluated.
-        mycoils (list): List of coil definitions, each as an array-like of points describing the coil geometry.
-        coiltype (list of str): List of coil type strings (e.g., 'Helix', 'toroidal_field', 'Vertical_Field_Coil').
-        turns (list or np.ndarray): Number of turns for each coil.
-        currents (dict): Current per turn in amperes, keyed by coil type.
-    """
-    ## CALLS FIELDSOLVER FOR EVERY CURRENT LOOP, SUMS RESULTS
-    tic  = perf_counter()
-    for n, coil in enumerate(mycoils):
-
-        print(f"Coil({n+1:02d}/{len(mycoils):02d}) {coiltype[n]}", flush=True)
-        current = turns[n] * currents[coiltype[n]]
-
-        coilpts = np.asarray(coil, dtype=np.float64)
-        thiscoil = torch.tensor(coilpts) #, dtype=torch.float64)
-        filament = thiscoil.T[:3].to(device)
-        ## Mesh-ified
-        N = filament.shape[1]
-        Bxyz += biotsavart_mesh(xyz_mesh, filament, current, N)
-
-
-    toc = perf_counter()
-    print('Solution took {:.5f}s'.format(toc-tic))
+    vertices = np.asarray(filament, dtype=np.float64).T[:Npoints]
+    return _field_on_mesh(mesh, [(None, 1, vertices)], {None: current})
 
 
 def field_from_coils(coil_file, mesh_size, mesh_periodicity, major_radius, minor_radius, currents):
@@ -197,21 +166,26 @@ def _coil_mesh(mesh_size, mesh_periodicity, major_radius, minor_radius):
     print(' min. r={}, min. theta={}, min. phi={}'.format(r_minimum, theta_minimum, phi_minimum))
     ## END MESH PERIODICITY SETUP
 
-    ## CREATE REGULARLY-=SPACED ARRAYS FOR EACH COORDINATE
-    i_R     = torch.linspace(     r_minimum,     r_maximum,     nr)#.astype(np.float64)
-    i_THETA = torch.linspace( theta_minimum, theta_maximum, ntheta)#.astype(np.float64)
-    i_PHI   = torch.linspace(   phi_minimum,   phi_maximum,   nphi)#.astype(np.float64)
+    # Keep the release's float32 node arithmetic before promoting to float64.
+    r = np.linspace(r_minimum, r_maximum, nr, dtype=np.float32)[:, None, None]
+    theta = np.linspace(theta_minimum, theta_maximum, ntheta, dtype=np.float32)[None, :, None]
+    phi = np.linspace(phi_minimum, phi_maximum, nphi, dtype=np.float32)[None, None, :]
 
-    # Create Cartesian Mesh
-    rr, tt, pp = torch.meshgrid(i_R, i_THETA, i_PHI, indexing="ij")
-    xx = (major_radius + rr*torch.cos(tt))*torch.cos(pp)
-    yy = -(major_radius + rr*torch.cos(tt))*torch.sin(pp)
-    zz = rr*torch.sin(tt)
-    return torch.stack([xx, yy, zz]).to(device)
+    radius = np.float32(major_radius) + r * np.cos(theta)
+    x = radius * np.cos(phi)
+    y = -radius * np.sin(phi)
+    z = np.broadcast_to(r * np.sin(theta), x.shape)
+    return np.stack((x, y, z))
 
 
 def _field_on_mesh(xyz_mesh, filaments, currents):
-    labels, turns, vertices = zip(*filaments)
-    field = torch.zeros(xyz_mesh.shape, dtype=torch.float64, device=device)
-    loop_through_coils(field, xyz_mesh, vertices, labels, turns, currents)
-    return field.cpu().numpy()
+    device = wp.get_device()
+    midpoints, current_lengths = _segment_data(filaments, currents)
+    nodes = wp.array(np.ascontiguousarray(xyz_mesh.reshape(3, -1).T, dtype=np.float64),
+                     dtype=wp.vec3d, device=device)
+    midpoints = wp.array(midpoints, dtype=wp.vec3d, device=device)
+    current_lengths = wp.array(current_lengths, dtype=wp.vec3d, device=device)
+    field = wp.empty_like(nodes)
+    wp.launch(_biot_savart_points, dim=len(nodes), inputs=[nodes, midpoints, current_lengths],
+              outputs=[field], device=device)
+    return np.ascontiguousarray(field.numpy().T.reshape(xyz_mesh.shape))
