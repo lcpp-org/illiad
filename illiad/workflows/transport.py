@@ -273,10 +273,15 @@ def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
                              Z_b=plasma["BACKGROUND_ION_CHARGE_NUM"], max_time_levels=integration["MAX_TIME_LEVELS"])
         status(log, f"Running Boris on {device}, tracking {len(ids)} ions")
         history_options = dict(trace_IDs=ids, trace_stride=tracking["STRIDE"],
+                               plane_crossings=config.get("PLANE_CROSSINGS"),
                                max_saved_levels=tracking["MAX_SAVED_LEVELS"], **collision_options)
         history = solver.integrate(ions, magnetic_grid, electric, ion_density=density, **history_options)
         status(log, "Processing wall impacts and trajectories")
         results = _write_products(paths, history, ids, integration["DT"], ions[0].mass, field, log, ion["INITIAL_TEMP_EV"])
+        if history.plane_crossings is not None:
+            filename = "Plane_crossings.npz"
+            np.savez_compressed(paths.data / filename, **history.plane_crossings)
+            results["PLANE_CROSSINGS_FILE"] = filename
         results.update(SELECTED_LCFS_INDEX=lcfs, LAUNCH_SURFACE_INDEX=launch_index,
                        N_EMITTERS=sampling["N_EMITTERS"], N_PARTICLES=len(ions),
                        N_TRACKED=len(ids), COLLISIONS=collisions, PLASMA_POTENTIAL=plasma["PLASMA_POTENTIAL"],

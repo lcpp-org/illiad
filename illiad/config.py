@@ -426,6 +426,13 @@ def _plasma(config, supplied):
 
 def _transport(config, raw, nplanes):
     _plasma(config, raw.get("PLASMA", {}))
+    planes = config["PLANE_CROSSINGS"]
+    angles = [angle % 360.0 for angle in planes["PHI_DEG"]]
+    if len(set(angles)) != len(angles):
+        raise ConfigError("PLANE_CROSSINGS.PHI_DEG requires unique angles modulo 360")
+    if 2 * len(angles) * planes["NR"] * planes["NTHETA"] * planes["TIME_BINS"] >= 2**31:
+        raise ConfigError("PLANE_CROSSINGS histogram dimensions exceed Warp indexing limits")
+    planes["PHI_DEG"] = angles
     ion = config["ION"]
     ion.setdefault("MASS_AMU", constants.get_species_mass_amu(ion["SPECIES"]))
     sampling = config["SAMPLING"]

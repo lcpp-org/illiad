@@ -23,6 +23,7 @@ from .mesh.warp_mesh import (
     minor_radius,
     xyz_to_rtp,
 )
+from .plane_crossings import PlaneCrossingHistogram, PlaneTallies, tally_crossings
 from .utilities.physical_constants import ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU, get_species_mass_amu
 
 
@@ -39,6 +40,7 @@ class BorisHistory:
     velocities: np.ndarray | None
     saved_steps: list[int]
     updates: int
+    plane_crossings: dict | None = None
 
 
 class Boris:
@@ -77,7 +79,7 @@ class Boris:
     def integrate(self, ions, Bfield, Efield=None, ion_density=None, trace_IDs=(), trace_stride=1,
                   ion_neutral_collisions=None, ion_ion_collisions=None, *, seed=None,
                   max_saved_levels=None, save_velocities=True,
-                  step_chunk_size=16, compaction_interval=256):
+                  step_chunk_size=16, compaction_interval=256, plane_crossings=None):
         """Advance prepared ions and return a BorisHistory of NumPy arrays.
 
         A chunk size of 1 and compaction interval of 0 allow single-step comparison.
@@ -128,9 +130,12 @@ class Boris:
             raise IndexError("No capacity for the Boris launch sample")
         self.log.info("Starting Warp %s integration of %d particles (chunk size %d, compaction interval %d)",
                         wp.__version__, n, step_chunk_size, compaction_interval)
+        histogram = None
+        if plane_crossings is not None and len(plane_crossings["PHI_DEG"]):
+            histogram = PlaneCrossingHistogram(plane_crossings, Bfield.geometry, ions, steps, Bfield.values.device)
         history = _run_particles(x, v, qdt2m, ids, Bfield, Efield, self.dt, steps,
                                  stride, levels, save_velocities, step_chunk_size, compaction_interval,
-                                 collisions, seed)
+                                 collisions, seed, histogram)
         self.log.info("Warp Boris integration of %d particles took %.3f s", n, perf_counter() - started)
         return history
 
@@ -213,7 +218,8 @@ def initialize_velocity(state: ParticleState, magnetic: VectorGrid, electric: Ve
 def push_and_record_wall(state: ParticleState, traces: TraceBuffers, magnetic: VectorGrid,
                          electric: VectorGrid, has_electric: bool, collisions: CollisionConfig,
                          dt: wp.float64, first_step: int,
-                         chunk_steps: int, active_ids: wp.array(dtype=wp.int32), use_compaction: bool):
+                         chunk_steps: int, active_ids: wp.array(dtype=wp.int32), use_compaction: bool,
+                         planes: PlaneTallies, tally_planes: bool):
     i = wp.tid()
     if use_compaction:
         i = active_ids[i]
@@ -250,7 +256,10 @@ def push_and_record_wall(state: ParticleState, traces: TraceBuffers, magnetic: V
             v, rng = collide(v, n_b, collisions, dt, rng)
             v = _rotate_velocity(v, t, s)
         v = v + kick
-        x = x + v * dt
+        end = x + v * dt
+        if tally_planes and wp.isfinite(end) and wp.isfinite(v):
+            tally_crossings(planes, x, end, v, g.R0, g.a, i, step)
+        x = end
 
         row = step // traces.stride
         if step % traces.stride == 0 and row < traces.positions.shape[0] and traces.positions.shape[1] > 0:
@@ -355,7 +364,7 @@ def _allocate_traces(ids, n, levels, stride, save_velocities, device):
 
 
 def _launch_chunks(state, traces, magnetic, electric, has_electric, collisions, dt, steps,
-                   chunk_size, compaction_interval):
+                   chunk_size, compaction_interval, histogram):
     device = magnetic.values.device
     launch_count = len(state.x)
     use_compaction = compaction_interval > 0
@@ -365,12 +374,13 @@ def _launch_chunks(state, traces, magnetic, electric, has_electric, collisions, 
     remaining = wp.empty(1, dtype=wp.int32, device=device)
     check_interval = compaction_interval or 256
     last_check = 0
+    planes = histogram.tallies if histogram is not None else PlaneTallies()
     with tqdm(total=steps, desc="Boris (Warp)", unit="step", disable=None) as progress:
         for first_step in range(1, steps + 1, chunk_size):
             chunk_steps = min(chunk_size, steps - first_step + 1)
             wp.launch(push_and_record_wall, launch_count,
                       [state, traces, magnetic, electric, has_electric, collisions, dt, first_step,
-                       chunk_steps, ids, use_compaction], device=device)
+                       chunk_steps, ids, use_compaction, planes, histogram is not None], device=device)
             progress.update(chunk_steps)
             end_step = first_step + chunk_steps - 1
             if end_step - last_check < check_interval or end_step == steps:
@@ -394,7 +404,7 @@ def _launch_chunks(state, traces, magnetic, electric, has_electric, collisions, 
 
 
 def _run_particles(x, v, qdt2m, ids, magnetic, electric, dt, steps, stride, levels, save_velocities,
-                   chunk_size, compaction_interval, collisions, seed):
+                   chunk_size, compaction_interval, collisions, seed, histogram):
     device = magnetic.values.device
     n = len(x)
     state = ParticleState()
@@ -417,7 +427,7 @@ def _run_particles(x, v, qdt2m, ids, magnetic, electric, dt, steps, stride, leve
     wp.launch(initialize_velocity, n, [state, magnetic, electric, has_electric, steps > 0], device=device)
 
     stopped = (_launch_chunks(state, traces, magnetic, electric, has_electric, collisions, dt, steps,
-                              chunk_size, compaction_interval) if steps else state.stop_step.numpy())
+                              chunk_size, compaction_interval, histogram) if steps else state.stop_step.numpy())
     if np.any(stopped == -2):
         raise FloatingPointError("Nonfinite particle state after Warp Boris integration")
     hit_ids = np.flatnonzero(stopped >= 0)
@@ -441,5 +451,6 @@ def _run_particles(x, v, qdt2m, ids, magnetic, electric, dt, steps, stride, leve
         positions = np.empty((rows, 0, 3), dtype=np.float64)
         velocities = np.empty_like(positions) if save_velocities else None
     hits = wp.array(hit_ids, dtype=wp.int32, device=device)
+    crossings = histogram.products(dt, final_step) if histogram is not None else None
     return BorisHistory(state.x[hits].numpy(), state.v[hits].numpy(), state.last_inside.numpy(),
-                        hit_ids, positions, velocities, saved_steps, final_step)
+                        hit_ids, positions, velocities, saved_steps, final_step, crossings)

@@ -214,6 +214,10 @@ TRANSPORT = {
         "ION_ION": (nullable(choices("fokker_planck")), None),
     },
     "INTEGRATION": {"DT": (positive, 1e-8), "TMAX": (positive, 0.001)},
+    "PLANE_CROSSINGS": {
+        "PHI_DEG": (array(number), []),
+        "NR": (count, 64), "NTHETA": (count, 128), "TIME_BINS": (count, 1),
+    },
     "SAMPLING": {
         "NPHI": (planes, 120), "NTHETA": (count, 60), "NPARTICLES_PER_EMITTER": (count, 10),
         "LAUNCH_SURFACE_INDEX": (nullable(index), None), "DELTRS": (array(number), [0.0]),

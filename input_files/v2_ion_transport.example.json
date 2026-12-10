@@ -21,6 +21,12 @@
     "DT": 1e-8,
     "TMAX": 0.004
   },
+  "PLANE_CROSSINGS": {
+    "PHI_DEG": [],
+    "NR": 64,
+    "NTHETA": 128,
+    "TIME_BINS": 1
+  },
   "SAMPLING": {
     "LAUNCH_SURFACE_INDEX": 45,
     "POLOIDAL_ANGLE": "geometric",

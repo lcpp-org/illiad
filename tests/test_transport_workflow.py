@@ -88,6 +88,7 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     paths = cfg.paths
     doc = read_manifest(paths)
     result = doc["results"]
+    assert "PLANE_CROSSINGS_FILE" not in result
     assert doc["configuration"] == cfg.configuration
     assert paths.directory == parent.paths.directory / "transport/trace-001"
     assert result["N_EMITTERS"] == 12 and result["N_PARTICLES"] == 24 and result["N_TRACKED"] == 4
@@ -134,6 +135,7 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     inputs = json.loads(cfg.input_file.read_text())
     inputs["ANALYSIS"]["RUN"] = "inner"
     inputs["SAMPLING"]["LAUNCH_SURFACE_INDEX"] = 2
+    inputs["PLANE_CROSSINGS"] = {"PHI_DEG": [360, 180], "NR": 3, "NTHETA": 6, "TIME_BINS": 2}
     alternative = resolve(tmp_path, "ion_transport", **inputs)
     completed = cli(alternative)
     assert completed.returncode == 0, completed.stderr
@@ -144,6 +146,10 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     for key in ("SELECTED_LCFS_INDEX", "N_EMITTERS", "N_PARTICLES", "N_TRACKED", "ELECTRIC_FIELD_MULTIPLIER_V"):
         assert inner["results"][key] == result[key]
     assert inner["results"]["LAUNCH_SURFACE_INDEX"] == 2
+    with np.load(alternative.paths.data / inner["results"]["PLANE_CROSSINGS_FILE"]) as crossings:
+        np.testing.assert_array_equal(crossings["phi_deg"], [0, 180])
+        assert crossings["counts"].shape == (2, 2, 2, 3, 6)
+        assert crossings["n_particles"] == 24
     log = (alternative.paths.logs / "boris.log").read_text()
     assert "Profile LCFS index: 1" in log and "Ion launch surface index: 2" in log
 
