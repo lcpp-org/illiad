@@ -34,6 +34,8 @@ import importlib.abc
 import sys
 import matplotlib as mpl
 
+mpl.use('Agg')
+
 class BlockGraphics(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
         if fullname.split('.')[0] in {'fastplotlib', 'pygfx', 'wgpu', 'rendercanvas', 'PySide6',

@@ -440,10 +440,10 @@ def test_output_process_failure_cannot_reuse_archived_plane(magnetic_input, tmp_
             yield run
 
     monkeypatch.setattr(workflow, "start_stage", obstruct_plane)
-    with pytest.raises(IsADirectoryError, match="poincare_0001"):
+    with pytest.raises((IsADirectoryError, PermissionError), match="poincare_0001") as error:
         workflow.run_poincare(resolved, rerun=True)
     assert_incomplete(paths)
-    assert_failure_log(paths, "IsADirectoryError")
+    assert_failure_log(paths, f"{type(error.value).__name__}:")
     archive, = paths.output_root.glob(".illiad/torus/archive-*/torus")
     assert snapshot(archive) == before
 

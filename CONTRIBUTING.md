@@ -46,7 +46,7 @@ branch uses Warp for field generation, transport, and SOL tracing.
 ## Running the tests
 
 Follow the [README installation procedure](README.md#requirements-and-installation)
-with Python 3.13 and the `test` extra to match CPU CI.
+with the `test` extra. CPU CI covers Python 3.11 and 3.14 on Linux and Windows.
 For development directly from the checkout, you can install the test extra
 in editable mode with `python -m pip install -e ".[test]"`. Use the ordinary
 installation when checking the installed package as CI does.
@@ -56,7 +56,7 @@ Run the tests from outside the checkout with the virtual environment active.
 ```bash
 source_checkout="$PWD"
 cd "$(mktemp -d)"
-MPLBACKEND=Agg python -I -m pytest --import-mode=importlib "$source_checkout/tests"
+MPLBACKEND=Agg python -I -m pytest "$source_checkout/tests"
 ```
 
 Put each tested capability in a `tests/test_<topic>.py` module and name test

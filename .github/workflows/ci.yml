@@ -11,18 +11,25 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.14"]
+    runs-on: ${{ matrix.os }}
     env:
+      CUDA_VISIBLE_DEVICES: ""
       MPLBACKEND: Agg
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python-version }}
       - name: Install ILLIAD and its test dependencies
         run: python -m pip install ".[test]"
       - name: Check installed dependencies
         run: python -m pip check
       - name: Test the installed package outside the source tree
         working-directory: ${{ runner.temp }}
-        run: python -I -m pytest --import-mode=importlib "$GITHUB_WORKSPACE/tests"
+        # Pytest's default import mode lets test modules share helpers.
+        run: python -I -m pytest "${{ github.workspace }}/tests"

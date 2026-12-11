@@ -195,10 +195,12 @@ def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch
                          capture_output=True, text=True, timeout=120)
     assert run.returncode == 0, run.stderr
     assert "Finished 3 basis fields" in run.stdout
+    assert "device cpu" in run.stdout
     assert not (tmp_path / "output").exists()
 
     output = Path(config["OUTPUT_DIR"])
-    variants = [(500, "half.npy", 360), (-1000, "negative.npy", 0), (1000, "offset.npy", 450)]
+    # Offset by half the 9-degree spacing of the 40 toroidal coils, plus a full turn.
+    variants = [(500, "half.npy", 360), (-1000, "negative.npy", 0), (1000, "offset.npy", 364.5)]
     config["COIL_SETS"] = [dict(LABEL="toroidal_field", REFERENCE_CURRENT_A=current,
                                 OUTPUT_FILE=name, PHI_OFFSET_DEG=offset) for current, name, offset in variants]
     path.write_text(json.dumps(config))
@@ -208,7 +210,7 @@ def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch
     fields = {}
     for name, current, offset, counts in [
         ("tor", 1000, 0, (40, 2000)), ("hel", 1000, 0, (14, 1120)), ("vert", 1000, 0, (2, 198)),
-        ("half", 500, 0, (40, 2000)), ("negative", -1000, 0, (40, 2000)), ("offset", 1000, 90, (40, 2000)),
+        ("half", 500, 0, (40, 2000)), ("negative", -1000, 0, (40, 2000)), ("offset", 1000, 4.5, (40, 2000)),
     ]:
         basis = output / f"{name}.npy"
         fields[name] = field = np.load(basis)
@@ -224,9 +226,10 @@ def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch
         assert (metadata["FILAMENT_COUNT"], metadata["RETAINED_VERTEX_COUNT"]) == counts
         assert metadata["MESH_COORDINATE_DTYPE"] == "float32"
         assert metadata["ARRAY_DTYPE"] == "float64"
-    np.testing.assert_array_equal(fields["half"], .5 * fields["tor"])
-    np.testing.assert_array_equal(fields["negative"], -fields["tor"])
-    assert not np.array_equal(fields["offset"], fields["tor"])
+    # Allow FP64 roundoff in independent segment sums, with a 1 fT floor near zero.
+    np.testing.assert_allclose(fields["half"], .5 * fields["tor"], rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(fields["negative"], -fields["tor"], rtol=1e-12, atol=1e-15)
+    assert not np.allclose(fields["offset"], fields["tor"], rtol=1e-12, atol=1e-15)
     combined = fieldsolver.field_from_coils(COIL_FILE, [5, 12, 60], [0, 1, 5], .72, .19,
                                           {"toroidal_field": 1000, "Helix": 1000, "Vertical_Field_Coil": 1000})
     # The combined solve accumulates segments in file order across coil sets.

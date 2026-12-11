@@ -73,42 +73,44 @@ Release artifact contents are summarized in
 
 ## Requirements and Installation
 
-Use Python 3.11 or newer. CI uses Python 3.13. The package installs Warp
-alongside NumPy, SciPy, Matplotlib, and tqdm. Warp runs on the CPU and can
-use a supported NVIDIA GPU with a compatible driver.
+Use an existing Python interpreter version 3.11 or newer. The CPU CI matrix
+targets Python 3.11 and 3.14 on Linux and Windows. The standard Warp wheel
+supports CPU execution and generally needs no separate CUDA Toolkit. CUDA
+execution requires a supported NVIDIA GPU and a compatible driver. See the
+[Warp installation guide](https://nvidia.github.io/warp/stable/user_guide/installation.html).
 
-Clone the Warp feature branch and create a virtual environment in the checkout.
+### Linux / WSL
 
 ```bash
 git clone --branch feature/warp https://github.com/lcpp-org/illiad.git
 cd illiad
-python3.13 -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
-```
-
-Install ILLIAD from the repository root. The base installation provides the
-numerical commands and static figures.
-
-```bash
 python -m pip install .
 ```
 
-To install ILLIAD with optional dependencies, choose the corresponding command.
+### Native Windows (PowerShell)
 
-```bash
-python -m pip install ".[test]"          # pytest
-python -m pip install ".[viewer]"        # interactive playback and PNG export
-python -m pip install ".[viewer,export]" # playback, PNG and MP4 export
+```powershell
+git clone --branch feature/warp https://github.com/lcpp-org/illiad.git
+cd illiad
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install .
 ```
 
-Fastplotlib requires a usable WGPU adapter. PNG and MP4 use an offscreen
-canvas and can run without a desktop session when the graphics driver
-supports offscreen rendering.
+Use `py -m venv .venv` if the Python launcher selects a compatible interpreter.
+If PowerShell blocks activation, run the following in the current session and
+retry activation.
 
-Specialized research scripts under `misc_scripts/` may need separately
-installed dependencies such as pandas or gmsh.
+```powershell
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process
+```
 
-### HPC installation
+You can also run the virtual environment's Python directly without activation,
+for example `.\.venv\Scripts\python.exe -m pip install .`.
+
+### Illinois Campus Cluster
 
 On the University of Illinois Campus Cluster, Python 3.13.2 virtual environment
 setup and package installation were verified on a login node. CUDA execution
@@ -135,9 +137,8 @@ Python and pip point to `.venv` and Python reports version 3.13.2.
 type -a python
 python --version
 python -m pip --version
+python -m pip install .
 ```
-
-Continue with the ILLIAD installation command above.
 
 Load the same modules, apply the same environment variable settings, and
 activate the existing virtual environment in each Slurm batch job. For CUDA,
@@ -149,41 +150,39 @@ nvidia-smi
 python -c 'import warp as wp; print(wp.get_devices())'
 ```
 
-### Verify the installation
+### Installation options and verification
 
-From the repository root with the virtual environment active, run the checks
-in the parent directory so the version check imports the installed package.
+Run the install command from the repository root. A standard installation
+(`python -m pip install .`) provides the numerical commands and static figures.
+For development, `python -m pip install -e .` uses the checkout directly, so
+source edits and `git pull` take effect without leaving stale installed modules.
+Dependency or entry-point changes may still require reinstallation. After
+updating a standard installation, repeat its install command with the same extras.
 
 ```bash
-(
-    cd ..
-    python -m pip check
-    python -c 'import illiad; print(illiad.__version__)'
-    illiad-fieldsolver --help
-    illiad-poincare --help
-    illiad-flux-profile --help
-    illiad-boris --help
-)
+python -m pip install ".[test]"               # pytest
+python -m pip install ".[viewer]"             # interactive playback and PNG export
+python -m pip install ".[viewer,export]"      # playback, PNG and MP4 export
+python -m pip install -e ".[test,viewer,export]"  # all development and visualization extras
 ```
 
-For scientific calculations, use the [input templates](input_files/) and the
-[analysis workflow examples](#analysis-workflow).
+Fastplotlib requires a usable WGPU adapter. PNG and MP4 use an offscreen
+canvas and can run without a desktop session when the graphics driver
+supports offscreen rendering. Specialized research scripts under `misc_scripts/`
+may need separately installed dependencies such as pandas or gmsh.
 
-### Update an existing installation
-
-From the source checkout, activate the existing environment, update the branch,
-and reinstall ILLIAD.
+With the virtual environment active, check dependencies and Warp devices. Run
+pytest from the repository root if you installed the `test` extra.
 
 ```bash
-source .venv/bin/activate
-git pull --ff-only
-python -m pip install .
 python -m pip check
+python -c "import warp as wp; print(wp.get_devices())"
+python -m pytest
 ```
 
-If you use extras, repeat the corresponding install command above in place of
-`python -m pip install .`. See the [contributor guide](CONTRIBUTING.md#running-the-tests)
-for development setup and tests.
+See the [contributor guide](CONTRIBUTING.md#running-the-tests) for testing a
+standard installation outside the checkout. For scientific calculations, use
+the [input templates](input_files/) and [analysis workflow examples](#analysis-workflow).
 
 ## Commands
 

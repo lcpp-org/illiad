@@ -21,9 +21,9 @@
     "NPLANES": 360
   },
   "INTEGRATION": {
-    "SPINS": 300,
-    "DOUBLE_LINE": true,
-    "NTHREADS": 24,
+    "SPINS": 600,
+    "DOUBLE_LINE": false,
+    "NTHREADS": -1,
     "SOLVER": "LSODA",
     "RTOL": 2.49e-12,
     "ATOL": 1e-8
