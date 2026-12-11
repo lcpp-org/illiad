@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from illiad.plane_crossing_plots import DIRECTIONS, MODES, load_histogram, plot_histogram
+from illiad.plane_crossing_plots import DIRECTIONS, MODES, load_histogram, plane_index_at_phi, plot_histogram
 from illiad.poincare_io import load_plane, plane_index_at_angle
 
 
@@ -66,13 +66,7 @@ def main(argv=None):
         if args.dpi <= 0 or min(args.figsize) <= 0 or not np.isfinite(args.figsize).all():
             raise ValueError("DPI and figure dimensions must be positive")
         data = load_histogram(args.source)
-        plane = 0
-        if args.plane is not None:
-            delta = (data["phi_deg"] - args.plane + 180) % 360 - 180
-            matches = np.flatnonzero(np.abs(delta) <= 1e-10)
-            if len(matches) != 1:
-                raise ValueError(f"Expected one saved plane at {args.plane:g} degrees")
-            plane = int(matches[0])
+        plane = plane_index_at_phi(data, args.plane)
         overlays = _overlays(data, plane, run, args.magnetic_data, args.lcfs, args.surfaces)
         fig = plot_histogram(
             data, args.histogram, args.direction, plane_index=plane, time_bin=args.time_bin,

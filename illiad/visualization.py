@@ -219,7 +219,23 @@ class _IonScene:
         self.subplot.title = title
 
 
+def _ion_scene_factory(trace, options, size, *, log_scale=False):
+    def make_scene(canvas):
+        figure = _graphics_figure(canvas, size, trace.major_radius + trace.minor_radius)
+        scene = _IonScene(figure, trace, options, size)
+        if log_scale and scene.scale_label:
+            _LOG.info("%s", scene.scale_label)
+        return figure, scene
+
+    return make_scene
+
+
 def _play(trace, frames, fps, size, options, status):
+    return _play_scene(frames, fps, size, _ion_scene_factory(trace, options, size),
+                       "ILLIAD ion trajectories", status)
+
+
+def _play_scene(frames, fps, size, make_scene, title, status):
     try:
         from PySide6 import QtCore, QtWidgets
         from rendercanvas.qt import QRenderWidget
@@ -231,20 +247,19 @@ def _play(trace, frames, fps, size, options, status):
     if owns_app:
         app = QtWidgets.QApplication([])
 
-    class TraceWindow(QtWidgets.QWidget):
+    class PlaybackWindow(QtWidgets.QWidget):
         def closeEvent(self, event):
             timer.stop()
             canvas.close()
             super().closeEvent(event)
 
-    window = TraceWindow()
-    window.setWindowTitle("ILLIAD ion trajectories")
+    window = PlaybackWindow()
+    window.setWindowTitle(title)
     window.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
     canvas = QRenderWidget(parent=window, size=size)
     timer = QtCore.QTimer(window)
     try:
-        figure = _graphics_figure(canvas, size, trace.major_radius + trace.minor_radius)
-        scene = _IonScene(figure, trace, options, size)
+        figure, scene = make_scene(canvas)
         root = QtWidgets.QVBoxLayout(window)
         root.addWidget(canvas, stretch=1)
         root.addWidget(QtWidgets.QLabel(status))
@@ -383,22 +398,24 @@ def _write_png(image, path, size):
 
 
 def _export(trace, frames, fps, size, output, options):
+    make_scene = _ion_scene_factory(trace, options, size, log_scale=True)
+    return _export_scene(frames, fps, size, output, make_scene)
+
+
+def _export_scene(frames, fps, size, output, make_scene):
     encoder = _encoder() if output.suffix.lower() == ".mp4" else None
     try:
         from rendercanvas.offscreen import RenderCanvas
     except ImportError as exc:
-        raise ImportError('Ion visualization requires rendercanvas. Install with pip install ".[viewer]".') from exc
+        raise ImportError('Animation requires rendercanvas. Install with pip install ".[viewer]".') from exc
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=output.parent, prefix=".ion-", suffix=output.suffix, delete=False) as stream:
+    with NamedTemporaryFile(dir=output.parent, prefix=".illiad-", suffix=output.suffix, delete=False) as stream:
         temporary = Path(stream.name)
     try:
         canvas = RenderCanvas(size=size, pixel_ratio=1)
         try:
-            figure = _graphics_figure(canvas, size, trace.major_radius + trace.minor_radius)
-            scene = _IonScene(figure, trace, options, size)
-            if scene.scale_label:
-                _LOG.info("%s", scene.scale_label)
+            figure, scene = make_scene(canvas)
             figure[0, 0].title.font_size = min(max(16, size[1] / 52), max(4, size[0] / 34))
             completed_draws = 0
 
