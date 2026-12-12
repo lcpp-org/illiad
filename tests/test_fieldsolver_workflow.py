@@ -190,7 +190,7 @@ def test_nonfinite_solver_result_is_never_published(inputs, monkeypatch):
 
 def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch):
     path, config = inputs
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
     run = subprocess.run(["illiad-fieldsolver", "--inputs", str(path)], cwd=tmp_path,
                          capture_output=True, text=True, timeout=120)
     assert run.returncode == 0, run.stderr
