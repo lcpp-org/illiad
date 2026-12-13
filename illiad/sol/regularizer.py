@@ -21,14 +21,7 @@ from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
 from illiad.utilities.coordtrans import XYZ_to_RTP_many
-from .crossings import (
-    TRACE_LCFS_INDEX_FILENAME,
-    TRACE_LENGTH_LIMIT_FILENAME,
-    TRACE_SPINS_FILENAME,
-    TRACE_VESSEL_RADIUS_FILENAME,
-    open_plane_crossing_source,
-)
-from .tracer import load_lcfs_boundary, load_poincare_settings
+from .tracer import load_lcfs_boundary
 
 
 RHO_FILENAME = "rho_grid_m.npy"
@@ -41,7 +34,7 @@ INDEX_SPOOL_DTYPE = np.dtype(
 
 
 def validate_regularizer_settings(params):
-    """Validate the public regularization settings."""
+    """Validate the regularization settings."""
     for key in (
         "N_RHO",
         "N_THETA",
@@ -471,7 +464,7 @@ def fill_missing_cells(field, exterior, grid_x, grid_z, params):
 
 
 def regularize_field(
-    analysis_dir,
+    magnetic_data,
     source,
     lcfs_index,
     rho,
@@ -479,7 +472,7 @@ def regularize_field(
     grid_x,
     grid_z,
     output_path,
-    sim_io,
+    log,
     params,
 ):
     """Build and atomically save the regular connection-length field."""
@@ -503,7 +496,7 @@ def regularize_field(
         disable=not params["SHOW_PROGRESS"],
     )
     log_context = (
-        logging_redirect_tqdm(loggers=[sim_io.log])
+        logging_redirect_tqdm(loggers=[log])
         if params["SHOW_PROGRESS"]
         else nullcontext()
     )
@@ -512,7 +505,7 @@ def regularize_field(
             for plane_index in progress:
                 phi_deg = float(source.plane_phi_deg[plane_index])
                 boundary, _ = load_lcfs_boundary(
-                    analysis_dir,
+                    magnetic_data,
                     phi_deg,
                     lcfs_index,
                 )
@@ -531,7 +524,7 @@ def regularize_field(
                 )
                 field[plane_index] = regular
                 plane_samples = source.plane_sample_count(plane_index)
-                sim_io.log.info(
+                log.info(
                     "Regularized phi=%03.0f deg: %d/%d raw samples used, "
                     "%d directly occupied exterior cells, %d filled cells, "
                     "%d samples in the busiest cell.",
@@ -555,7 +548,7 @@ def regularize_field(
         temporary_path.unlink(missing_ok=True)
         raise
 
-    sim_io.log.info(
+    log.info(
         "REGULAR CONNECTION-LENGTH FIELD FINISHED IN %.3f seconds.",
         perf_counter() - start_time,
     )
@@ -563,7 +556,7 @@ def regularize_field(
 
 
 def regularize_accumulator(
-    analysis_dir,
+    magnetic_data,
     accumulator,
     plane_phi_deg,
     lcfs_index,
@@ -572,7 +565,7 @@ def regularize_accumulator(
     grid_x,
     grid_z,
     output_path,
-    sim_io,
+    log,
     params,
 ):
     """Fill LCFS-exterior gaps and atomically save direct statistics."""
@@ -587,7 +580,7 @@ def regularize_accumulator(
     try:
         for plane_index, phi_deg in enumerate(plane_phi_deg):
             boundary, _ = load_lcfs_boundary(
-                analysis_dir,
+                magnetic_data,
                 float(phi_deg),
                 lcfs_index,
             )
@@ -601,7 +594,7 @@ def regularize_accumulator(
                 params,
             )
             field[plane_index] = regular
-            sim_io.log.info(
+            log.info(
                 "Regularized direct phi=%03.0f deg: %d samples, %d "
                 "directly occupied exterior cells, %d filled cells, %d "
                 "samples in the busiest cell.",
@@ -632,7 +625,8 @@ def plot_plane(
     levels,
     norm,
     extend,
-    sim_io,
+    plot_dir,
+    log,
     params,
 ):
     """Plot one regular field plane in the Cartesian cross-section."""
@@ -692,14 +686,10 @@ def plot_plane(
     colorbar.set_label("Connection length [m]")
 
     plot_name = f"connection_length_field_{phi_deg:03.0f}.png"
-    sim_io.saveFig(
-        plot_name,
-        dpi=params["DPI"],
-        subdir=params["ANLYS_SUBDIR"],
-    )
-    sim_io.log.info(
+    fig.savefig(Path(plot_dir) / plot_name, dpi=params["DPI"])
+    log.info(
         "Saved regular-grid contour: %s/%s",
-        params["ANLYS_SUBDIR"],
+        plot_dir,
         plot_name,
     )
     plt.close(fig)
@@ -707,13 +697,14 @@ def plot_plane(
 
 
 def plot_field(
-    analysis_dir,
+    magnetic_data,
     field,
     rho,
     theta,
     source,
     lcfs_index,
-    sim_io,
+    plot_dir,
+    log,
     params,
 ):
     """Plot every plane of a completed regular field."""
@@ -721,7 +712,7 @@ def plot_field(
         source,
         params,
     )
-    sim_io.log.info(
+    log.info(
         "Regular-grid plot color range: %g to %g m (%s).",
         value_min,
         value_max,
@@ -735,7 +726,7 @@ def plot_field(
         disable=not params["SHOW_PROGRESS"],
     )
     log_context = (
-        logging_redirect_tqdm(loggers=[sim_io.log])
+        logging_redirect_tqdm(loggers=[log])
         if params["SHOW_PROGRESS"]
         else nullcontext()
     )
@@ -743,7 +734,7 @@ def plot_field(
         for plane_index in progress:
             phi_deg = float(source.plane_phi_deg[plane_index])
             boundary, _ = load_lcfs_boundary(
-                analysis_dir,
+                magnetic_data,
                 phi_deg,
                 lcfs_index,
             )
@@ -756,149 +747,7 @@ def plot_field(
                 levels,
                 norm,
                 extend,
-                sim_io,
+                plot_dir,
+                log,
                 params,
             )
-
-
-class SOLRegularizer:
-    """Build a regular SOL connection-length field from crossing chunks."""
-
-    def __init__(self, io_handler, input_params, crossing_source=None):
-        self.simIO = io_handler
-        self.input_params = dict(input_params)
-        self.source = crossing_source
-        self.lcfs_index = None
-        self.field = None
-        self.output_path = None
-        self.data_dir = None
-
-    def _resolve_inputs(self):
-        params = self.input_params
-        validate_regularizer_settings(params)
-        if self.source is None:
-            raw_data_dir = Path(self.simIO.data_dir) / params["TRACE_SUBDIR"]
-            self.source = open_plane_crossing_source(raw_data_dir)
-        else:
-            raw_data_dir = getattr(self.source, "data_dir", None)
-
-        self.lcfs_index = params["LCFS_INDEX"]
-        if self.lcfs_index is None:
-            settings = load_poincare_settings(params["ANLYS_DIR"])
-            self.lcfs_index = settings.get("LCFS_INDEX")
-        if self.lcfs_index is None:
-            raise ValueError(
-                "No LCFS index was found; provide LCFS_INDEX explicitly."
-            )
-        if (
-            isinstance(self.lcfs_index, bool)
-            or not isinstance(self.lcfs_index, (int, np.integer))
-            or self.lcfs_index < 0
-        ):
-            raise ValueError("LCFS_INDEX must be a nonnegative integer.")
-        return raw_data_dir
-
-    def run(self):
-        """Regularize, save, and optionally plot the connection length."""
-        params = self.input_params
-        raw_data_dir = self._resolve_inputs()
-        rho, theta, _, _, grid_x, grid_z = make_regular_grid(
-            params["N_RHO"],
-            params["N_THETA"],
-            params["RHO_MIN"],
-            params["RHO_MAX"],
-        )
-        self.data_dir = Path(self.simIO.data_dir) / params["ANLYS_SUBDIR"]
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.output_path = self.data_dir / params["OUTPUT_FIELD_FILENAME"]
-
-        propagated_trace_metadata = []
-        if raw_data_dir is not None:
-            for filename in (
-                TRACE_LENGTH_LIMIT_FILENAME,
-                TRACE_SPINS_FILENAME,
-                TRACE_LCFS_INDEX_FILENAME,
-                TRACE_VESSEL_RADIUS_FILENAME,
-                "major_radius_m.npy",
-            ):
-                source_path = Path(raw_data_dir) / filename
-                if source_path.is_file():
-                    values = np.load(source_path)
-                    self.simIO.saveNumpyData(
-                        values,
-                        filename.removesuffix(".npy"),
-                        subdir=params["ANLYS_SUBDIR"],
-                    )
-                    propagated_trace_metadata.append(filename)
-
-        run_settings = {
-            **params,
-            "RAW_DATA_DIR": None if raw_data_dir is None else str(raw_data_dir),
-            "INPUT_FORMAT": self.source.input_format,
-            "RAW_SAMPLE_COUNT": self.source.sample_count,
-            "LCFS_INDEX_RESOLVED": int(self.lcfs_index),
-            "N_PHI": self.source.plane_count,
-            "FIELD_SHAPE": (
-                self.source.plane_count,
-                theta.size,
-                rho.size,
-            ),
-            "PROPAGATED_TRACE_METADATA": propagated_trace_metadata,
-        }
-        self.simIO.inputsBoilerplate(
-            "CONNECTION-LENGTH REGULAR-FIELD INPUTS",
-            run_settings,
-        )
-        self.simIO.saveNumpyData(
-            rho,
-            RHO_FILENAME.removesuffix(".npy"),
-            subdir=params["ANLYS_SUBDIR"],
-        )
-        self.simIO.saveNumpyData(
-            theta,
-            THETA_FILENAME.removesuffix(".npy"),
-            subdir=params["ANLYS_SUBDIR"],
-        )
-        self.simIO.saveNumpyData(
-            np.asarray(self.source.plane_phi_deg),
-            PHI_FILENAME.removesuffix(".npy"),
-            subdir=params["ANLYS_SUBDIR"],
-        )
-
-        self.field = regularize_field(
-            params["ANLYS_DIR"],
-            self.source,
-            int(self.lcfs_index),
-            rho,
-            theta,
-            grid_x,
-            grid_z,
-            self.output_path,
-            self.simIO,
-            params,
-        )
-        self.simIO.log.info(
-            "Saved regular connection-length field: %s",
-            self.output_path,
-        )
-
-        if params["GENERATE_PLOTS"]:
-            plot_field(
-                params["ANLYS_DIR"],
-                self.field,
-                rho,
-                theta,
-                self.source,
-                int(self.lcfs_index),
-                self.simIO,
-                params,
-            )
-            self.simIO.log.info(
-                "Saved %d regular-grid contour plots: %s",
-                self.source.plane_count,
-                Path(self.simIO.plot_dir) / params["ANLYS_SUBDIR"],
-            )
-        self.simIO.log.info(
-            "## CONNECTION-LENGTH REGULAR-FIELD ANALYSIS FINISHED ##"
-        )
-        return self.field

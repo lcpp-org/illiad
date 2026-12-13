@@ -3,14 +3,99 @@
 Notable changes to ILLIAD are recorded here. The project follows Semantic
 Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
+## [Unreleased]
+
+### Added
+
+- Add `illiad.visualization.animate_ions` for interactive ion trajectory
+  playback, selected-frame PNGs and exact-resolution H.264 MP4 export from
+  completed transport runs using fastplotlib.
+- Restore the historical UIUC palette and Matplotlib colormap in
+  `illiad.colors`. Add viewer controls for scalar colormaps, marker size,
+  large particle selections, vessel wireframe opacity, and optional HIDRA
+  compass and port labels. Add the source-checkout research script
+  `misc_scripts/animate_ions.py`.
+- Add `show_deposition` to retain selected tracked particles at their stored
+  terminal positions, using the color for 0 eV in energy mode. The Python
+  API defaults to off and the research script defaults to on, with
+  `--deposition` and `--no-deposition` controls.
+- Save the exact magnetic connection-length vector used by the summary figure
+  as `data/connection_lengths.npy`, referenced by `CONNECTION_LENGTHS_FILE`.
+- Load and query the assembled magnetic field from Python using
+  `illiad.mesh.load_field` and `Mesh.evaluate`. Cartesian, cylindrical and
+  geometrical toroidal points all return laboratory Cartesian vectors in tesla.
+- Restore `illiad-fieldsolver` with a standalone v2 JSON schema, production and
+  smoke HIDRA inputs, and per-set clockwise toroidal offsets. Generate raw
+  NPY reference fields with F5 sidecars and SHA-256 provenance. Existing
+  arrays and sidecars are protected from overwrite.
+- Load an optional vertical magnetic basis and normalize bases with signed
+  reference currents from JSON sidecars. Bare NPY bases use positive 1000 A.
+- Accept independent unsigned coil gains, polarity switches, and a uniform
+  laboratory-frame Cartesian error vector in tesla.
+
+### Changed
+
+- Reduce parallel CPU Poincaré tracing memory by sharing the assembled field
+  through read-only NumPy mappings and deferring PyTorch imports.
+- Consolidate static diagnostics around figure-returning Matplotlib plotters
+  and a scoped scientific style. Workflows retain the existing PNG locations.
+  Interpolation debug mode logs the selected profile's saved plot path.
+- Label HIDRA wall displays with their historical transforms and preserve
+  the integer deposition histogram and angular count marginals.
+- The magnetic workflow example reads the generated production basis paths.
+  The restored fieldsolver uses the v2 invocation and validates tagged coil
+  geometry. Flat v1 fieldsolver inputs are incompatible with this command.
+- Enabling the HIDRA error-field correction supplies the fitted coil gains
+  and error vector as defaults. With correction disabled, omitted gains are
+  unity. Recreate magnetic and profile stages made with the earlier manifest
+  format before running downstream stages.
+- Apply one full Langevin and one full Fokker–Planck update, when enabled,
+  between the two magnetic half-rotations of the Boris push. The saved
+  velocity also advances the position.
+- Apply gyrofrequency correction in every Boris rotation, including startup.
+- Resolve test and background species from the atomic mass table with optional
+  mass overrides and independent ion charge states. Transport input replaces
+  `ION_MASS`, `ION_TEMP` and `PLASMA_DENSITY` with `MASS_AMU`,
+  `INITIAL_TEMP_EV` and `ELECTRON_DENSITY`. The ion bath has its own
+  `BACKGROUND_ION_TEMP_EV`. Multiply charged backgrounds require explicit
+  plasma potential.
+- `Boris.integrate` accepts `ion_density` in background ion number per m³.
+  The standalone Coulomb update uses prepared species factors and the
+  coefficient helper returns variance rates per component.
+
+### Fixed
+
+- Close the periodic LCFS spline explicitly so every unique Poincaré crossing
+  enters the fit. Adapted from `post_ISLA` (`499041f`).
+- Register HIDRA port overlays in each static deposition plot's historical
+  coordinate system using the existing CSV-to-computational transform.
+- Render launch arrows with the correct local coordinate order and matching
+  shell. End static particle histories at the first stored impact sample.
+- Use the outermost radial node at the NumPy magnetic mesh endpoint and
+  preserve small minor radii in NumPy Cartesian-to-toroidal transforms.
+- Allow exact magnetic-period Poincaré images for zero or purely vertical error
+  fields while continuing to prefer the actual requested plane.
+- Coulomb diffusion approaches a finite isotropic variance rate at zero
+  relative speed, including for ions comoving with a flowing Maxwellian bath.
+
+### Removed
+
+- Retire the legacy Matplotlib trace animation and preview functions and
+  the experimental `fastplotlib_tests` viewers, animation JSON template
+  and argument files.
+- Remove the redundant static `boris_plotWallPoints`, `boris_plotWallPoints3D`,
+  `boris_plotFinalEnergies`, `boris_plotDepoAngles`, `boris_plotCombined_Hist`,
+  and `boris_plotTracesPoincare` functions.
+- Removed the viscous-drag and linear Fokker–Planck collision models.
+
 ## [1.1.0] - 2026-08-30
 
 ### Added
 
 - The package-native `illiad.sol.SOLRegularizer`, chunk-oriented crossing
   source interface, `illiad-sol-regularize` command, and JSON input template.
-- Append-only plane-sharded trace output and the unified
-  `illiad-sol-connection-length` modes. Direct `trace_regularize` runs pair
+- Append-only plane-sharded trace output and an experimental unified
+  connection-length workflow. Direct `trace_regularize` runs pair
   both directions per field-line batch and accumulate fixed-size regular-grid
   statistics without retaining a raw crossing dataset.
 - Package-native `illiad.sol.SOLDensity` and `illiad.sol.SOLPotential`

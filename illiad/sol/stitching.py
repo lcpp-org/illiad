@@ -1,7 +1,6 @@
 """Shared geometry and attenuation helpers for SOL profile stitching."""
 
 from pathlib import Path
-import re
 
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
@@ -10,7 +9,6 @@ from scipy.spatial import cKDTree
 
 from .crossings import (
     TRACE_LCFS_INDEX_FILENAME,
-    TRACE_LENGTH_LIMIT_FILENAME,
     TRACE_SPINS_FILENAME,
     TRACE_VESSEL_RADIUS_FILENAME,
 )
@@ -27,17 +25,12 @@ __all__ = [
     "bridge_connection_length_paths",
     "construct_path_attenuation",
     "evaluate_exterior_profile",
-    "load_inputs",
     "make_grid",
     "nearest_coordinate_index",
     "outward_normals",
-    "require_file",
     "resample_closed_curve",
-    "resolve_l_parallel_0",
-    "resolve_lcfs_index",
     "smoothstep",
     "surface_profile_slope",
-    "validate_lcfs_artifacts",
     "validate_regular_grid_contract",
     "validate_trace_metadata",
     "wall_distance",
@@ -45,60 +38,11 @@ __all__ = [
 ]
 
 
-def resolve_lcfs_index(requested_index, nfield_filename, poincare_settings):
-    if requested_index is not None:
-        if requested_index < 0:
-            raise ValueError("LCFS index cannot be negative.")
-        return requested_index, "explicit setting"
-
-    filename_match = re.search(r"LCFS(\d+)", nfield_filename, re.IGNORECASE)
-    if filename_match:
-        return int(filename_match.group(1)), "nField filename"
-
-    logged_index = poincare_settings.get("LCFS_INDEX")
-    if logged_index is None:
-        raise ValueError(
-            "Could not infer an LCFS index from the nField filename or "
-            "Poincare log; provide --lcfs-index."
-        )
-    return int(logged_index), "Poincare log"
-
 def _load_scalar(path, description):
     values = np.asarray(np.load(path))
     if values.size != 1:
         raise ValueError(f"{description} must contain exactly one value: {path}")
     return values.reshape(()).item()
-
-
-def resolve_l_parallel_0(
-    requested_value,
-    poincare_settings,
-    *,
-    major_radius_m,
-    trace_data_dir=None,
-):
-    if requested_value is not None:
-        value = float(requested_value)
-        source = "explicit setting"
-    elif trace_data_dir is not None and (
-        Path(trace_data_dir) / TRACE_LENGTH_LIMIT_FILENAME
-    ).is_file():
-        metadata_path = Path(trace_data_dir) / TRACE_LENGTH_LIMIT_FILENAME
-        value = float(_load_scalar(metadata_path, "trace length limit"))
-        source = f"trace metadata {metadata_path}"
-    else:
-        spins = poincare_settings.get("SPINS")
-        if not isinstance(spins, int) or spins <= 0:
-            raise ValueError(
-                "Cannot derive L_PARALLEL_0_M without a positive integer "
-                "SPINS value in the Poincare log; provide L_PARALLEL_0_M."
-            )
-
-        value = 2.0 * np.pi * major_radius_m * spins
-        source = f"2*pi*{major_radius_m:g} m*{spins} logged spins"
-    if not np.isfinite(value) or value <= 0.0:
-        raise ValueError("L_PARALLEL_0_M must be positive and finite.")
-    return value, source
 
 
 def validate_regular_grid_contract(rho, theta, phi_deg, vessel_radius):
@@ -202,89 +146,6 @@ def validate_trace_metadata(
         checked["trace spin count"] = int(spins)
     return checked
 
-
-def validate_lcfs_artifacts(
-    data_dir,
-    phi_deg,
-    lcfs_index,
-    vessel_radius_m,
-):
-    """Preflight every selected Poincare LCFS plane without fitting splines."""
-    poincare_dir = Path(data_dir) / "Poincare"
-    for phi_value in phi_deg:
-        path = poincare_dir / f"Poincare_{float(phi_value):03.0f}.npy"
-        require_file(path, "Poincare plane data")
-        plane = np.load(path, mmap_mode="r")
-        if plane.ndim < 3 or plane.shape[1] < 2:
-            raise ValueError(f"Invalid Poincare plane layout {plane.shape}: {path}")
-        if not 0 <= lcfs_index < plane.shape[0]:
-            raise IndexError(
-                f"LCFS index {lcfs_index} is outside [0, {plane.shape[0]}) "
-                f"for {path}."
-            )
-        theta_values, rho_values = plane[lcfs_index, :2]
-        finite = np.isfinite(theta_values) & np.isfinite(rho_values)
-        finite_rho = np.asarray(rho_values[finite])
-        if finite_rho.size < 4:
-            raise ValueError(
-                f"LCFS surface {lcfs_index} has fewer than four finite points: "
-                f"{path}"
-            )
-        if np.any(finite_rho < 0.0) or np.any(finite_rho >= vessel_radius_m):
-            raise ValueError(
-                f"LCFS surface {lcfs_index} is not strictly inside the vessel: "
-                f"{path}"
-            )
-    return int(phi_deg.size)
-
-def require_file(path, description):
-    if not path.is_file():
-        raise FileNotFoundError(f"Missing {description}: {path}")
-    return path
-
-def load_inputs(data_dir, sol_subdir, core_field_subdir, core_field_filename, *,
-                sol_field_filename, rho_filename=RHO_FILENAME, theta_filename=THETA_FILENAME, phi_filename=PHI_FILENAME):
-
-    base_data_dir = Path(data_dir)
-    sol_data_dir = base_data_dir / sol_subdir
-    core_field_path = base_data_dir / core_field_subdir / core_field_filename
-
-    sol_path = require_file(sol_data_dir / sol_field_filename, "SOL connection-length field")
-    rho_path = require_file(sol_data_dir / rho_filename, "rho grid")
-    theta_path = require_file(sol_data_dir / theta_filename, "theta grid")
-    phi_path = require_file(sol_data_dir / phi_filename, "phi grid")
-    require_file(core_field_path, "core field")
-
-    print(f"Reading regular SOL field: {sol_path}")
-    sol_data = np.load(sol_path, mmap_mode="r")
-    print(f"Output field shape (phi, theta, rho): {sol_data.shape}")
-    print(f"Reading interior field: {core_field_path}")
-    core_data = np.load(core_field_path, mmap_mode="r")
-    rho = np.load(rho_path)
-    theta = np.load(theta_path)
-    phi_deg = np.load(phi_path)
-
-    expected_shape = (phi_deg.size, theta.size, rho.size)
-    if sol_data.shape != expected_shape:
-        raise ValueError(f"SOL field shape {sol_data.shape} does not match coordinates {expected_shape}.")
-    if core_data.shape != expected_shape:
-        raise ValueError(f"nField shape {core_data.shape} does not match SOL field shape {expected_shape}. Regen fields on the same mesh.")
-    if sol_data.ndim != 3:
-        raise ValueError("Input fields must use the (phi, theta, rho) layout.")
-    if np.any(np.diff(rho) <= 0.0):
-        raise ValueError("rho_grid_m.npy must be strictly increasing.")
-    if np.any(np.diff(theta) <= 0.0):
-        raise ValueError("theta_grid_rad.npy must be strictly increasing.")
-    if np.any(np.diff(phi_deg) <= 0.0):
-        raise ValueError("phi_grid_deg.npy must be strictly increasing.")
-    if not np.all(np.isfinite(core_data)):
-        raise ValueError("nField contains non-finite values.")
-
-    finite_sol = np.isfinite(sol_data) & (sol_data > 0.0)
-    if not np.any(finite_sol):
-        raise ValueError("Connection-length field has no positive finite samples.")
-
-    return sol_data, core_data, rho, theta, phi_deg, sol_path, core_field_path
 
 def make_grid(rho, theta):
     grid_theta, grid_rho = np.meshgrid(theta, rho, indexing="ij")

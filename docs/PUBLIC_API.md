@@ -1,13 +1,12 @@
 # ILLIAD Public API
 
-This document defines the public interface of ILLIAD version 1.1.0. Interfaces
+This document defines the public interface on the ILLIAD v2.0 release branch. Interfaces
 not listed here are implementation details even when they are importable from
 a source checkout.
 
-ILLIAD is research software for a staged field-line, flux-surface, SOL, and
-impurity-ion transport workflow. Its primary interface is the installed
-command set and JSON configuration files; selected analysis classes are also
-available for programmatic use.
+The installed commands and their nested JSON inputs support basis generation, magnetic tracing,
+flux profiles, and ion transport. The Python namespace also exposes numerical
+routines for programmatic research use.
 
 ## Versioning Policy
 
@@ -28,344 +27,386 @@ Numerical results also depend on scientific inputs, dependency versions,
 stochastic sampling, and hardware; the version contract does not promise
 bitwise-identical output.
 
+## v2 stage configuration
+
+`illiad.config.resolve_config(input_file, stage, invocation_dir=None)` returns
+a `ResolvedConfig` exposing stage paths, the source filename and a JSON-native
+effective configuration. Invalid inputs or ancestors raise `ConfigError`.
+The stage schemas and validation boundaries are documented in
+[the I/O contract](IO_ARCHITECTURE.md#nested-stage-inputs).
+
+## Magnetic field interrogation
+
+`illiad.mesh.load_field(resolved.configuration)` returns a NumPy `Mesh`
+assembled with the resolved geometry, magnetic periodicity, coil gains,
+polarity, signed reference-current normalization, and any active vertical
+coil contribution. Evaluation includes the effective error vector in the
+laboratory frame. Loading and evaluation require only the resolved inputs and
+basis files and create no analysis outputs.
+
+From the project directory, after preparing the basis files named in the
+magnetic JSON:
+
+```python
+import numpy as np
+
+from illiad.config import resolve_config
+from illiad.mesh import load_field
+
+resolved = resolve_config("input_files/v2_magnetic.example.json", "magnetic")
+field = load_field(resolved.configuration)
+
+# The same position in each input system for the standard 0.72 m major radius.
+B_xyz = field.evaluate([0.77, 0.0, 0.0])
+B_from_cyl = field.evaluate([0.77, 0.0, 0.0], coordinates="cylindrical")
+B_from_tor = field.evaluate([0.05, 0.0, 0.0], coordinates="toroidal")
+
+points = [[0.05, 0.0, 0.0], [0.10, np.pi / 2, np.pi / 3], [0.15, np.pi, np.pi]]
+B = field.evaluate(points, coordinates="toroidal")
+B_magnitude = np.linalg.norm(B, axis=-1)
+```
+
+| `coordinates` | Input order | Units |
+| --- | --- | --- |
+| `"xyz"` (default) | `(x, y, z)` | metres |
+| `"cylindrical"` | `(R, Z, phi)` | metres, metres, radians |
+| `"toroidal"` | `(rho, theta, phi)` | metres, radians, radians |
+
+Positive `phi` is clockwise from +X viewed from +Z. The geometrical poloidal
+angle `theta` starts outboard and increases toward +Z. Angles can be negative
+or exceed a full turn. At zero minor radius the poloidal angle is undefined
+and evaluation uses zero by convention.
+
+`Mesh.evaluate` accepts lists and NumPy arrays shaped `(3,)` or `(N, 3)`.
+It returns float64 laboratory Cartesian `(Bx, By, Bz)` in tesla with the
+input shape, including an empty `(0, 3)` batch. Each point must be finite and
+satisfy `0 <= rho <= a`, where `a` is the mesh minor radius. The evaluator
+allows float64 roundoff at the outer boundary and uses a common radius for
+queries within roundoff of an interior radial node. Invalid points raise
+`ValueError` for the whole query. Batches loop over the single-point
+interpolator and are intended for moderate-sized queries. To obtain a unit
+direction, divide by the magnitude where it is positive. The field direction
+is undefined at zero magnitude.
+
 ## Installed Commands
 
 | Command | Status | Purpose | Configuration |
 | --- | --- | --- | --- |
-| `illiad-fieldsolver` | Active | Generate Cartesian magnetic-field arrays from coil geometry. | `input_files/fieldsolver_inputs.example.json` |
-| `illiad-poincare` | Active | Trace field lines and reconstruct Poincare surfaces. | `input_files/poincare_inputs.example.json` |
-| `illiad-flux-calc` | Active | Integrate toroidal flux and diagnose island chains. | `input_files/flux_calc_inputs.example.json` |
-| `illiad-flux-grad` | Active | Interpolate a scalar profile and/or generate its Cartesian electric field. | `input_files/flux_grad_inputs.example.json` |
-| `illiad-sol-trace` | Active | Trace open SOL field lines with the PyTorch solver. | `input_files/sol_trace_inputs.example.json` |
-| `illiad-sol-regularize` | Active | Regularize saved SOL crossings onto a scalar-field mesh. | `input_files/sol_regularize_inputs.example.json` |
-| `illiad-sol-connection-length` | Active | Select retained tracing, existing-raw regularization, or direct bounded-memory trace regularization. | `input_files/sol_connection_length_inputs.example.json` |
-| `illiad-sol-density` | Active | Construct a piecewise core/SOL plasma-density field. | `input_files/sol_density_inputs.example.json` |
-| `illiad-sol-potential` | Active | Construct a piecewise core/SOL electrostatic-potential field. | `input_files/sol_potential_inputs.example.json` |
-| `illiad-boris` | Active | Run full-orbit lithium-ion transport. | `input_files/boris_inputs.example.json` |
+| `illiad-fieldsolver` | Active | Generate reusable magnetic basis arrays and JSON sidecars from coil geometry. | `input_files/v2_fieldsolver.example.json` |
+| `illiad-poincare` | Active | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_magnetic.example.json` |
+| `illiad-flux-profile` | Active | Reconstruct a v2 profile and optionally generate scalar and electric fields. | `input_files/v2_flux_profile.example.json` |
+| `illiad-boris` | Active | Run full-orbit test-ion transport. | `input_files/v2_ion_transport.example.json` |
 
-The ten active commands accept:
-
-```text
---inputs PATH
-```
-
-`PATH` is a UTF-8 JSON file whose top-level value is an object. Supplied values
-override built-in defaults. Omitting `--inputs` uses those defaults. The
-unified connection-length command first requires one of `trace`, `regularize`,
-or `trace_regularize`; its input object contains separate `TRACE` and
-`REGULARIZE` sections. For the other active commands, the same path may instead
-be supplied as the optional positional `INPUTS` argument. Supplying both forms
-is an input error; neither form takes precedence.
-Relative input paths and `output/` are resolved from the process working
-directory.
-
-Root `run*.py` launchers mirror the command modules for source-checkout use.
-Installed commands are canonical; `illiad.cli`, launcher modules, and their
-`main()` functions are not public Python API.
-
-Large generated scientific inputs and outputs are not bundled. See
-[Release Contents](RELEASE_CONTENTS.md).
+Pass one UTF-8 JSON file as `INPUTS` or `--inputs INPUTS`. Relative paths
+resolve from the invocation directory. Each command accepts `--help`.
+The three stage commands require an `ANALYSIS` object and accept `--rerun`
+to archive and replace an existing leaf. Invalid input exits with status 2, workflow
+failure exits with status 1, and successful completion exits with status 0.
 
 ## JSON Configuration Interface
 
-Tracked `input_files/*.example.json` files are complete templates for their
-commands. Copy a template to a filename ending in `.json` before customizing
+The templates in the command table above contain complete example inputs.
+Copy a template to a filename ending in `.json` before customizing
 it; ordinary JSON files are ignored so run-specific inputs are not committed
 accidentally. Values use JSON types, array-like values use arrays, and optional
 values use `null`.
 
-### `fieldsolver_inputs.example.json`
+### `v2_fieldsolver.example.json`
 
-| Key | Meaning |
-| --- | --- |
-| `OUTPUT_NAME` | Basename for the generated magnetic-field array. |
-| `MESH_SIZE` | Three integer mesh dimensions. |
-| `I_TORO`, `I_HELI`, `I_VERT` | Toroidal, helical, and vertical coil currents in amperes. |
-| `COILFILE` | Coil-geometry input file. |
-| `RMAJOR`, `RMINOR` | Major and minor radii in meters. |
-| `MESH_PERIODICITY` | Three-element mesh periodicity descriptor. |
+The [basis generation contract](IO_ARCHITECTURE.md#magnetic-basis-generation)
+defines the geometry, mesh counts, coil set entries, and output safety policy.
+The production template supplies all three HIDRA bases used by the magnetic
+example. Use `v2_fieldsolver_smoke.example.json` for an inexpensive check.
 
-### `poincare_inputs.example.json`
+### `v2_magnetic.example.json`
 
-| Group | Keys |
-| --- | --- |
-| Magnetic configuration | `CURRENT_TOR`, `CURRENT_HEL`, `CONFIG_TOR`, `CONFIG_HEL`, `ENABLE_ERRFIELD` |
-| Initial field lines | `IC_PHI_DEG`, `IC_THETA_DEG`, `START_RADIUS`, `END_RADIUS`, `NLINES` |
-| Trace and solver controls | `SPINS`, `NPLANES`, `SOLVER`, `RTOL`, `ATOL`, `NTHREADS`, `DOUBLE_LINE` |
-| Output | `OUTPUT_DIR` |
+The magnetic input, optional `--rerun`, indexed numerical products and
+manifest results are documented in the [magnetic stage contract](IO_ARCHITECTURE.md#magnetic-analysis).
+The longer `poincare_inputs.example.json` illustrates a 1,000-spin run using the same schema.
 
-Currents are in kiloamperes, radii in meters, and angles in degrees.
+### `v2_flux_profile.example.json`
 
-### `flux_calc_inputs.example.json`
+Run `illiad-flux-profile INPUTS` or call
+`illiad.workflows.flux.run_flux_profile(resolve_config(INPUTS, "flux_profile"))`.
+Both use the completed magnetic parent. `--rerun` (Python `rerun=True`)
+archives an existing leaf profile. A successful call returns the same results
+dictionary published in the manifest.
 
-| Group | Keys |
-| --- | --- |
-| Input/output location | `ANLYS_DIR`, `ANLYS_SUBDIR`, `FIELD_FILE_TOR`, `FIELD_FILE_HEL` |
-| Magnetic configuration | `CURRENT_TOR`, `CURRENT_HEL`, `CONFIG_TOR`, `CONFIG_HEL`, `ENABLE_ERRFIELD` |
-| Surface sampling | `LCFS_INDEX`, `NPHI`, `NTHETA`, optional `PHI_GENs` |
-| Flux integration | `MAX_SUBSETS`, `SMOOTH_FCTR`, `INTEGRATE_EPSABS`, `INTEGRATE_EPSREL` |
-| Retained legacy inputs | `ISLAND_ALGORITHM`, `HIST_BINS` |
-| Diagnostics | `PLOT_ALL`, `BIG_MESH` |
+Set `FLUX.STRAIGHT_ANGLE` to `true` to save numerical straight-angle coordinates on
+the `FLUX.NPHI` reconstruction planes. `FLUX.PLOT_STRAIGHT_ANGLE` enables both
+the coordinates and their plots. The optional controls are `SL_NTHETA`
+(16), `SL_MODES` (8), `SL_REGULARIZATION` (1e-8), and `SL_MAX_REL_ERROR` (0.03
+of cross-section diameter). The manifest points to `data/straight_angle` and
+its `diagnostics.json`. Each plane NPZ stores `(surface, multiplicity, lobe)`
+rows and Fourier coefficients for `(R−R0, Z)` in metres in the order
+`[1, cos(θ), …, cos(Mθ), sin(θ), …, sin(Mθ)]`. `return_offset` identifies the
+chart within the stored toroidal interval. Island charts may permute across
+its seam. `frequency_per_return` counts local poloidal turns per
+return to that chart. `iota_sl` is its phase slope per computational toroidal
+turn. `global_iota` and `rational_iota` come from flux-surface classification.
 
-When `PHI_GENs` is absent or `null`, positive `NPHI` produces
-`numpy.linspace(360.0 / NPHI, 360.0, NPHI)` in degrees. Explicit values are
-normalized to a floating-point NumPy array.
+For a new exponent on an existing gridded profile, call
+`illiad.flux.shape_profile(psi_norm_grid, alpha)`. The function returns a new
+dimensionless array. `FluxGradientor.electric_field(scalar, lcfs_reader=...)`
+takes the prepared array directly. Its optional LCFS reader returns
+`(theta_rad, radius_m)` for a target angle in degrees when masking is enabled.
+For a geometric fit in Python,
+`illiad.flux.fourier.fit_fourier_contour(theta, radius, *, modes, regularization, max_gap)`
+accepts local radians and metres, with the gap limit in radians. It returns a
+callable contour with coefficients in `[a0, a1, b1, ..., aM, bM]` order.
+`FluxCalculator.integrate_flux(contour, center, phi, field, err_abs, err_rel)`
+integrates the signed toroidal flux in webers. The center is vessel-relative
+`(theta_rad, radius_m)` and the toroidal angle is in computational radians.
+The [profile contract](IO_ARCHITECTURE.md#flux-profile) gives the file names,
+units, coordinate conventions, and an example.
 
-The active island detector measures rotational transform from each ordered
-Poincare surface, matches low-order rationals with denominators no greater
-than `MAX_SUBSETS`, and splits matched chains by striding the crossing array.
-This permits distinct island-chain subset counts in one run.
-`ISLAND_ALGORITHM` and `HIST_BINS` remain accepted and logged for existing
-inputs but do not control the active detector.
-
-### `flux_grad_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Shared analysis and magnetic inputs | `ANLYS_DIR`, `ANLYS_SUBDIR`, `CURRENT_TOR`, `CURRENT_HEL`, `CONFIG_TOR`, `CONFIG_HEL`, `ENABLE_ERRFIELD`, `LCFS_INDEX`, `NPHI`, `NTHETA`, optional `PHI_GENs` |
-| Prior flux selection | `SMALLEST_ISLAND_INDEX`, `MAX_SUBSETS` |
-| Interpolation control | `RUN_INTERPOLATOR`, `INPUT_FIELD_NAME`, `ALPHA`, `DEBUG`, `INV_SURF_INDICES`, `GUESS_PHI_INDEX`, `OUTPUT_FILE_NAME`, `FLUX_INTERPOLATION_MODE` |
-| RBF interpolation | `RBF_KERNEL`, `RBF_NEIGHBORS`, `RBF_SMOOTHING`, `RBF_EPSILON`, `RBF_QUERY_BATCH_SIZE` |
-| Periodic 3-D interpolation | `RBF_PHI_HALF_WINDOW`, `RBF_PHI_SCALE`, `RBF_POINTS_PER_SURFACE_PER_PHI` |
-| Gradient construction | `LEGACY_FILTER_GRADIENTS_OUTSIDE_LCFS`, `GRADIENT_FILTER_BUFFER` |
-
-With `RUN_INTERPOLATOR` set to `true`, `FLUX_INTERPOLATION_MODE` accepts
-exactly `2d` or `3d`:
-
-- `2d` fits each output plane from that plane's Poincare samples.
-- `3d` fits from a periodically wrapped local toroidal window.
-  `RBF_PHI_HALF_WINDOW` selects adjacent source planes,
-  `RBF_PHI_SCALE` supplies the angular length scale, and
-  `RBF_POINTS_PER_SURFACE_PER_PHI` limits each surface's contribution.
-  `RBF_QUERY_BATCH_SIZE` bounds how many target mesh points are evaluated in
-  one local-RBF solve batch without changing the fitted sources or query order.
-
-Both modes retain float64 source, query, interpolated, and saved arrays. Source
-labels run from 1 at the magnetic axis to 0 at the LCFS, and `rho=0` is filled
-from the poloidal average of the innermost repaired radial shell.
-
-With `RUN_INTERPOLATOR` set to `false`, interpolation is skipped and
-`INPUT_FIELD_NAME` names an existing scalar array relative to
-`output/<ANLYS_DIR>/data/`. The gradient stage still writes
-`Efield_<OUTPUT_FILE_NAME>.npy` and its plots.
-
-Gradients use radian angular coordinates and periodic centered differences in
-toroidal and poloidal directions. `LEGACY_FILTER_GRADIENTS_OUTSIDE_LCFS`
-enables the historical exterior mask; `GRADIENT_FILTER_BUFFER` is its
-nonnegative radial buffer in meters.
-
-### `sol_trace_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Output location | `ANLYS_DIR`, `ANLYS_SUBDIR` |
-| Magnetic configuration | `CURRENT_TOR`, `CURRENT_HEL`, `CONFIG_TOR`, `CONFIG_HEL`, `ENABLE_ERRFIELD`, `MAJOR_RADIUS_M`, `VESSEL_RADIUS_M` |
-| LCFS and seeds | `LCFS_INDEX`, `N_PLANES`, `N_SEED_PLANES`, `SEED_PHI_DEG`, `N_RHO`, `N_THETA`, `RHO_MIN`, `RHO_MAX`, `LCFS_CLEARANCE_M`, `LCFS_SPLINE_SMOOTHING`, `LCFS_BOUNDARY_POINTS` |
-| Trace length | `SPINS` |
-| Device and integration | `DEVICE`, `INTEGRATOR`, `STEP_SIZE_M`, `BATCH_SIZE`, `CROSSING_BUFFER_SIZE`, `STEP_CHUNK_SIZE`, `COMPILE_STEP_CHUNKS`, `WALL_BISECTION_STEPS`, `MIN_FIELD_MAGNITUDE` |
-| Progress | `PROGRESS_INTERVAL_STEPS`, `PROGRESS_REFRESH_STEPS`, `SHOW_PROGRESS` |
-| Plots | `GENERATE_PLOTS`, `COLOR_SCALE`, `COLORMAP`, `N_LEVELS`, `VMIN`, `VMAX`, `DPI`, `PLOT_MAX_SAMPLES`, `PLOT_SAMPLE_SEED`, `PHYSICAL_PHI_OFFSET_DEG` |
-
-`DEVICE` accepts `auto`, `cpu`, `cuda`, or an explicit CUDA device.
-`INTEGRATOR` accepts `euler`, `midpoint`, or `rk4`. Tracing uses float64
-values, integrates both directions from each valid exterior seed, and
-terminates each solve at the wall or numerical length limit
-`2*pi*MAJOR_RADIUS_M*SPINS`.
-
-Compact raw output is appended directly to packed per-plane files under
-`raw_crossings/`. Its `manifest.json` records the plane coordinates and sample
-counts, while each crossing record stores RTP, field-line ID, and source
-direction. `fieldline_connection_length_m.npy` resolves the value for each
-field-line ID. Directional lengths, wall intersections, masks, seed
-coordinates, and plane coordinates are saved alongside the shards. The
-crossing reader continues to accept the earlier plane-sorted monolithic NumPy
-files for existing runs.
-
-### `sol_regularize_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Input/output location | `ANLYS_DIR`, `ANLYS_SUBDIR`, `TRACE_SUBDIR`, `OUTPUT_FIELD_FILENAME` |
-| Surface and grid | `LCFS_INDEX`, `N_RHO`, `N_THETA`, `RHO_MIN`, `RHO_MAX`, `VESSEL_RADIUS_M` |
-| Accumulation and fill | `INTERPOLATION_SPACE`, `FILL_METHOD`, `IDW_NEIGHBORS`, `IDW_POWER`, `TREE_WORKERS`, `RAW_CHUNK_SIZE` |
-| Plots | `GENERATE_PLOTS`, `SHOW_PROGRESS`, `COLOR_SCALE`, `COLORMAP`, `N_LEVELS`, `VMIN`, `VMAX`, `CONTOUR_EXTEND`, `DPI`, `PHYSICAL_PHI_OFFSET_DEG` |
-
-The regularizer consumes either compact field-line-indexed trace output or
-the legacy expanded connection-length array through a plane/chunk source
-interface. It preserves the nearest-node accumulation, optional linear or
-logarithmic averaging, and seam-free exterior fill used by the research
-interpolator. Output is a float64 `(phi, theta, rho)` field plus matching
-coordinate arrays.
-
-### `sol_connection_length_inputs.example.json`
-
-The unified input contains independent `TRACE` and `REGULARIZE` objects so the
-sparse seed grid and final regular grid retain separate `N_RHO`, `N_THETA`,
-`RHO_MIN`, and `RHO_MAX` settings. The required CLI mode defines the products:
-
-- `trace` retains raw plane shards and compact trace metadata.
-- `regularize` reads existing raw crossings and does not remove them.
-- `trace_regularize` retains the regular field and compact trace metadata but
-  does not create a complete raw crossing dataset.
-
-Direct mode pairs both directions for each field-line batch. Its temporary
-records contain only regular-cell and field-line IDs and are consumed after
-the batch connection lengths resolve. The accumulator size is fixed by the
-configured regular field shape.
-
-### `sol_density_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Input/output location | `ANLYS_DIR`, `ANLYS_SUBDIR`, `SOL_SUBDIR`, `SOL_FIELD_FILENAME`, `NFIELD_SUBDIR`, `NFIELD_FILENAME` |
-| Surface selection | Optional `LCFS_INDEX`; `null` infers `LCFS<number>` from `NFIELD_FILENAME`, then falls back to the Poincare log |
-| Density model | `N_AXIS`, `N_LCFS`, `N_WALL`, `ALPHA`, `SOL_BETA`, optional `L_PARALLEL_0_M` |
-| Diagnostics | `GENERATE_PLOTS`, `SHOW_LCFS`, `COLOR_SCALE`, `SHOW_PROGRESS` |
-
-The density model requires `N_AXIS > N_LCFS > N_WALL >= 0`. The output is a
-float64 `(phi, theta, rho)` field normalized by `N_AXIS` when the default
-`N_AXIS=1` is retained. The official defaults select the generic
-`DEFAULT/LCFS19` workflow. Before calculation, the command validates the
-regular grid, all selected LCFS planes, the vessel radius, and propagated
-trace geometry metadata. With `L_PARALLEL_0_M=null`, trace-length metadata is
-preferred; legacy artifacts fall back to the positive `SPINS` value recorded
-by the Poincare workflow.
-
-### `sol_potential_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Input/output location | `ANLYS_DIR`, `ANLYS_SUBDIR`, `SOL_SUBDIR`, `SOL_FIELD_FILENAME`, `NFIELD_SUBDIR`, `NFIELD_FILENAME` |
-| Surface selection | Optional `LCFS_INDEX`, with the same inference rule as the density command |
-| Potential model | `PHI_WALL`, `DELTA_PHI_0W`, `DELTA_PHI_SOL`, `ALPHA`, `SOL_BETA`, optional `L_PARALLEL_0_M` |
-| Diagnostics | `GENERATE_PLOTS`, `SHOW_LCFS`, `COLOR_SCALE`, `SHOW_PROGRESS` |
-
-The potential model requires
-`0 < DELTA_PHI_SOL < DELTA_PHI_0W`. It preserves the gradient-compatible
-float64 `(phi, theta, rho)` layout, enforces `PHI_WALL` at the vessel wall,
-and writes coordinate arrays and compressed model metadata beside the field.
-It uses the same generic defaults, artifact preflight, and
-`L_PARALLEL_0_M` provenance order as the density command.
-
-### `boris_inputs.example.json`
-
-| Group | Keys |
-| --- | --- |
-| Magnetic configuration | `CONFIG_TOR`, `CONFIG_HEL`, `ENABLE_ERRFIELD`, `TOROIDAL_CURRENT`, `HELICAL_CURRENT` |
-| Upstream fields | `FIELD_FILE_DENSITY`, `FIELD_FILE_ELECTRIC` |
-| Collision selection | `ION_NEUTRAL_COLLISIONS`, `ION_ION_COLLISIONS` |
-| Background plasma | `ELECTRON_TEMP_EV`, `BACKGROUND_GAS_SPECIES`, `NEUTRAL_GAS_TEMP_EV`, `NEUTRAL_GAS_DENSITY`, `PLASMA_DENSITY`, `ION_ELECTRON_SAT_CURRENT_RATIO` |
-| Ion properties | `ION_MASS`, `ION_TEMP`, `CHARGE_NUM` |
-| Plasma potential | Optional `PLASMA_POTENTIAL`; otherwise derived from background inputs. |
-| Particle initialization | `LCFS_INDEX`, `DELTRS`, `NPHI`, `NTHETA`, `NPARTICLES_PER_EMITTER` |
-| Time integration | `DT`, `TMAX` |
-| Trace selection | `TRACK_NPHI`, `TRACK_NTHETA`, `TRACK_NPARTICLES_PER_EMITTER`, `STRIDE` |
-| Output | `OUTPUT_DIRECTORY_NAME`, `TAG` |
-
-`ION_NEUTRAL_COLLISIONS` accepts `viscous_drag`, `langevin`, or `null`.
-`ION_ION_COLLISIONS` accepts `linear_fp`, `fokker_planck`, or `null`. Enabled
-models are applied as half-steps before and after each Boris push.
-
-Particle initialization uses an emitter-major layout. Initial speeds follow
-the configured Maxwellian, and launch directions are cosine-weighted over a
-hemisphere about the normalized local electric field, with the outward
-geometric LCFS normal as fallback. Every run writes `E0_Dist.png` and the
-four-panel `V0_Dist.png`. `STRIDE` must be a positive integer.
-
-Unknown configuration keys are not part of the API. Current runners do not
-validate every key up front, so begin with the supplied example.
-
-## Python API
-
-The preferred import root is `illiad`. Former `classes.*`, `utility.*`, and
-`plot_funcs.*` packages have been removed.
-
-### Stable Utilities
+### `v2_ion_transport.example.json`
 
 ```python
-from illiad import __version__
-from illiad.utilities.run_config import (
-    load_inputs_json,
-    merge_input_params,
-    normalize_phi_gens,
+from illiad.config import resolve_config
+from illiad.workflows.transport import run_ion_transport
+
+resolved = resolve_config("input_files/v2_ion_transport.example.json", "ion_transport")
+results = run_ion_transport(resolved)
+```
+
+`illiad-boris --inputs INPUTS` uses this workflow. Both interfaces require
+completed magnetic and profile ancestors. `rerun=True` in Python corresponds
+to `--rerun`. The return value is the published transport results dictionary.
+
+`SAMPLING.POLOIDAL_ANGLE` defaults to `"geometric"`. Use `"straight"` to space
+emitters uniformly in straight-line poloidal angle on the existing launch
+contour. The parent profile must supply an accepted single-loop chart for
+`LAUNCH_SURFACE_INDEX` on every requested emitter plane. Use matching profile
+and emitter planes, for example by setting both `NPHI` values to the same count.
+
+The resolver stores the profile LCFS in `FLUX.LCFS_INDEX`. Omitting
+`SAMPLING.LAUNCH_SURFACE_INDEX` or setting it to `null` selects that LCFS for
+ion initialization. To reuse the profile and its electric field with a different
+emitter geometry, supply a zero-based Poincaré surface index from the magnetic
+manifest's `results.AVAILABLE_SURFACE_INDICES`. The returned results record
+`SELECTED_LCFS_INDEX` and the effective `LAUNCH_SURFACE_INDEX`.
+
+Each launch plane uses the flux Fourier fitter with the profile's fitting settings
+and the selected row's own local center. Signed shell offsets follow the local
+radial rays. The analytical outward normal supplies the emission direction when
+the electric field is zero or invalid.
+
+The workflow prepares the emitter-major initial conditions and publishes numerical arrays,
+plots and a log. `Boris.integrate` advances prepared ions with native Warp grids
+and returns wall hits and strided particle histories in memory. Its optional
+`ion_density` argument takes a Warp scalar grid or scalar of background ion number density
+in m⁻³. `setConditions` accepts the background temperature `T_b_eV`, charge
+state `Z_b`, and shared neutral and ion mass `m_gas_amu`. With Coulomb enabled,
+the prepared ions must share their mass and charge. The
+[transport contract](IO_ARCHITECTURE.md#ion-transport) specifies the field
+units, potential prescriptions, collision inputs and output conventions.
+
+## Static figures
+
+`illiad.plotting` constructs Matplotlib figures from prepared data. The
+caller owns returned figures and can save them in any Matplotlib format.
+Automated workflows save and close their own PNG figures and support
+`MPLBACKEND=Agg`.
+
+```python
+import matplotlib.pyplot as plt
+
+from illiad.plotting import poincare_figure
+from illiad.poincare_io import load_plane, load_plane_coordinates
+
+data = "output/EXAMPLE_BFIELD/data"
+index = 0
+fig = poincare_figure(load_plane(data, index), load_plane_coordinates(data)[index],
+                      minor_radius=0.19)
+try:
+    fig.savefig("section.pdf")
+finally:
+    plt.close(fig)
+```
+
+`connection_length_figure` takes the launch radii and connection lengths in
+metres and marks the detected LCFS. `flux_by_surface_figure` takes the saved
+clipped flux in Wb and the already normalized values. Choose the labeling
+with `outward=True` for outward normalized flux or `outward=False` for the
+historical inward complement. `FluxCalculator.flux_figure` continues to
+default to the inward complement.
+
+The retained `boris_plot*` functions return a figure when `plot_dir` is
+omitted. Passing `plot_dir` saves and closes it with its established name.
+For `boris_plotTraces`, supply `saved_steps` and `particle_ids` from
+`trace_sampling.npz` and `impact_ids` and `impact_steps` from the
+`particle_ids` and `impact_step` keys in `impacts.npz`. This draws each
+history through the first stored terminal position. Supplying positions
+alone draws every supplied sample. See the [transport output contract](IO_ARCHITECTURE.md#ion-transport)
+for angle conventions and wall-map units.
+
+### UIUC colors for Matplotlib
+
+`illiad.colors` exposes the historical Illinois palette and its Matplotlib
+colormap. The colormap is available as a reusable object with no global
+registration. It uses 256 linearly interpolated lookup entries. The color
+stops at 0, 0.01, 0.05, 0.50, 0.75 and 1 are storm gray, dark storm gray,
+Illinois blue, Illinois blue, Illinois orange and Illinois orange.
+
+```python
+from illiad.colors import UIUC, UIUC_CMAP
+
+ax.plot(x, y, color=UIUC["il_blue"])
+scatter = ax.scatter(x, y, c=energy_ev, cmap=UIUC_CMAP, vmin=0, vmax=20)
+ax.figure.colorbar(scatter, ax=ax, label="Energy (eV)")
+```
+
+## Trajectory visualization
+
+`illiad.visualization.animate_ions` uses fastplotlib for interactive 3D ion
+playback and PNG/MP4 export. Pass `StagePaths` for one completed v2 transport
+run. Visualization reads the recorded stage products and writes media only
+when you supply `output`.
+
+```python
+from illiad.stages import StagePaths
+from illiad.visualization import animate_ions
+
+run = StagePaths("EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "trace-001")
+animate_ions(run, particle_ids=[0, 4, 12], color="energy")
+animate_ions(run, frame=8, resolution=(1920, 1080), output="IonTracePreview.png")
+animate_ions(run, history="path", frame_stride=2, fps=60, output="IonTraceAnim.mp4")
+```
+
+- Use original simulated IDs from `trace_sampling.npz["particle_ids"]`.
+  With no explicit IDs or limit, the default displays up to 64 evenly
+  spaced tracked columns. Set `max_particles` to change the automatic
+  count or set a limit on explicit IDs. Explicit IDs are displayed in the
+  order supplied. The window and the INFO log report the selected, tracked,
+  and simulated counts along with the history mode.
+- Seek with the slider, step in either direction or jump to the ends. Drag
+  to orbit and scroll to zoom. Play, pause, loop and adjust playback FPS
+  in the window. In a script the call returns `None` when the window
+  closes. Within an existing Qt application it returns a `QWidget` to retain.
+- Use `history="trail"` for fading points, `history="path"` for connected
+  paths or `history="none"` for current markers alone. The default
+  `history_length=24` is measured in saved levels. The viewer reports
+  `selected particles × history_length` when history is enabled and raises
+  an error if that exceeds `max_history_samples=131_072`. Each connected
+  path uses a separate line graphic and requires a history length of at
+  least two. Use marker-only mode for large populations. Histories include
+  the first stored terminal point. Paths retain the terminal segment and
+  trails fade with age in saved levels.
+- With the default `show_deposition=False`, markers disappear at the first
+  saved level at or after the recorded impact step. Enable
+  `show_deposition=True` to retain them at their stored terminal positions
+  through the final saved level in any history mode. The position is the
+  first-outside integration state and may differ from the geometric wall
+  intersection. In energy mode deposited markers use the colormap color
+  for 0 eV under the same normalization and clipping as active markers.
+  This display convention leaves the saved impact energy and automatic
+  scalar limits untouched. With solid, particle or speed coloring,
+  deposited markers use Storm gray. The accumulated pattern covers the
+  selected tracked particles and can differ from the quantitative
+  wall-deposition histogram for the simulated population.
+- `color="solid"` is the default. Use `"particle"` for colors tied to
+  original particle IDs, or `"speed"` (km/s) or `"energy"` (eV) for scalar
+  colors from the stored velocity and resolved mass. Scalar `cmap` accepts
+  registered Matplotlib names, colormap objects, and the alias `"UIUC"`.
+  The default `"plasma"` string uses the O3 0.20–1.00 colormap segment.
+  Other names and all colormap objects use their full range. The scalar
+  limits stay fixed across frames. The automatic limits are the minimum
+  and maximum across the selected valid saved samples, including the
+  first terminal sample. Pass `color_range=(low, high)` with finite
+  `0 <= low < high` in the corresponding units to skip that scan. Values
+  outside the limits use the nearest end color.
+- `marker_size=8` controls the current markers in pixels. Fading trail
+  points are half that size.
+- A PNG requires a zero-based saved `frame` index. `frame_stride`
+  selects saved levels for playback and MP4, including the final saved
+  level. The readout uses saved position time (`tₓ`) and, with
+  speed or energy colors, the saved velocity time (`tᵥ`). FPS sets a
+  uniform presentation rate even when the last physical sampling interval
+  is shorter. History length is measured in saved levels before applying
+  presentation stride.
+- PNG and MP4 return the output `Path`. `resolution` is
+  `(width, height)` in pixels and defaults to `(1920, 1080)` for export.
+  H.264 MP4 uses YUV420p and requires even dimensions. Frames stream to
+  FFmpeg using the same scene and initial camera as interactive playback.
+- The full vessel wireframe uses the resolved radii, with axes hidden.
+  `wire_alpha` is between 0 and 1 and defaults to 128/255.
+  Port outlines use `input_files/HIDRA_ports.csv` relative to the working
+  directory. Enable `label_ports=True` for RLP and HIDRA-MAT. Both labels
+  use the CSV poloidal angle and sit 0.045 m outside the torus surface.
+  The shared registration `phi_comp = (162° − phi_csv) mod 360°` places
+  RLP at 306° and HIDRA-MAT at 90°. Supply another `port_file` or pass
+  `None` to omit both outlines and labels.
+- Enable `show_compass=True` for the 0.18 m compass rose in the laboratory
+  XY plane at `z = -RMINOR_M - 0.015 m`. The historical HIDRA north is
+  the CSV zero meridian, 162° clockwise from +X viewed from +Z.
+  The compass and ports use laboratory coordinates independently of coil
+  rotation and static wall-display offsets.
+
+### Research script
+
+Use the [source-checkout script](../misc_scripts/animate_ions.py) with
+ILLIAD installed. Run it directly with Python and supply the actual
+magnetic, profile and transport identifiers. Use `--output-root` if the
+run is outside the default `output/` directory.
+
+```bash
+python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID
+python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID --output IonTraceAnim.mp4
+python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID --frame 35 --output preview.png
+```
+
+The script defaults to UIUC energy colors from 0 to 20 eV, up to 30,000
+tracked particles, 4 px markers, no history, a saved-level stride of 2,
+and a full wireframe at 0.3 opacity. Deposition is enabled by default.
+Use `--deposition` to enable it explicitly or `--no-deposition` to hide
+markers after impact. If enabled, history defaults to 24 saved levels.
+The script displays the port outlines, RLP and HIDRA-MAT labels, and
+the compass rose. The default playback rate is 60 FPS. MP4 defaults to
+3840 × 2160 at 120 FPS and includes the final saved level. Use
+`--resolution WIDTH HEIGHT`, `--fps`, and `--help` for overrides.
+
+The equivalent large-population export using the Python API is
+
+```python
+animate_ions(
+    run,
+    max_particles=30_000, color="energy", cmap="UIUC", color_range=(0, 20),
+    marker_size=4, history="none", show_deposition=True, show_compass=True, label_ports=True,
+    wire_alpha=0.3, frame_stride=2, fps=120, resolution=(3840, 2160),
+    output="IonTraceAnim.mp4",
 )
 ```
 
-| Import | Contract |
-| --- | --- |
-| `__version__` | Installed version string. |
-| `load_inputs_json(path, label="Inputs")` | Load a top-level JSON object or exit with a readable input error. |
-| `merge_input_params(defaults, overrides=None)` | Return a shallow defaults copy updated by supplied overrides. |
-| `normalize_phi_gens(input_params)` | Mutate and return the mapping after deriving or normalizing `PHI_GENs`. |
+Install `.[viewer]` for graphics and `.[viewer,export]` for MP4. Offscreen
+export requires a usable WGPU adapter. When running an export environment
+without Qt, set `RENDERCANVAS_FORCE_OFFSCREEN=1` before starting Python
+to select the offscreen backend during fastplotlib import. The numerical
+workflows and the import of `animate_ions` require no graphics adapter.
+Fastplotlib is the sole supported animation backend. The viewer supports
+one run at a time with a fixed export camera.
 
-### Provisional Research Interfaces
+Playback and offscreen export were exercised with the following graphics
+stacks on software Vulkan (Mesa llvmpipe). The Qt smoke tests used the
+offscreen platform. Both environments used PySide6 6.8.0.2 and
+imageio-ffmpeg 0.6.0 with FFmpeg 7.0.2.
 
-The following analysis objects and helper functions are documented for
-programmatic research use, but their constructors, methods, and detailed
-return formats are not part of the stable 1.x compatibility contract. The
-installed commands and JSON interfaces above are the stable workflow surface.
+| fastplotlib | pygfx | wgpu | rendercanvas |
+| --- | --- | --- | --- |
+| 0.6.1 | 0.15.3 | 0.29.0 | 2.6.3 |
+| 0.7.0 | 0.17.0 | 0.33.0 | 3.1.0 |
 
-```python
-from illiad.io import IOHandler
-from illiad.mesh import Mesh, TorchMesh
-from illiad.particle import Particle, FieldLine, Ion
-from illiad.poincare import Poincare
-from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
-from illiad.sol import (
-    CrossingChunk,
-    NpyPlaneCrossingSource,
-    PlaneCrossingSource,
-    SOLDensity,
-    SOLPotential,
-    SOLRegularizer,
-    SOLTracer,
-    open_plane_crossing_source,
-)
-from illiad.boris import Boris
-from illiad.collisions import Collisions
-from illiad.utilities.coordtrans import RTP_to_XYZ, XYZ_to_RTP
-from illiad.utilities.point_generators import (
-    generateSeedShells,
-    generate_MB_velocities,
-    ionInitializer,
-)
-from illiad import plotting
-```
+## Python API and output compatibility
 
-| Object | Constructor and documented methods |
-| --- | --- |
-| `IOHandler` | `IOHandler(run_name)`; logging, subdirectory, NumPy, CSV, figure, and input-boilerplate methods |
-| `Mesh` | `Mesh(R0=0.72, a=0.19)`; field/scalar loading, perturbation, rotation, and interpolation methods |
-| `TorchMesh` | `TorchMesh(R0=0.0, a=0.0)`; torch field/scalar loading, interpolation, weight, and return methods |
-| `Poincare` | `Poincare(...)`; condition, solver, LCFS, output, and `run` methods |
-| `FluxCalculator` | `FluxCalculator(io_handler, field, input_params)`; `run` |
-| `FluxInterpolator` | `FluxInterpolator(io_handler, field, input_params)`; `run` |
-| `FluxGradientor` | `FluxGradientor(io_handler, field, input_params)`; `run` |
-| `SOLTracer` | `SOLTracer(io_handler, magnetic_field, input_params)`; `build_initial_conditions`, `log_inputs`, `trace`, `plot`, `run` |
-| `SOLRegularizer` | `SOLRegularizer(io_handler, input_params, crossing_source=None)`; `run` |
-| `SOLDensity` | `SOLDensity(io_handler, input_params)`; `run` |
-| `SOLPotential` | `SOLPotential(io_handler, input_params)`; `run` |
-| `Boris` | `Boris(io_handler, anlys_name="Boris", tag=None)`; condition, solver, output, diagnostic, and `run` methods |
-| `Collisions` | Collision-model resolution and ion-neutral and ion-ion numerical operators |
-
-`illiad.sol` also exports `build_torch_magnetic_field`,
-`load_lcfs_boundary`, `load_poincare_settings`,
-`minimum_boundary_distance`, `resolve_device`, `CrossingChunk`,
-`PlaneCrossingSource`, `NpyPlaneCrossingSource`, and
-`open_plane_crossing_source`.
-
-## Output and Data Compatibility
-
-The directory convention `output/<run>/logs`, `output/<run>/data`, and
-`output/<run>/plots` is supported. Stage outputs are contracts between stages
-of the same ILLIAD release, not yet stable cross-version interchange formats.
-
-## Explicitly Non-Public Interfaces
-
-- Modules under `illiad.cli`, root launchers, and their globals.
-- `misc_scripts`, including the current density and potential prototypes.
-- `fastplotlib_tests`, notebooks, scratch scripts, and unpublished helpers.
-- Generated arrays not explicitly documented above and local output trees.
-
-An internal Python interface becomes public only when it is listed here and
-exported through an `illiad` namespace.
+The [Python namespace](PUBLIC_NAMESPACE.md) lists the stage and numerical
+interfaces. Flat v1 inputs, `IOHandler`, and the v1 flux and SOL command
+interfaces are retired. `illiad-fieldsolver` uses the standalone v2 JSON
+schema, which breaks compatibility with the v1 invocation and settings.
+Each v2 stage publishes its effective
+configuration and product references in `manifest.json`. The
+[I/O contract](IO_ARCHITECTURE.md) specifies the filenames, axes, units, stage
+hierarchy and rerun behavior. Source-only research scripts have their own inputs.
+The `fastplotlib_tests` prototypes, their JSON and argument-file formats,
+and `illiad.plotting.boris_plotTraceAnim` and
+`illiad.plotting.boris_saveTracePreviewFrame` are retired. Historical
+multi-run compositions and GIF export are outside the v2 viewer API.

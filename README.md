@@ -25,13 +25,10 @@ and lithium ion dynamics.
 
 ## Release Status
 
-The current source tree identifies as version 1.1.0; this does not by itself
-indicate that a Git tag or package release has been published. Version 1.0.0
-established the supported command names and JSON configuration interface
-documented in [`docs/PUBLIC_API.md`](docs/PUBLIC_API.md). Version 1.1.0 adds
-package-native SOL density and potential construction, regularization, and a
-bounded-memory unified connection-length workflow. See
-[CHANGELOG.md](CHANGELOG.md) for the release summary.
+This branch prepares the v2.0/JOSS release. The package metadata currently
+reports version 1.1.0. See [the public API](docs/PUBLIC_API.md) for the
+supported commands on this branch and [the changelog](CHANGELOG.md) for
+earlier releases.
 
 ## Features
 
@@ -42,24 +39,26 @@ bounded-memory unified connection-length workflow. See
   rotational transform.
 - Integrate toroidal flux and interpolate normalized interior profiles with
   independent 2-D or periodically wrapped local 3-D RBF fits.
-- Trace open SOL field lines on CPU or CUDA with the PyTorch-backed
-  `SOLTracer`, retaining compact plane-sorted crossing data, and regularize
+- Trace open SOL field lines on CPU or CUDA with the Warp
+  functions in `illiad.sol.tracer`, retaining compact plane-sorted crossing data, and regularize
   saved crossings onto the package-standard scalar-field mesh.
 - Generate a Cartesian electric field from either a newly interpolated flux
   profile or an existing regular scalar field.
-- Advance lithium ions with a Boris-Buneman full-orbit pusher, optional
+- Advance a selected test-ion species with a Boris-Buneman full-orbit pusher, optional
   ion-neutral and ion-ion collisions, wall termination, trace capture, and
   deposition diagnostics.
+- Inspect completed ion trajectories interactively or export PNG and MP4 with
+  the optional fastplotlib viewer.
 
 ## Repository Layout
 
 - `illiad/cli/`: adapters behind the installed commands.
-- `illiad/sol/`: official SOL tracing, regularization, profile, and shared
-  LCFS analyses.
+- `illiad/sol/`: numerical routines for SOL tracing, connection-length regularization,
+  density and potential profiles, and LCFS geometry.
 - `illiad/flux/`: flux calculation, interpolation, and gradient analyses.
-- `illiad/mesh/`: NumPy-backed `Mesh` and PyTorch-backed `TorchMesh` classes.
-- `illiad/`: Poincare, Boris, collision, particle, IO, and plotting code.
-- `run*.py`: thin source-checkout launchers for installed command modules.
+- `illiad/mesh/`: NumPy-backed `Mesh` and native Warp grids.
+- `illiad/fieldsolver.py`: Biot–Savart field calculation from coil geometry.
+- `illiad/`: Poincare, Boris, collision, particle, and plotting code.
 - `misc_scripts/`: source-only research and plotting scripts. They are not
   installed and are not public API.
 
@@ -67,72 +66,143 @@ bounded-memory unified connection-length workflow. See
 - `input_files/`: tracked reference inputs plus ignored local JSON overrides
   and generated scientific data.
 - `output/`: generated logs, arrays, and plots.
-- `fastplotlib_tests/`: standalone interactive trace viewers.
+- `examples/animate_ions.py`: Python example for playback and movie export.
 
 Release artifact contents are summarized in
 [`docs/RELEASE_CONTENTS.md`](docs/RELEASE_CONTENTS.md).
 
 ## Requirements and Installation
 
-ILLIAD requires Python 3.11. Current development uses NumPy 2.3.1, SciPy
-1.16.0, Matplotlib 3.10.3, pandas 2.3.1, tqdm 4.67.1, PyTorch 2.7.1, Pillow,
-and torchrbf. Production-size SOL and ion tracing are intended for a
-CUDA-capable GPU, although supported analyses can fall back to CPU.
+Use an existing Python interpreter version 3.11 or newer. The CPU CI matrix
+targets Python 3.11 and 3.14 on Linux and Windows. The standard Warp wheel
+supports CPU execution and generally needs no separate CUDA Toolkit. CUDA
+execution requires a supported NVIDIA GPU and a compatible driver. See the
+[Warp installation guide](https://nvidia.github.io/warp/stable/user_guide/installation.html).
 
-From a source checkout:
+### Linux / WSL
 
 ```bash
+git clone --branch feature/warp https://github.com/lcpp-org/illiad.git
+cd illiad
 python3 -m venv .venv
 source .venv/bin/activate
-pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cu126
-pip install -e .
+python -m pip install .
 ```
 
-Replace `cu126` with the appropriate PyTorch build for the local system.
-On the Campus Cluster, run `module load python/3.11.11` followed by
-`unset PYTHONPATH PYTHONHOME` before creating or activating the environment.
-Set `export PYTHONNOUSERSITE=1` to exclude user-site packages. Use the same
-setup in batch scripts: activating a virtual environment alone does not remove
-inherited `PYTHONPATH` entries such as `scratch/mypython3` or another Python
-version's packages.
+### Native Windows (PowerShell)
 
-The [cluster documentation](https://docs.ncsa.illinois.edu/systems/icc/en/latest/user_guide/software.html#python-on-the-campus-cluster)
-recommends group project space for persistent software installations; scratch
-software may be removed. If package directories remain but files such as
-`matplotlib/pyplot.py` and package `__init__.py` files are missing, create a fresh
-environment and reinstall the dependencies. Preserve the old environment until
-the replacement passes import checks; changing `PYTHONPATH` cannot restore
-missing files.
+```powershell
+git clone --branch feature/warp https://github.com/lcpp-org/illiad.git
+cd illiad
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install .
+```
 
-Optional fitting, viewer, and export dependencies are available as extras:
+Use `py -m venv .venv` if the Python launcher selects a compatible interpreter.
+If PowerShell blocks activation, run the following in the current session and
+retry activation.
+
+```powershell
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process
+```
+
+You can also run the virtual environment's Python directly without activation,
+for example `.\.venv\Scripts\python.exe -m pip install .`.
+
+### Illinois Campus Cluster
+
+On the University of Illinois Campus Cluster, Python 3.13.2 virtual environment
+setup and package installation were verified on a login node. CUDA execution
+on a GPU compute node remains unverified. Keep the checkout and production
+environment on persistent project storage because scratch storage can be purged.
+If `type -a python` lists a shell alias first, remove it with `unalias python`
+before creating the environment. From the checkout, load the cluster's Python module.
 
 ```bash
-pip install -e ".[fitting,viewer,export]"
+module load python/3.13.2
+
+unset PYTHONPATH PYTHONHOME
+export PYTHONNOUSERSITE=1
+
+python -m venv .venv
+source .venv/bin/activate
 ```
+
+The setup clears inherited `PYTHONPATH` entries that can introduce packages
+from unrelated Python installations. Before installing packages, check that
+Python and pip point to `.venv` and Python reports version 3.13.2.
+
+```bash
+type -a python
+python --version
+python -m pip --version
+python -m pip install .
+```
+
+Load the same modules, apply the same environment variable settings, and
+activate the existing virtual environment in each Slurm batch job. For CUDA,
+run the checks below in a GPU allocation. CUDA availability is unnecessary on
+the login node. On the allocated node, Warp should list the visible GPU.
+
+```bash
+nvidia-smi
+python -c 'import warp as wp; print(wp.get_devices())'
+```
+
+### Installation options and verification
+
+Run the install command from the repository root. A standard installation
+(`python -m pip install .`) provides the numerical commands and static figures.
+For development, `python -m pip install -e .` uses the checkout directly, so
+source edits and `git pull` take effect without leaving stale installed modules.
+Dependency or entry-point changes may still require reinstallation. After
+updating a standard installation, repeat its install command with the same extras.
+
+```bash
+python -m pip install ".[test]"               # pytest
+python -m pip install ".[viewer]"             # interactive playback and PNG export
+python -m pip install ".[viewer,export]"      # playback, PNG and MP4 export
+python -m pip install -e ".[test,viewer,export]"  # all development and visualization extras
+```
+
+Fastplotlib requires a usable WGPU adapter. PNG and MP4 use an offscreen
+canvas and can run without a desktop session when the graphics driver
+supports offscreen rendering. Specialized research scripts under `misc_scripts/`
+may need separately installed dependencies such as pandas or gmsh.
+
+With the virtual environment active, check dependencies and Warp devices. Run
+pytest from the repository root if you installed the `test` extra.
+
+```bash
+python -m pip check
+python -c "import warp as wp; print(wp.get_devices())"
+python -m pytest
+```
+
+See the [contributor guide](CONTRIBUTING.md#running-the-tests) for testing a
+standard installation outside the checkout. For scientific calculations, use
+the [input templates](input_files/) and [analysis workflow examples](#analysis-workflow).
 
 ## Commands
 
-Ten active workflow commands use JSON inputs:
+Installing ILLIAD provides the following `illiad-*` commands. Each accepts
+nested JSON inputs.
 
 ```bash
-illiad-fieldsolver --inputs input_files/fieldsolver_inputs.example.json
-illiad-poincare --inputs input_files/poincare_inputs.example.json
-illiad-flux-calc --inputs input_files/flux_calc_inputs.example.json
-illiad-flux-grad --inputs input_files/flux_grad_inputs.example.json
-illiad-sol-trace --inputs input_files/sol_trace_inputs.example.json
-illiad-sol-regularize --inputs input_files/sol_regularize_inputs.example.json
-illiad-sol-connection-length trace_regularize --inputs input_files/sol_connection_length_inputs.example.json
-illiad-sol-density --inputs input_files/sol_density_inputs.example.json
-illiad-sol-potential --inputs input_files/sol_potential_inputs.example.json
-illiad-boris --inputs input_files/boris_inputs.example.json
+illiad-fieldsolver --inputs input_files/v2_fieldsolver.example.json
+illiad-poincare --inputs input_files/v2_magnetic.example.json
+illiad-flux-profile --inputs input_files/v2_flux_profile.example.json
+illiad-boris --inputs input_files/v2_ion_transport.example.json
 ```
 
-The tracked templates may be passed directly to their commands, although
-analyses still require their documented upstream field or run data. Before
+Run this sequence from a source checkout or an extracted source distribution.
+Installation provides the commands. The source distribution provides the
+coil geometry and templates. Before
 customizing a template, copy it to the same directory without `.example`:
 
 ```bash
-cp input_files/poincare_inputs.example.json input_files/poincare_inputs.json
+cp input_files/v2_magnetic.example.json input_files/poincare_inputs.json
 illiad-poincare --inputs input_files/poincare_inputs.json
 ```
 
@@ -147,167 +217,195 @@ illiad-poincare input_files/poincare_inputs.json
 
 Supply either the positional path or `--inputs`, but not both.
 
-All relative inputs and the `output/` tree are resolved from the process
-working directory. The preferred Python imports include:
+Relative input and output paths resolve from the process working directory.
+Existing completed v2 stages can be reused with the nested
+inputs. The preferred Python imports include:
 
 ```python
-from illiad.io import IOHandler
-from illiad.mesh import Mesh, TorchMesh
+from illiad.config import resolve_config
+from illiad.stages import StagePaths
+from illiad.mesh import Mesh, load_field
 from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
-from illiad.sol import SOLDensity, SOLPotential, SOLRegularizer, SOLTracer
+from illiad.sol.tracer import trace_connection_length_volume
 ```
 
 See [`docs/PUBLIC_API.md`](docs/PUBLIC_API.md) for command and configuration
 contracts and [`docs/PUBLIC_NAMESPACE.md`](docs/PUBLIC_NAMESPACE.md) for
 public imports.
 
+To query the assembled magnetic field in Python before running Poincaré
+analysis, see the [field interrogation example](docs/PUBLIC_API.md#magnetic-field-interrogation).
+
 ## Analysis Workflow
+
+### Prepare magnetic basis fields
+
+`illiad-fieldsolver` generates separate toroidal, helical, and vertical HIDRA
+reference fields at +1000 A from `input_files/coils.wega_with_VFCoils`. The
+production template writes three NPY arrays and their matching JSON sidecars
+to `basis/hidra/`. Run it once and reuse those files across analyses. Use the
+smoke template to check an installation using a smaller grid.
+
+```bash
+illiad-fieldsolver input_files/v2_fieldsolver_smoke.example.json
+```
+
+The smoke template writes to `basis/hidra_smoke/`. Its resolution is suitable
+for checking the workflow. The solver refuses to replace any existing NPY
+or JSON output. Keep both files immutable once an analysis uses them. See the
+[field generation contract](docs/IO_ARCHITECTURE.md#magnetic-basis-generation)
+for signed currents, clockwise coil offsets, mesh conventions and provenance.
 
 ### 1. Trace Poincare surfaces
 
-Start from `input_files/poincare_inputs.example.json` and copy it before
-changing run-specific values:
+The example uses the three production references in `basis/hidra/`, with zero
+vertical operating current. Copy the example before changing run-specific
+values.
 
 ```bash
-illiad-poincare --inputs input_files/poincare_inputs.example.json
+illiad-poincare --inputs input_files/v2_magnetic.example.json
 ```
 
-The command saves Poincare planes, wall intersections, plots, and a log under
-`output/<OUTPUT_DIR>/`. Downstream analyses read the selected LCFS.
+The v2 command writes indexed NumPy planes, plots, a log and a manifest to
+`output/<ANALYSIS.NAME>/` by default. The manifest records the available
+launch surfaces and detected LCFS. See the
+[magnetic stage contract](docs/IO_ARCHITECTURE.md#running-and-reading-a-magnetic-stage).
 
-### 2. Calculate toroidal flux
+Parallel CPU tracing uses Python's `spawn` start method. In Python scripts,
+call the parallel workflow under an `if __name__ == "__main__":` guard and
+define any custom field or event objects in importable modules. Use one worker
+for interactive sessions. Parallel tracing writes one temporary copy of the
+assembled field to the system temporary directory (`TMPDIR` can override it
+on Linux).
 
-Configure `ANLYS_DIR`, `ANLYS_SUBDIR`, `LCFS_INDEX`, and sampling in
-`input_files/flux_calc_inputs.example.json` or an ignored working copy:
+Set operating currents in kA and choose each coil's unsigned gain and polarity
+independently. The vertical basis is optional at zero vertical current. Bare
+NPY bases use the positive 1000 A reference convention. A JSON sidecar can
+declare a different signed reference current in amperes. Enabling
+`ENABLE_ERRFIELD` supplies the measured HIDRA gains and the uniform
+laboratory-frame Cartesian error vector as defaults. A horizontal error
+component breaks the physical field's sector symmetry. The coil bases still
+use the stored sector. [Magnetic inputs and basis metadata](docs/IO_ARCHITECTURE.md#magnetic-analysis)
+
+### 2. Reconstruct a profile and generate fields
+
+Use the same `ANALYSIS.NAME` as the completed magnetic stage. Give the profile
+its own `ANALYSIS.PROFILE`, for example `LCFS32`.
 
 ```bash
-illiad-flux-calc --inputs input_files/flux_calc_inputs.example.json
+illiad-flux-profile --inputs input_files/v2_flux_profile.example.json
 ```
 
-Island detection measures rotational transform from ordered Poincare
-crossings, compares it with low-order rational values whose denominator is no
-larger than `MAX_SUBSETS`, and splits matched chains with strided subsets.
-`ISLAND_ALGORITHM` and `HIST_BINS` remain accepted legacy inputs but no longer
-select the active detector.
+The default `FLUX.PRODUCT="fields"` saves the reconstructed surface flux,
+interpolated normalized flux, shaped scalar, and Cartesian negative gradient.
+Set `FLUX.PRODUCT="reconstruction"` and omit `INTERPOLATION` and `GRADIENT`
+to save just the surface products. Set `FLUX.LCFS_INDEX` to any available
+launch index, or use `null` to accept the detected LCFS.
 
-### 3. Interpolate the interior scalar field and calculate its gradient
+Results, figures, and logs appear under `output/<NAME>/profiles/<PROFILE>/`.
+Use the completed manifest to locate the arrays. See the [profile contract](docs/IO_ARCHITECTURE.md#flux-profile)
+for array layouts, alpha scans, voltage scaling, and supplied potentials.
+
+### 3. Run ion transport
+
+Use the same `ANALYSIS.NAME` and `ANALYSIS.PROFILE` as the completed magnetic and
+flux-profile stages. Choose `ANALYSIS.RUN` for this transport run.
 
 ```bash
-illiad-flux-grad --inputs input_files/flux_grad_inputs.example.json
+illiad-boris --inputs input_files/v2_ion_transport.example.json
 ```
 
-With `RUN_INTERPOLATOR` set to `true`, `FLUX_INTERPOLATION_MODE` selects
-independent `2d` fits or a periodically wrapped local `3d` fit. The
-interpolator writes a float64 `nField_<OUTPUT_FILE_NAME>.npy`, and the gradient
-stage writes `Efield_<OUTPUT_FILE_NAME>.npy` using periodic centered angular
-derivatives in radians.
+Boris applies the requested shell offsets to the profile-selected LCFS by default.
+To launch from another surface, set `SAMPLING.LAUNCH_SURFACE_INDEX` to a zero-based
+index in the magnetic manifest's `results.AVAILABLE_SURFACE_INDICES`. Runs with
+different launch surfaces can reuse the same flux profile and electric field.
+Particles have Maxwellian speeds and cosine-weighted directions about
+the local physical electric field, with the geometric normal as fallback.
+The Cartesian input is **−∇ψ in 1/m**, including for external overrides.
+The signed plasma potential in volts multiplies this field once. Supply the
+potential directly or let the resolver calculate it from electron temperature
+and background properties.
 
-To generate an electric field from an existing regular scalar field, set
-`RUN_INTERPOLATOR` to `false` and set `INPUT_FIELD_NAME` to a path relative to
-`output/<ANLYS_DIR>/data/`.
+Both collision families default to disabled. To enable both in the example,
+set `"COLLISIONS": {"ION_NEUTRAL": "langevin", "ION_ION": "fokker_planck"}`.
+Use `null` for either family to disable it independently. Langevin uses the
+neutral gas density, mass and temperature in an approximate relaxation model
+with a constant cross-section. Fokker–Planck uses a Maxwellian ion bath with
+an independent `PLASMA.BACKGROUND_ION_TEMP_EV` and a fixed Coulomb logarithm
+of 10. It requires a normalized density field. The loader multiplies that field
+by `PLASMA.ELECTRON_DENSITY / PLASMA.BACKGROUND_ION_CHARGE_NUM` to obtain
+background ion density. Coulomb diffusion is finite and isotropic for a
+particle comoving with the bath.
 
-### 4. Trace the SOL
+One test species and one background species are used per run. Set
+`ION.SPECIES` and `ION.CHARGE_NUM` independently, and specify the launch
+temperature with `ION.INITIAL_TEMP_EV`. The existing mass table supplies each
+mass unless overridden by `ION.MASS_AMU` or `PLASMA.BACKGROUND_MASS_AMU`.
+Background charge states above one require an explicit `PLASMA.PLASMA_POTENTIAL`.
 
-Configure the magnetic field, LCFS, seed grid, integration, device, and plots
-in `input_files/sol_trace_inputs.example.json` or an ignored working copy:
+Plasma fields span the full torus on the magnetic mesh nodes. Each enabled collision operator runs once
+per timestep between the two frequency-corrected magnetic half-rotations.
+Choose `INTEGRATION.DT` to resolve both gyromotion and collisions. Warp
+uses CUDA when available and otherwise runs on CPU.
+See the [transport I/O contract](docs/IO_ARCHITECTURE.md#ion-transport) for grid
+definitions, tracking times and output arrays.
+
+### View completed ion trajectories
+
+```python
+from illiad.stages import StagePaths
+from illiad.visualization import animate_ions
+
+run = StagePaths("EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "trace-001")
+animate_ions(run)
+animate_ions(run, history="path", frame_stride=2, fps=60,
+             resolution=(1920, 1080), output="IonTraceAnim.mp4")
+```
+
+Use the completed run's actual stage identifiers and, if applicable,
+`output_root`. The [runnable example](examples/animate_ions.py) is in the
+source distribution. See the [trajectory visualization API](docs/PUBLIC_API.md#trajectory-visualization)
+for scalar colors, particle selection, and selected-frame PNG export.
+
+Pass `show_deposition=True` to retain deposited markers at their stored
+first-outside positions. Energy coloring uses the color for 0 eV as a
+display convention. The pattern shows impacts from the selected tracked
+particles and can differ from the quantitative wall-deposition histogram.
+The Python API defaults to `show_deposition=False`.
+
+The source checkout also includes [a research script](misc_scripts/animate_ions.py)
+with UIUC energy coloring over 0–20 eV, up to 30,000 tracked particles,
+and HIDRA orientation labels. The script enables deposition by default.
+Use `--deposition` to enable it explicitly or `--no-deposition` to hide
+markers after impact. Run it with ILLIAD and the viewer extra installed.
 
 ```bash
-illiad-sol-trace --inputs input_files/sol_trace_inputs.example.json
+python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID
+python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID --output IonTraceAnim.mp4
 ```
 
-`SOLTracer` samples exterior seed points, traces both field directions until
-the wall or configured length limit, and captures crossings at regular
-toroidal planes. The `trace` path continuously appends packed records under
-`raw_crossings/`, publishes its manifest only after a successful trace, and
-retains `plane_phi_deg.npy`, `fieldline_connection_length_m.npy`, seed,
-directional, and wall-hit metadata. The reader also remains compatible with
-the earlier monolithic NumPy representation.
-
-Regularize those saved crossings onto the flux-compatible
-`(phi, theta, rho)` mesh with:
-
-```bash
-illiad-sol-regularize --inputs input_files/sol_regularize_inputs.example.json
-```
-
-`SOLRegularizer` reads each toroidal plane through a bounded chunk interface,
-averages finite positive samples at their nearest regular-grid nodes, and
-fills unsampled exterior cells in seam-free poloidal `(x, z)` coordinates.
-It writes `connection_length_field_m.npy` and its coordinate arrays for the
-density and potential stages.
-
-The unified command exposes retention through its mode rather than through
-separate output-product flags:
-
-```bash
-illiad-sol-connection-length trace --inputs input_files/sol_connection_length_inputs.example.json
-illiad-sol-connection-length regularize --inputs input_files/sol_connection_length_inputs.example.json
-illiad-sol-connection-length trace_regularize --inputs input_files/sol_connection_length_inputs.example.json
-```
-
-`trace_regularize` traces both directions for each bounded field-line batch,
-temporarily spools only regular-cell and field-line IDs, and folds that batch
-into fixed-size sufficient statistics as soon as its connection lengths are
-known. It retains the regular field and compact trace metadata, but no raw
-crossing dataset. `regularize` never removes its externally supplied raw
-trace input.
-
-### 5. SOL density and potential
-
-Build the density and normalized electrostatic-potential fields from the
-linear interior profile, the regular SOL connection-length field, and saved
-Poincare surfaces:
-
-```bash
-illiad-sol-density --inputs input_files/sol_density_inputs.example.json
-illiad-sol-potential --inputs input_files/sol_potential_inputs.example.json
-```
-
-`SOLDensity` and `SOLPotential` preserve the float64
-`(phi, theta, rho)` scalar-field and coordinate-file contract used by
-`FluxGradientor`. Both models anchor at the LCFS, bridge the unsampled
-LCFS-to-SOL interval, integrate the connection-length-dependent attenuation
-to the wall, and can produce contour and midplane diagnostics.
-
-Their official defaults consume `DEFAULT/data/SOLTrace_RegularGrid` together
-with `DEFAULT/data/LCFS19/nField_LCFS19alpha1p0.npy`. Before constructing any
-planes, both analyses verify the complete regular-grid convention, every
-selected Poincare LCFS plane, the vessel boundary, and any propagated trace
-geometry metadata. Unless explicitly configured, `L_PARALLEL_0_M` comes from
-the SOL trace-length metadata when available and otherwise falls back to the
-Poincare spin count for legacy artifacts.
-
-### 6. Run lithium ion transport
-
-Point `input_files/boris_inputs.example.json` or an ignored working copy at the
-prepared density and electric fields:
-
-```bash
-illiad-boris --inputs input_files/boris_inputs.example.json
-```
-
-Ion-neutral collisions accept `viscous_drag`, `langevin`, or `null`. Ion-ion
-collisions accept `linear_fp`, `fokker_planck`, or `null`. Enabled operators
-are applied as half-steps around the Boris push.
-
-Particles are stored emitter-major. Initial speeds follow the configured
-Maxwellian model, and launch directions are cosine-weighted over a hemisphere
-about the local electric-field direction, with the outward geometric LCFS
-normal as fallback. Every run writes `E0_Dist.png` and `V0_Dist.png` before
-transport.
+The default playback rate is 60 FPS. MP4 export defaults to 3840 × 2160 at
+120 FPS and also requires the export extra. Use `--help` for overrides.
 
 ## Outputs and Reproducibility
 
-Analyses use a common layout:
-
-- `output/<run>/logs/`: merged inputs and run logs.
-- `output/<run>/data/`: Poincare, flux, field, particle, and impact arrays.
-- `output/<run>/plots/`: topology, field, initialization, trajectory, and
-  deposition figures.
-
-Runs that reuse directory and subdirectory names may overwrite earlier
-products. Retain the input JSON, package version, dependency environment, and
-provenance for separately distributed scientific inputs with each result.
+Each v2 stage has its own `manifest.json`, `data/`, `plots/` and `logs/`.
+Summary figures are saved directly in `plots/`. The magnetic stage groups
+plane figures in `plots/poincare/`. Flux profile diagnostics go in
+`plots/reconstruction/` and `plots/fields/` when enabled, and transport
+groups launch and wall figures in `plots/launch/` and `plots/deposition/`.
+Automated static figures use Matplotlib PNG output and run headlessly with
+`MPLBACKEND=Agg`. Reuse the [static plotting functions](docs/PUBLIC_API.md#static-figures)
+to build figures from numerical products and export PNG, PDF or SVG with
+`Figure.savefig`. Custom Matplotlib figures can import the
+[historical UIUC palette and colormap](docs/PUBLIC_API.md#uiuc-colors-for-matplotlib).
+New magnetic runs save the plotted field-line lengths in
+`data/connection_lengths.npy`, in metres and launch-surface order.
+Transport publishes under `output/<NAME>/profiles/<PROFILE>/transport/<RUN>/`.
+Read the completed manifest for effective settings, impact counts and product
+filenames. Use `--rerun` to archive and replace an existing leaf stage.
+Retain the input JSON, package version, dependency environment and provenance
+of separately distributed fields with each scientific result.
 
 ## Contributing and Support
 

@@ -1,2 +1,2 @@
-"""Shared coordinate, configuration, and initialization utilities."""
+"""Shared coordinate and initialization utilities."""
 

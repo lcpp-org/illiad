@@ -18,7 +18,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from illiad.io import IOHandler
 from illiad.plotting import global_plotPorts
 
 
@@ -34,13 +33,6 @@ DPI = 250
 TITLE = None  # None uses the saved run's directory name.
 SHOW_PORTS = True
 PHI_WALL_OFFSET_DEG = 18.0  # phi_wall = (-phi_comp + 180 + offset) % 360.
-
-
-class PortLoader:
-    """Use the standard Boris port overlay from any working directory."""
-
-    def loadPorts_fromCSV(self, name):
-        return IOHandler.loadPorts_fromCSV(self, PROJECT_ROOT / name)
 
 
 def load_footprint(data_file):
@@ -118,7 +110,7 @@ def replot(data_file, output_file=None):
             levels=levels, norm=norm, cmap=COLORMAP, extend=extend,
         )
         if SHOW_PORTS:
-            global_plotPorts(ax, PortLoader())
+            global_plotPorts(ax, PROJECT_ROOT / "input_files/HIDRA_ports.csv")
         ax.set(xlim=(0, 360), ylim=(-180, 180), aspect=0.25,
                xlabel=r"$\phi$ ($^\circ$ CCW from South-side split)",
                ylabel="Poloidal location",

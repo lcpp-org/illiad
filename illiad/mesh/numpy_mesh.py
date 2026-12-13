@@ -2,7 +2,12 @@
 
 import numpy as np
 import os as os
-from illiad.utilities.coordtrans import XYZ_to_RTP
+from illiad.utilities.coordtrans import XYZ_to_RTP, XYZ_to_RTP_many
+
+from .._hidra_calibration import (
+    FITTED_ERROR_DIRECTION_DEG, FITTED_ERROR_MAGNITUDE_T, FITTED_ERROR_XYZ_T, horizontal_error_xyz,
+)
+from .._magnetic_basis import mesh_multiplier
 
 
 class Mesh:
@@ -52,18 +57,8 @@ class Mesh:
         self.value: np.float64[:][:][:]
         self.periodicity: np.int32[:]
 
-        self.errField: np.bool
-        # self.err_mag = 2.828427E-4 * 1.2
-        # self.err_dir = 270.* np.pi/180
-        # self.cos_err_dir = np.cos(self.err_dir)
-        # self.sin_err_dir = np.sin(self.err_dir)
-        self.err_mag = 0.0 #1.5654e-4 # [Tesla]
-        self.err_dir = 0.0 #271.5 * np.pi/180 # [radians]
-        self.cos_err_dir = 1.0 #np.cos(self.err_dir)
-        self.sin_err_dir = 0.0 #np.sin(self.err_dir)
-        self.xerr_adder = 0.0
-        self.yerr_adder = 0.0
-        self.err_adder = np.array([self.xerr_adder, self.yerr_adder, 0.0], dtype=np.float64)
+        self.errField = False
+        self.err_adder = np.zeros(3, dtype=np.float64)
 
         self.att_mult = 1.0
 
@@ -83,35 +78,18 @@ class Mesh:
         Raises:
             ValueError: If the input array dimensions do not match.
         """
-        Bx_, By_, Bz_ = np.load(file_path)
+        Bx_, By_, Bz_ = file_path if isinstance(file_path, np.ndarray) else np.load(file_path)
 
         if Bx_.shape != By_.shape or Bx_.shape != Bz_.shape:
             print("INPUT ARRAY DIMENSIONS DO NOT MATCH!!")
         else:
-            # check the attenuation multiplier
-            if att_mult =='default_toroidal':
-                att_mult = 0.9448
-            elif att_mult =='default_poloidal':
-                att_mult = -0.955 * 0.9448
-            elif att_mult =='default_poloidal_rev':
-                att_mult = 0.955 * 0.9448
-            elif att_mult =='ideal_toroidal':
-                att_mult = 1.0
-            elif att_mult =='ideal_poloidal':
-                att_mult = -1.0
-            elif isinstance(att_mult, float):
-                att_mult = att_mult
-            else:
-                print(f"{self}: ATT_MULT IS NOT A FLOAT OR DEFAULT VALUE!!")
-                att_mult = 1.0
-
-            total_mult = att_mult * coilCurrent
+            total_mult = mesh_multiplier(att_mult, coilCurrent)
             self.nr, self.ntheta, self.nphi = Bx_.shape
             self.periodicity = period
             #self.att_mult = att_mult
-            self.Bx = Bx_ * total_mult
-            self.By = By_ * total_mult
-            self.Bz = Bz_ * total_mult
+            self.Bx = np.multiply(Bx_, total_mult, dtype=np.float64)
+            self.By = np.multiply(By_, total_mult, dtype=np.float64)
+            self.Bz = np.multiply(Bz_, total_mult, dtype=np.float64)
             self.errField = errField
 
             # r periodicity
@@ -160,71 +138,25 @@ class Mesh:
         Raises:
             ValueError: If the input array dimensions do not match the mesh field dimensions.
         """
-        Bx_, By_, Bz_ = np.load(file_path)
+        Bx_, By_, Bz_ = file_path if isinstance(file_path, np.ndarray) else np.load(file_path)
 
         if Bx_.shape != self.Bx.shape or By_.shape != self.By.shape or Bz_.shape != self.Bz.shape:
             print("INPUT ARRAY DIMENSIONS DO NOT MATCH!!")
         else:
-            # check the attenuation multiplier
-            if att_mult =='default_toroidal':
-                att_mult = 0.9448
-            elif att_mult =='default_helical':
-                att_mult = -0.955 * 0.9448
-            elif att_mult =='default_helical_rev':
-                att_mult = 0.955 * 0.9448
-            elif att_mult =='ideal_toroidal':
-                att_mult = 1.0
-            elif att_mult =='ideal_poloidal':
-                att_mult = -1.0
-            elif isinstance(att_mult, float):
-                att_mult = att_mult
-            else:
-                print(f"{self}: ATT_MULT IS NOT A FLOAT OR DEFAULT VALUE!!")
-                att_mult = 1.0
+            total_mult = mesh_multiplier(att_mult, coilCurrent)
 
-            total_mult = att_mult * coilCurrent
+            self.Bx += np.multiply(Bx_, total_mult, dtype=np.float64)
+            self.By += np.multiply(By_, total_mult, dtype=np.float64)
+            self.Bz += np.multiply(Bz_, total_mult, dtype=np.float64)
 
-            self.Bx += (Bx_ * total_mult)
-            self.By += (By_ * total_mult)
-            self.Bz += (Bz_ * total_mult)
+    def setErrorField(self, xyz_t=FITTED_ERROR_XYZ_T):
+        """Set a uniform laboratory-frame Cartesian error vector in tesla."""
+        self.err_adder = np.array(xyz_t, dtype=np.float64)
+        self.errField = bool(np.any(self.err_adder))
 
-    def setErrorField(self, mag=1.5654e-4, dir_deg=271.5*np.pi/180):
-        """Sets the magnitude and direction of the non-periodic error field.
-
-        The direction is measured from phi_c=0 (i.e., 18 degrees clockwise from the South Split).
-        Also computes and stores the cosine and sine of the error direction for efficient interpolation.
-
-        Args:
-            err_mag (float, optional): Magnitude of the error field. Defaults to 1.5654e-4.
-            err_dir (float, optional): Direction of the error field in radians. Defaults to 271.5*np.pi/180.
-        """
-        self.err_mag = mag
-        self.err_dir = dir_deg
-        self.cos_err_dir = np.cos(dir_deg)
-        self.sin_err_dir = np.sin(dir_deg)
-        self.xerr_adder = self.err_mag * self.cos_err_dir
-        self.yerr_adder = -1 * self.err_mag * self.sin_err_dir
-        self.err_adder = np.array([self.xerr_adder, self.yerr_adder, 0.0], dtype=np.float64).T
-        #self.err_adder = torch.tensor(self.err_adder, dtype=torch.float64).to(device)
-
-
-    def set_nonPer_errField(self, err_mag=1.5654e-4, err_dir=271.5*np.pi/180):
-        """Sets the magnitude and direction of the non-periodic error field.
-
-        The direction is measured from phi_c=0 (i.e., 18 degrees clockwise from the South Split).
-        Also computes and stores the cosine and sine of the error direction for efficient interpolation.
-
-        Args:
-            err_mag (float, optional): Magnitude of the error field. Defaults to 1.5654e-4.
-            err_dir (float, optional): Direction of the error field in radians. Defaults to 271.5*np.pi/180.
-        """
-        self.err_mag = err_mag
-        self.err_dir = err_dir
-        self.cos_err_dir = np.cos(err_dir)
-        self.sin_err_dir = np.sin(err_dir)
-        self.xerr_adder = self.err_mag * self.cos_err_dir
-        self.yerr_adder = -1 * self.err_mag * self.sin_err_dir
-        self.err_adder = np.array([self.xerr_adder, self.yerr_adder, 0.0], dtype=np.float64)
+    def set_nonPer_errField(self, err_mag=FITTED_ERROR_MAGNITUDE_T, err_dir=FITTED_ERROR_DIRECTION_DEG*np.pi/180):
+        """Set the horizontal error vector from tesla and clockwise radians."""
+        self.err_adder[:] = horizontal_error_xyz(err_mag, err_dir)
 
     def rot_vecXYZ_byPHI(self, vec_XYZ, delta_phi):
         """
@@ -256,6 +188,71 @@ class Mesh:
         # mismatch in sign between 'Mesh' and 'eshNew' inmplementations?
         return rotated_XYZ
 
+    def evaluate(self, points, coordinates="xyz"):
+        """Return float64 laboratory Cartesian (Bx, By, Bz) in tesla.
+
+        Accept (3,) or (N, 3) points and return the same shape, including
+        (0, 3). Coordinate orders are xyz (x, y, z), cylindrical (R, Z, phi),
+        and geometrical toroidal (rho, theta, phi). Lengths are in metres and
+        angles in radians. Phi increases clockwise from +X viewed from +Z.
+        Theta increases from outboard toward +Z and is set to zero at rho = 0.
+        The domain is 0 <= rho <= a, with roundoff allowed at the outer edge.
+        """
+        if not isinstance(coordinates, str) or coordinates not in ("xyz", "cylindrical", "toroidal"):
+            raise ValueError(f"Unsupported coordinates {coordinates!r}. Use xyz, cylindrical, or toroidal.")
+        if not hasattr(self, "Bx"):
+            raise ValueError("Magnetic mesh is uninitialized. Load a Cartesian field first.")
+        try:
+            points = np.asarray(points)
+            if np.iscomplexobj(points):
+                raise ValueError("Complex coordinates")
+            points = points.astype(np.float64, copy=False)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("points must be a real numeric array of shape (3,) or (N, 3)") from exc
+        if points.ndim not in (1, 2) or points.shape[-1] != 3:
+            raise ValueError("points must have shape (3,) or (N, 3)")
+        if not np.isfinite(points).all():
+            raise ValueError("points must contain only finite coordinates")
+
+        positions = np.atleast_2d(points)
+        if coordinates == "toroidal":
+            if np.any(positions[:, 0] < 0.0):
+                raise ValueError("Toroidal minor radius rho must be nonnegative")
+            rtp = positions.copy()
+            angles = rtp[:, 1:]
+            # Reduce unwrapped angles with the same trigonometric argument
+            # reduction used to construct equivalent Cartesian positions.
+            wrap = (angles < 0.0) | (angles >= 2.0 * np.pi)
+            unwrapped = angles[wrap]
+            angles[wrap] = np.remainder(np.arctan2(np.sin(unwrapped), np.cos(unwrapped)), 2.0 * np.pi)
+        else:
+            if coordinates == "cylindrical":
+                R, Z, phi = positions.T
+                if np.any(R < 0.0):
+                    raise ValueError("Cylindrical radius R must be nonnegative")
+                positions = np.column_stack((R * np.cos(phi), -R * np.sin(phi), Z))
+            with np.errstate(over="ignore"):  # An overflowed radius is outside the mesh.
+                rtp = XYZ_to_RTP_many(positions, self.R0)
+
+        rho = rtp[:, 0]
+        tolerance = 4 * np.finfo(np.float64).eps * max(self.R0, self.r_max)
+        if np.any(rho - self.r_max > tolerance):
+            raise ValueError(f"points outside the magnetic mesh must satisfy 0 <= rho <= {self.r_max:g} m")
+        np.minimum(rho, self.r_max, out=rho)
+        # Coordinate conversion can round to either side of an interior grid
+        # plane. Use the same floating-point node radius in all input systems.
+        node_index = np.rint(rho / self.dr)
+        node_radius = node_index * self.dr
+        on_node = ((node_index > 0) & (node_index < self.nr - 1)
+                   & (np.abs(rho - node_radius) <= tolerance))
+        rho[on_node] = node_radius[on_node]
+        rtp[rho == 0.0, 1] = 0.0
+
+        result = np.empty_like(rtp)
+        for i, point in enumerate(rtp):
+            result[i] = self.interpField(point, Cart=False)[0]
+        return result.reshape(points.shape)
+
     def interpField(self, point_XYZ, Cart=True):
         """
         Returns the interpolated field values at a point defined in Cartesian coordinates.
@@ -276,7 +273,6 @@ class Mesh:
             np.ndarray: Array of shape (3, Npts), where Npts is the number of input points.
             Each column corresponds to the interpolated field components [Bx, By, Bz] at the respective point.
         """
-        ## Sanitize input (or make sure we are passing torch tensors!)
         Npts = 1 #Npts = point_XYZ.shape[0]
 
         if Cart: point_RTP = XYZ_to_RTP(point_XYZ, self.R0) #.to(device)
@@ -304,8 +300,13 @@ class Mesh:
         thindex, th_el = np.divmod(th_local, self.dtheta)
         phindex, ph_el = np.divmod(ph_local, self.dphi)
         rindex, r_el = np.divmod(r_local, self.dr)
-        if r_local >= self.r_max:
+        if r_local > self.r_max:
             rindex = self.nr - 2
+        elif r_local == self.r_max or rindex >= self.nr - 1:
+            # At the wall use the upper node of the last radial cell. Keep
+            # the legacy remainder for ODE trial positions beyond the wall.
+            rindex = self.nr - 2
+            r_el = self.dr
 
         r_low = rindex * self.dr
         th_low = (thindex+1) * self.dtheta
@@ -373,8 +374,6 @@ class Mesh:
 
         if self.errField: # non-periodic perturbative error field applied
             #vecXYZ *= self.att_mult
-            # vecXYZ[0] += self.err_mag * self.cos_err_dir
-            # vecXYZ[1] -= self.err_mag * self.sin_err_dir
             vecXYZ += self.err_adder
 
         return vecXYZ, ph_localN
@@ -440,7 +439,6 @@ class Mesh:
         theta: dtheta -> theta_max (2pi/Nperiods)
         phi:     dphi -> phi_max   (2pi/Nperiods)
         """
-        ## Sanitize input (or make sure we are passing torch tensors!)
         Npts = 1 #Npts = point_XYZ.shape[0]
 
         if Cart: point_RTP = XYZ_to_RTP(point_XYZ, self.R0) #.to(device)

@@ -1,465 +1,456 @@
+"""Release Boris advance using the shared Warp field sampler.
+
+Particle and trace storage is indexed by permanent launch ID, as in post_ISLA.
+"""
+
+from dataclasses import dataclass
 import logging
+from operator import index
 from time import perf_counter
-from tqdm import tqdm, trange
-from tqdm.contrib.logging import logging_redirect_tqdm
+
 import numpy as np
-from math import degrees
+import warp as wp
+from tqdm import tqdm
 
-import matplotlib.pyplot as plt
+from .collisions import CollisionConfig, collide, coulomb_factors, initialize_random_states
+from .mesh.warp_mesh import (
+    ScalarGrid,
+    VectorGrid,
+    full_torus_weights,
+    get_weights,
+    interpolate_scalar,
+    interpolate_vector,
+    minor_radius,
+    xyz_to_rtp,
+)
+from .plane_crossings import PlaneCrossingHistogram, PlaneTallies, tally_crossings
+from .utilities.physical_constants import ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU, get_species_mass_amu
 
-from . import plotting as plotFuncs
-plt.rcParams.update({'font.size': 10})
-#plt.rcParams.update({'figure.autolayout':True})
 
-import torch
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
-from illiad.utilities.coordtrans import XYZ_to_RTP, RTP_XYZ_JAC#, RTP_to_XYZ
-from .collisions import Collisions, kg_per_amu, kboltz, eps0, sqrt_pi, Li_mass, He_mass
+wp.set_module_options({"enable_backward": False})
 
 
-class Boris(Collisions):
-    """Class to handle Boris analysis of magnetic field lines."""
-    def __init__(self, io_handler, anlys_name='Boris', tag=None):
-        """Initializes the Boris class with the specified solver parameters and writes to log.
+@dataclass
+class BorisHistory:
+    wall_xyz: np.ndarray
+    wall_velocity: np.ndarray
+    last_inside_step: np.ndarray
+    impact_ids: np.ndarray
+    positions: np.ndarray
+    velocities: np.ndarray | None
+    saved_steps: list[int]
+    updates: int
+    plane_crossings: dict | None = None
 
-        Args:
-            io_handler: An object responsible for handling output operations, such as logging and directory creation.
-            anlys_name (str, optional): Name of the analysis or subdirectory. Defaults to 'Poincare'.
-        """
 
-        # attach plotting function to class instance
-        for name in dir(plotFuncs):
-                    func = getattr(plotFuncs, name)
-                    if callable(func) and not name.startswith("__"):
-                        if name.startswith("global_"):
-                            new_name = name.replace("global_", "")  # Remove prefix
-                        elif name.startswith("boris_"):
-                            new_name = name.replace("boris_", "")  # Remove prefix
-                            setattr(self, new_name, func)  # Attach to the instance with the new name
+class Boris:
+    """Full-orbit Boris ion transport with optional mid-push collisions."""
+    def __init__(self, *, logger=None):
+        self.log = logger or logging.getLogger(__name__)
 
-        self.IO = io_handler
-        self.anlys_name = anlys_name
-        self.solver = 'boris_buneman'
-        self.tag = tag
-
-        # self.IO.createSubDir(anlys_name)
-        # self.IO.log.info("+----------------+-------------------------+")
-        # self.IO.log.info("| Parameter      | Value                   |")
-        # self.IO.log.info("+----------------+-------------------------+")
-        # self.IO.log.info(f"| SOLVER         | {self.solver:<23} |")
-        # self.IO.log.info(f"| ANLYS_NAME     | {str(self.anlys_name):<23} |")
-        # self.IO.log.info(f"| TAG            | {str(self.tag):<23} |")
-        # self.IO.log.info("+----------------+-------------------------+")
-
-    def setConditions(self, ion_list, cond_string, dt=1e-8, tmax=1e-3, T_gas_eV=0.025, Ti_eV=2.0, n_gas=3e18, n_e=1e18, m_gas_amu=4.002603):
-        """Sets the initial conditions and events for Poincare analysis.
+    def setConditions(self, ion_list, *, dt=1e-8, tmax=1e-3, T_gas_eV=0.025,
+                      T_b_eV=2.0, n_gas=3e18, m_gas_amu=get_species_mass_amu("He"),
+                      Z_b=1, max_time_levels=None):
+        """Set prepared ions, time levels and background collision parameters.
 
         Args:
-            ion_list (list): List of Ion objects containing initial conditions and properties.
+            ion_list (list): Prepared ions for this run.
             dt (float, optional): Time step for the simulation. Defaults to 1e-8.
             tmax (float, optional): Maximum time for the simulation. Defaults to 1e-3.
             n_gas (float, optional): Neutral gas density for neutral collision models.
-            n_e (float, optional): Plasma density for ion-ion collision models.
-            m_gas_amu (float, optional): Mass of the background gas species in atomic mass units.
+            m_gas_amu (float, optional): Shared background neutral and ion mass in amu.
+            T_b_eV (float, optional): Background ion temperature in eV.
+            Z_b (int, optional): Background ion charge state.
 
         Returns:
             None
         """
+        self.ion_list = ion_list
         self.dt = dt
         self.tmax = tmax
-        self.nsteps = int(tmax // dt) + 1
-        self.ion_list = ion_list
+        self.nsteps = int(tmax // dt) + 1 if max_time_levels is None else max_time_levels
 
         self.T_gas_eV = T_gas_eV # eV, room temperature
         self.m_gas_amu = m_gas_amu #amu, background gas mass
-        self.Ti_eV = Ti_eV # eV, ion temperature for ion-ion collision model
-        self.m_ion_amu = m_gas_amu #amu, ion mass for ion-ion collision model
+        self.T_b_eV = T_b_eV
+        self.Z_b = Z_b
         self.n_gas = n_gas
-        self.n_e = n_e
 
-        self.cond_string = cond_string
-        ## SET OUTPUT
-        # for ion in ion_list:
-        #     ion.initOutput(dt, tmax)
+    def integrate(self, ions, Bfield, Efield=None, ion_density=None, trace_IDs=(), trace_stride=1,
+                  ion_neutral_collisions=None, ion_ion_collisions=None, *, seed=None,
+                  max_saved_levels=None, save_velocities=True,
+                  step_chunk_size=16, compaction_interval=256, plane_crossings=None):
+        """Advance prepared ions and return a BorisHistory of NumPy arrays.
 
-        # self.IO.log.info("+----------------+-------------------------+")
-        # self.IO.log.info(f"| DT             | {self.dt:<23} |")
-        # self.IO.log.info(f"| TMAX           | {self.tmax:<23} |")
-        # self.IO.log.info(f"| NSTEPS         | {self.nsteps:<23} |")
-        # self.IO.log.info("+----------------+-------------------------+")
-
-    def parallel_solver(self, ions, Bfield, Efield=None, nfield=None, trace_IDs=[],
-                        trace_stride=1,
-                        freq_corr=False, ion_neutral_collisions=None, ion_ion_collisions=None):
+        A chunk size of 1 and compaction interval of 0 allow single-step comparison.
+        An explicit seed replays Warp collision draws. Ion density is in m^-3.
         """
-        Function to take in a particle and field object and solves the particle path until termination event or tmax
-        using a fixed-step Boris-Buneman Solver, based on (Birdsall, 4-3&4).
-
-        Parameters:
-            -ions (list): List of ion objects containing initial conditions and properties.
-            -Bfield (object): Magnetic field object providing field interpolation methods.
-            -Efield (object, optional): Electric field object providing field interpolation methods. Defaults to None.
-            -nfield (object, optional): Neutral field object providing field interpolation methods. Defaults to None.
-            -track_ID (list, optional): List of particle IDs to track. Defaults to [10, 20].
-            -freq_corr (bool, optional): Flag to enable frequency correction. Defaults to False.
-            -ion_neutral_collisions (str or None): None, 'viscous_drag', or 'langevin'.
-            -ion_ion_collisions (str or None): None, 'linear_fp', or 'fokker_planck'.
-            -trace_stride (int): Save one trace sample every trace_stride timesteps.
-        Returns:
-            -wallPts (torch.Tensor): XYZ Positions where particles terminate (e.g., hit the wall), shape (Nparticles, 3).
-            -wallVelocities (torch.Tensor): Velocities of particles at termination, shape (Nparticles, 3).
-            -maxStep (torch.Tensor): Step index at which each particle terminated, shape (Nparticles,).
-        """
+        steps = self.nsteps - 1
+        if not 0 <= steps < np.iinfo(np.int32).max:
+            raise ValueError("Warp Boris requires a nonnegative int32 update count")
+        if not np.isfinite(self.dt) or self.dt <= 0:
+            raise ValueError("dt must be finite and positive")
         try:
-            trace_stride = int(trace_stride)
-        except (TypeError, ValueError) as exc:
-            raise ValueError('trace_stride must be a positive integer') from exc
-        if trace_stride < 1:
-            raise ValueError('trace_stride must be a positive integer')
+            stride = min(int(trace_stride), steps + 1)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("trace_stride must be a positive integer") from exc
+        if stride < 1:
+            raise ValueError("trace_stride must be a positive integer")
+        step_chunk_size = index(step_chunk_size)
+        compaction_interval = index(compaction_interval)
+        if step_chunk_size < 1 or compaction_interval < 0:
+            raise ValueError("Warp Boris requires a positive chunk size and nonnegative compaction interval")
 
-        log = logging.getLogger()
-        log.info('Start ICs: {}-{}'.format(ions[0].particleID, ions[-1].particleID))
+        started = perf_counter()
+        n = len(ions)
+        if not n:
+            raise ValueError("Warp Boris requires at least one particle")
+        if Efield is not None:
+            _check_full_torus_grid(Bfield, Efield, "electric field")
+        collisions = _collision_config(self, ions, Bfield, ion_density, ion_neutral_collisions, ion_ion_collisions)
+        if collisions.neutral or collisions.ion:
+            seed = int(np.random.default_rng().integers(2**31)) if seed is None else index(seed)
+            if not 0 <= seed < 2**31:
+                raise ValueError("Warp Boris seed must be an integer in [0, 2**31)")
+            self.log.info("Warp collision seed %d", seed)
+        ids = np.asarray(trace_IDs, dtype=np.int64)
+        if ids.ndim != 1 or np.any(ids < -n) or np.any(ids >= n):
+            raise ValueError("trace_IDs must be a one-dimensional sequence of particle indices")
+        ids = (ids % n).astype(np.int32)
+        x = np.asarray([ion.pos0_XYZ for ion in ions], dtype=np.float64)
+        v = np.asarray([ion.vel0_XYZ for ion in ions], dtype=np.float64)
+        qdt2m = np.asarray([ion.charge_mass_ratio * self.dt / 2 for ion in ions], dtype=np.float64)
+        if not all(np.isfinite(array).all() for array in (x, v, qdt2m)):
+            raise FloatingPointError("Nonfinite particle launch state for Warp Boris")
 
-        ion_neutral_collision_model = self._resolve_ion_neutral_collision_model(ion_neutral_collisions)
-        ion_ion_collision_model = self._resolve_ion_ion_collision_model(ion_ion_collisions)
-        if ion_neutral_collision_model:
-            log.info('Ion-neutral collision model: {}'.format(ion_neutral_collision_model))
-        if ion_ion_collision_model:
-            log.info('Ion-ion collision model: {}'.format(ion_ion_collision_model))
-
-        t_startInd = perf_counter()
-        Nparticles = len(ions)
-        max_trace_saves = 1 + ((self.nsteps - 1) // trace_stride) + 1
-        trace_output = torch.zeros([max_trace_saves, len(trace_IDs), 3], dtype=torch.float64, device=device)
-        trace_write_idx = 0
-        last_trace_step = None
-        final_step = 0
-        with torch.no_grad():
-            wallPts = torch.zeros([Nparticles, 3], dtype=torch.float64, device=device)
-            wallVelocities = torch.zeros([Nparticles, 3], dtype=torch.float64, device=device)
-            maxStep = torch.zeros(Nparticles, dtype=torch.int, device=device)
-            tvec = torch.empty([Nparticles, 3], dtype=torch.float64, device=device)
-
-            qdt2m = torch.tensor([ion.charge_mass_ratio * self.dt / 2 for ion in ions], dtype=torch.float64, device=device)
-            kbTgasqMi = torch.tensor(
-                (kboltz * self.T_gas_eV) / (self.m_gas_amu * kg_per_amu),
-                dtype=torch.float64,
-                device=device,
-            ) # convert to Joules and divide by mass to get velocity squared units
-            # kbTqMi = torch.tensor(
-            #     (kboltz * 2.0) / (self.m_gas_amu * kg_per_amu),
-            #     dtype=torch.float64,
-            #     device=device,
-            # ) # convert to Joules and divide by mass to get velocity squared units
+        levels = 1 + (steps + stride - 1) // stride
+        if max_saved_levels is not None:
+            levels = min(levels, max_saved_levels)
+        if levels < 1:
+            raise IndexError("No capacity for the Boris launch sample")
+        self.log.info("Starting Warp %s integration of %d particles (chunk size %d, compaction interval %d)",
+                        wp.__version__, n, step_chunk_size, compaction_interval)
+        histogram = None
+        if plane_crossings is not None and len(plane_crossings["PHI_DEG"]):
+            histogram = PlaneCrossingHistogram(plane_crossings, Bfield.geometry, ions, steps, Bfield.values.device)
+        history = _run_particles(x, v, qdt2m, ids, Bfield, Efield, self.dt, steps,
+                                 stride, levels, save_velocities, step_chunk_size, compaction_interval,
+                                 collisions, seed, histogram)
+        self.log.info("Warp Boris integration of %d particles took %.3f s", n, perf_counter() - started)
+        return history
 
 
-            v_k = torch.tensor(np.array([ion.vel0_XYZ for ion in ions]), dtype=torch.float64, device=device)
+@wp.struct
+class ParticleState:
+    x: wp.array(dtype=wp.vec3d)
+    v: wp.array(dtype=wp.vec3d)
+    qdt2m: wp.array(dtype=wp.float64)
+    stop_step: wp.array(dtype=wp.int32)  # -1 is active, -2 is nonfinite.
+    last_inside: wp.array(dtype=wp.int32)
+    random_states: wp.array(dtype=wp.uint32)
 
-            [ion.setPosition(0, ion.pos0_XYZ) for ion in ions]
-            pos_k = torch.tensor(np.array([ion.pos0_XYZ for ion in ions]), dtype=torch.float64, device=device)
 
-            # NEED v_n-1/2 TO START
-            if Efield:
-                Evec = (Efield.interpField(pos_k) * qdt2m).T
+@wp.struct
+class TraceBuffers:
+    positions: wp.array2d(dtype=wp.vec3d)
+    velocities: wp.array2d(dtype=wp.vec3d)
+    heads: wp.array(dtype=wp.int32)
+    next_slot: wp.array(dtype=wp.int32)
+    save_velocities: bool
+    stride: int
+
+
+@wp.func
+def _magnetic_rotation(b: wp.vec3d, qh_over_2m: wp.float64):
+    t = b * qh_over_2m
+    alpha = wp.length(t)
+    if alpha != wp.float64(0.0):
+        t = t * (wp.tan(alpha) / alpha)
+    s = t * (wp.float64(2.0) / (wp.float64(1.0) + wp.dot(t, t)))
+    return t, s
+
+
+@wp.func
+def _rotate_velocity(v: wp.vec3d, t: wp.vec3d, s: wp.vec3d):
+    v_prime = v + wp.cross(v, t)
+    return v + wp.cross(v_prime, s)
+
+
+@wp.func
+def _record_trace(traces: TraceBuffers, row: int, slot: int, x: wp.vec3d, v: wp.vec3d):
+    traces.positions[row, slot] = x
+    if traces.save_velocities:
+        traces.velocities[row, slot] = v
+
+
+@wp.kernel
+def record_trace(state: ParticleState, ids: wp.array(dtype=wp.int32), traces: TraceBuffers, row: int):
+    slot = wp.tid()
+    particle = ids[slot]
+    _record_trace(traces, row, slot, state.x[particle], state.v[particle])
+
+
+@wp.kernel
+def initialize_velocity(state: ParticleState, magnetic: VectorGrid, electric: VectorGrid,
+                        has_electric: bool, has_updates: bool):
+    i = wp.tid()
+    g = magnetic.geometry
+    rtp = xyz_to_rtp(state.x[i], g.R0)
+    if not wp.isfinite(rtp[0]):
+        state.stop_step[i] = -2
+        return
+    if not has_updates:
+        if rtp[0] >= g.a:
+            state.stop_step[i] = 0
+        return
+
+    # Launch history already holds v(0). Initialize the pusher at v(-dt/2).
+    q = -wp.float64(0.5) * state.qdt2m[i]
+    kick = wp.vec3d()
+    if has_electric:
+        kick = interpolate_vector(electric, get_weights(electric.geometry, rtp, True)) * q
+    b = interpolate_vector(magnetic, get_weights(g, rtp, True))
+    t, s = _magnetic_rotation(b, q)
+    state.v[i] = _rotate_velocity(state.v[i] + kick, t, s) + kick
+
+
+@wp.kernel
+def push_and_record_wall(state: ParticleState, traces: TraceBuffers, magnetic: VectorGrid,
+                         electric: VectorGrid, has_electric: bool, collisions: CollisionConfig,
+                         dt: wp.float64, first_step: int,
+                         chunk_steps: int, active_ids: wp.array(dtype=wp.int32), use_compaction: bool,
+                         planes: PlaneTallies, tally_planes: bool):
+    i = wp.tid()
+    if use_compaction:
+        i = active_ids[i]
+    if state.stop_step[i] != -1:
+        return
+
+    x = state.x[i]
+    v = state.v[i]
+    q = state.qdt2m[i]
+    g = magnetic.geometry
+    collisional = collisions.neutral or collisions.ion
+    rotation_q = q
+    rng = wp.uint32(0)
+    if collisional:
+        rotation_q = q * wp.float64(0.5)
+        # Index the random stream by launch ID after resolving the active list.
+        rng = state.random_states[i]
+
+    # Keep this particle's state local across full physical updates.
+    for offset in range(chunk_steps):
+        step = first_step + offset
+        weights = get_weights(g, xyz_to_rtp(x, g.R0), True)
+        kick = wp.vec3d()
+        n_b = collisions.constant_density
+        if has_electric or collisions.has_density_grid:
+            full_weights = full_torus_weights(g, weights)
+            if has_electric:
+                kick = interpolate_vector(electric, full_weights) * q
+            if collisions.has_density_grid:
+                n_b = interpolate_scalar(collisions.density_grid, full_weights)
+        t, s = _magnetic_rotation(interpolate_vector(magnetic, weights), rotation_q)
+        v = _rotate_velocity(v + kick, t, s)
+        if collisional:
+            v, rng = collide(v, n_b, collisions, dt, rng)
+            v = _rotate_velocity(v, t, s)
+        v = v + kick
+        end = x + v * dt
+        if tally_planes and wp.isfinite(end) and wp.isfinite(v):
+            tally_crossings(planes, x, end, v, g.R0, g.a, i, step)
+        x = end
+
+        row = step // traces.stride
+        if step % traces.stride == 0 and row < traces.positions.shape[0] and traces.positions.shape[1] > 0:
+            slot = traces.heads[i]
+            while slot >= 0:
+                _record_trace(traces, row, slot, x, v)
+                slot = traces.next_slot[slot]
+
+        r = minor_radius(x, g.R0)
+        if not (wp.isfinite(r) and wp.isfinite(v)):
+            state.stop_step[i] = -2
+            break
+        if r >= g.a:
+            state.stop_step[i] = step
+            break
+        state.last_inside[i] = step
+
+    state.x[i] = x
+    state.v[i] = v
+    if collisional:
+        state.random_states[i] = rng
+
+
+@wp.kernel
+def count_active(stop_step: wp.array(dtype=wp.int32), count: wp.array(dtype=wp.int32)):
+    if stop_step[wp.tid()] == -1:
+        wp.atomic_add(count, 0, 1)
+
+
+@wp.kernel
+def compact_active_ids(stop_step: wp.array(dtype=wp.int32), source: wp.array(dtype=wp.int32),
+                       destination: wp.array(dtype=wp.int32), count: wp.array(dtype=wp.int32)):
+    particle = source[wp.tid()]
+    if stop_step[particle] == -1:
+        slot = wp.atomic_add(count, 0, 1)
+        destination[slot] = particle
+
+
+@wp.kernel
+def fill_terminated_traces(state: ParticleState, ids: wp.array(dtype=wp.int32), traces: TraceBuffers):
+    row, slot = wp.tid()
+    particle = ids[slot]
+    stop = state.stop_step[particle]
+    if stop >= 0 and row * traces.stride >= stop:
+        _record_trace(traces, row, slot, state.x[particle], state.v[particle])
+
+
+def _collision_config(solver, ions, magnetic, ion_density, ion_neutral_collisions, ion_ion_collisions):
+    if ion_neutral_collisions not in (None, "langevin"):
+        raise ValueError(f"Unknown ion-neutral collisions option {ion_neutral_collisions!r}.")
+    if ion_ion_collisions not in (None, "fokker_planck"):
+        raise ValueError(f"Unknown ion-ion collisions option {ion_ion_collisions!r}.")
+    config = CollisionConfig()
+    config.neutral = ion_neutral_collisions is not None
+    config.ion = ion_ion_collisions is not None
+    if config.neutral:
+        config.n_gas = solver.n_gas
+        config.neutral_velocity_variance = JOULES_PER_EV * solver.T_gas_eV / (solver.m_gas_amu * KG_PER_AMU)
+    if config.ion:
+        if ion_density is None:
+            raise ValueError("Ion-ion collisions require background ion density")
+        mass, charge = ions[0].mass, ions[0].charge
+        if any(ion.mass != mass or ion.charge != charge for ion in ions):
+            raise ValueError("Ion-ion collisions require test ions with the same mass and charge")
+        factors = coulomb_factors(T_b_eV=solver.T_b_eV, Z_a=charge / ELEMENTARY_CHARGE, Z_b=solver.Z_b,
+                                  m_a_kg=mass, m_b_kg=solver.m_gas_amu * KG_PER_AMU)
+        config.thermal_speed, config.drag_per_density, config.diffusion_per_density = factors
+        if isinstance(ion_density, ScalarGrid.cls):
+            _check_full_torus_grid(magnetic, ion_density, "ion density")
+            config.density_grid = ion_density
+            config.has_density_grid = True
+        else:
+            config.constant_density = float(ion_density)
+            if not np.isfinite(config.constant_density) or config.constant_density < 0:
+                raise ValueError("Background ion density must be finite and nonnegative")
+    return config
+
+
+def _check_full_torus_grid(magnetic, grid, name):
+    b, g = magnetic.geometry, grid.geometry
+    if (grid.values.device != magnetic.values.device or g.periods != 1
+            or (g.R0, g.a, g.nr, g.ntheta, g.nphi) != (b.R0, b.a, b.nr, b.ntheta, b.nphi * b.periods)):
+        raise ValueError(f"Warp Boris requires aligned full-torus {name} on the magnetic device")
+
+
+def _allocate_traces(ids, n, levels, stride, save_velocities, device):
+    traces = TraceBuffers()
+    traces.positions = wp.empty((levels, len(ids)), dtype=wp.vec3d, device=device)
+    velocity_shape = traces.positions.shape if save_velocities else (0, 0)
+    traces.velocities = wp.empty(velocity_shape, dtype=wp.vec3d, device=device)
+    traces.save_velocities = save_velocities
+    traces.stride = stride
+    # A particle can appear in multiple requested trace columns.
+    heads = np.full(n if len(ids) else 0, -1, dtype=np.int32)
+    next_slot = np.empty(len(ids), dtype=np.int32)
+    for slot, particle in enumerate(ids):
+        next_slot[slot] = heads[particle]
+        heads[particle] = slot
+    traces.heads = wp.array(heads, dtype=wp.int32, device=device)
+    traces.next_slot = wp.array(next_slot, dtype=wp.int32, device=device)
+    return traces
+
+
+def _launch_chunks(state, traces, magnetic, electric, has_electric, collisions, dt, steps,
+                   chunk_size, compaction_interval, histogram):
+    device = magnetic.values.device
+    launch_count = len(state.x)
+    use_compaction = compaction_interval > 0
+    # Only the active ID list moves. Each launch uses the same particle and history buffers.
+    ids = wp.array(np.arange(launch_count if use_compaction else 0, dtype=np.int32), device=device)
+    spare_ids = wp.empty_like(ids)
+    remaining = wp.empty(1, dtype=wp.int32, device=device)
+    check_interval = compaction_interval or 256
+    last_check = 0
+    planes = histogram.tallies if histogram is not None else PlaneTallies()
+    with tqdm(total=steps, desc="Boris (Warp)", unit="step", disable=None) as progress:
+        for first_step in range(1, steps + 1, chunk_size):
+            chunk_steps = min(chunk_size, steps - first_step + 1)
+            wp.launch(push_and_record_wall, launch_count,
+                      [state, traces, magnetic, electric, has_electric, collisions, dt, first_step,
+                       chunk_steps, ids, use_compaction, planes, histogram is not None], device=device)
+            progress.update(chunk_steps)
+            end_step = first_step + chunk_steps - 1
+            if end_step - last_check < check_interval or end_step == steps:
+                continue
+            # Check termination periodically and reuse the ID and count buffers.
+            last_check = end_step
+            remaining.zero_()
+            if use_compaction:
+                wp.launch(compact_active_ids, launch_count,
+                          [state.stop_step, ids, spare_ids, remaining], device=device)
+                ids, spare_ids = spare_ids, ids
             else:
-                Evec = torch.zeros([Nparticles, 3], dtype=torch.float64, device=device)
-
-            if freq_corr:
-                Bvec = torch.empty([Nparticles, 3], dtype=torch.float64, device=device)
-                Bvec = Bfield.interpField(pos_k).T
-                Bmag = torch.linalg.norm(Bvec, axis=-1)
-                Bhat = Bvec / Bmag[:, None]
-                tvec = torch.tan(qdt2m * Bmag)[:, None] * Bhat
-            else:
-                tvec = (Bfield.interpField(pos_k) * qdt2m).T
-
-            tmag = torch.linalg.norm(tvec, axis=-1)
-
-            vminus = v_k + Evec
-            vprime = vminus + torch.linalg.cross(vminus, tvec)
-            svec = 2 * tvec / (1 + (tmag * tmag)[:, None])
-            vplus = vminus - torch.linalg.cross(vprime, svec) / 2
-            v_k = vplus + Evec
-
-            x2 = pos_k.T[0] * pos_k.T[0]
-            y2 = pos_k.T[1] * pos_k.T[1]
-            z2 = pos_k.T[2] * pos_k.T[2]
-            r_k = torch.sqrt(x2 + y2 + z2 + Bfield.R0 * Bfield.R0
-                              - 2 * Bfield.R0 * torch.sqrt(x2 + y2))
-
-            running = torch.arange(0, Nparticles, 1, dtype=torch.int, device=device)
-            Nrunning = Nparticles
-
-            # ADD SELECTED PARTICLE TRACING
-            trace_output[trace_write_idx] = pos_k[trace_IDs]
-            trace_write_idx += 1
-            last_trace_step = 0
-
-            log.info('START STEPPING...')
-            log.info('Trace output stride: saving every {} timestep(s) plus final positions'.format(trace_stride))
-            logging.basicConfig(level=logging.INFO)
-            with logging_redirect_tqdm(loggers=[log]):
-                pbar = tqdm(range(1, self.nsteps), ncols=100, mininterval=2.0)
+                wp.launch(count_active, launch_count, [state.stop_step, remaining], device=device)
+            active_count = int(remaining.numpy()[0])
+            progress.set_postfix(active=active_count, refresh=False)
+            if active_count == 0:
+                break
+            if use_compaction:
+                launch_count = active_count
+    return state.stop_step.numpy()
 
 
+def _run_particles(x, v, qdt2m, ids, magnetic, electric, dt, steps, stride, levels, save_velocities,
+                   chunk_size, compaction_interval, collisions, seed, histogram):
+    device = magnetic.values.device
+    n = len(x)
+    state = ParticleState()
+    state.x = wp.array(x, dtype=wp.vec3d, device=device)
+    state.v = wp.array(v, dtype=wp.vec3d, device=device)
+    state.qdt2m = wp.array(qdt2m, dtype=wp.float64, device=device)
+    state.stop_step = wp.full(n, -1, dtype=wp.int32, device=device)
+    state.last_inside = wp.zeros(n, dtype=wp.int32, device=device)
+    stochastic = steps > 0 and (collisions.neutral or collisions.ion)
+    state.random_states = wp.empty(n if stochastic else 0, dtype=wp.uint32, device=device)
+    if stochastic:
+        wp.launch(initialize_random_states, n, [state.random_states, seed], device=device)
+    traces = _allocate_traces(ids, n, levels, stride, save_velocities, device)
+    tracked = wp.array(ids, dtype=wp.int32, device=device)
+    if len(ids):
+        wp.launch(record_trace, len(ids), [state, tracked, traces, 0], device=device)
+    has_electric = electric is not None
+    if electric is None:
+        electric = magnetic
+    wp.launch(initialize_velocity, n, [state, magnetic, electric, has_electric, steps > 0], device=device)
 
-                for k in pbar:
-                    final_step = k
-                    pos_active = pos_k[running]
-                    qdt2m_active = qdt2m[running]
-                    v_k_active = v_k[running]
-
-
-                    actv_weights, actv_corner_indices, actv_ph_localN = Bfield.get_weights(pos_active)
-                    b_vecs_active = Bfield.return_vecs(actv_weights, actv_corner_indices, actv_ph_localN)
-                    full_phi_corner_indices = None
-                    if Efield or (ion_ion_collision_model and nfield):
-                        sector = torch.remainder(actv_ph_localN.to(torch.long), Bfield.periodicity[2])
-                        phi_offset = sector.unsqueeze(0) * Bfield.nphi
-                        full_phi_corner_indices = torch.stack([
-                            actv_corner_indices[0],
-                            actv_corner_indices[1],
-                            actv_corner_indices[2] + phi_offset,
-                        ])
-
-                    if Efield:
-                        e_vecs_active = Efield.return_vecs(actv_weights, full_phi_corner_indices, ph_localN=None)
-                        Evec_active = (e_vecs_active * qdt2m_active).T
-                    else:
-                        Evec_active = torch.zeros_like(v_k_active)
-
-                    # INSERT (FIRST) COLLISION HALF-STEP HERE IF DESIRED
-                    ne_active = None
-                    if ion_ion_collision_model:
-                        if nfield:
-                            ne_active = nfield.return_scalars(actv_weights, full_phi_corner_indices)
-                        else:
-                            ne_active = torch.full((pos_active.shape[0],), self.n_e, dtype=v_k_active.dtype, device=v_k_active.device)
-
-                    if ion_neutral_collision_model:
-                        v_k_active = self._apply_collision_hstep(
-                            ion_neutral_collision_model,
-                            pos_active,
-                            v_k_active,
-                            n_gas=self.n_gas,
-                            kbTgasqMi=kbTgasqMi,
-                        )
-
-                    if ion_ion_collision_model:
-                        v_k_active = self._apply_collision_hstep(
-                            ion_ion_collision_model,
-                            pos_active,
-                            v_k_active,
-                            n_e=ne_active,
-                            Ti_ev=self.Ti_eV,
-                        )
-
-                    if freq_corr:
-                        Bmag_active = torch.linalg.norm(b_vecs_active, axis=-1)
-                        Bhat_active = b_vecs_active / Bmag_active[:, None]
-                        tvec_active = torch.tan(qdt2m_active * Bmag_active)[:, None] * Bhat_active
-                    else:
-                        tvec_active = (b_vecs_active * qdt2m_active).T
-
-                    tmag_active = torch.linalg.norm(tvec_active, axis=-1)
-
-
-
-                    vminus_active = v_k_active + Evec_active
-                    vprime_active = vminus_active + torch.linalg.cross(vminus_active, tvec_active)
-                    svec_active = 2 * tvec_active / (1 + (tmag_active * tmag_active)[:, None])
-                    vplus_active = vminus_active + torch.linalg.cross(vprime_active, svec_active)
-
-                    v_k_active = vplus_active + Evec_active
-
-                    pos_active += v_k_active * self.dt
-
-                    # INSERT (SECOND)COLLISION HALF-STEP HERE IF DESIRED
-                    ##-----------------------------------------##
-                    if ion_neutral_collision_model:
-                        v_k_active = self._apply_collision_hstep(
-                            ion_neutral_collision_model,
-                            pos_active,
-                            v_k_active,
-                            n_gas=self.n_gas,
-                            kbTgasqMi=kbTgasqMi,
-                        )
-                    if ion_ion_collision_model:
-                        v_k_active = self._apply_collision_hstep(
-                            ion_ion_collision_model,
-                            pos_active,
-                            v_k_active,
-                            n_e=ne_active,
-                            Ti_ev=self.Ti_eV,
-                        )
-                    ##-----------------------------------------##
-
-                    # Update particle positions and velocities
-                    pos_k[running] = pos_active
-                    v_k[running] = v_k_active
-
-
-
-                    x2 = pos_k.T[0]**2
-                    y2 = pos_k.T[1]**2
-                    z2 = pos_k.T[2]**2
-                    r_k = torch.sqrt(x2 + y2 + z2 + Bfield.R0 * Bfield.R0
-                                               - 2 * Bfield.R0 * torch.sqrt(x2 + y2))
-                    running = torch.where(r_k < Bfield.a)[0]
-
-
-                    maxStep[running] = k # +1?
-
-
-                    # ADD SELECTED PARTICLE TRACING
-                    if k % trace_stride == 0:
-                        trace_output[trace_write_idx] = pos_k[trace_IDs]
-                        trace_write_idx += 1
-                        last_trace_step = k
-
-                    Nrunning = running.size(0)
-                    if Nrunning == 0:
-                        log.info('All particles terminated at step {}'.format(k))
-                        break
-
-                    pbar.set_postfix({'#Particles running': Nrunning}, refresh=False)
-
-
-
-
-            terminated = torch.where(r_k >= Bfield.a)[0]
-            wallPts[terminated] = pos_k[terminated]
-            wallVelocities[terminated] = v_k[terminated]
-
-            if last_trace_step != final_step:
-                trace_output[trace_write_idx] = pos_k[trace_IDs]
-                trace_write_idx += 1
-                last_trace_step = final_step
-            trace_output = trace_output[:trace_write_idx]
-
-        t_stopInd = perf_counter()
-        elapsed_timeInd = t_stopInd - t_startInd
-        min_, sec_ = divmod(elapsed_timeInd, 60)
-        hr_, min_ = divmod(min_, 60)
-
-        log.info(
-            'ELAPSED TIME({} Particles): {:02.0f}H:{:02.0f}M:{:02.3f}S'.format(
-                Nparticles, hr_, min_, sec_
-            )
-        )
-
-        return wallPts, wallVelocities, maxStep, trace_output
-
-    def post_solver(self, solver_output, Bfield):
-        """Processes the solver output to extract path lengths and Poincare data,
-        and prepares the data for plotting and output.
-
-        Args:
-            solver_output (iterator): The output from the solver, containing tuples of path lengths and event data.
-
-        Returns:
-            tuple: (path_lengths, poincare_points, wall_points)
-                path_lengths (list): List of path lengths for each particle.
-                poincare_points (list): List of Poincare data for each particle.
-                wall_points (list): List of wall intersection data for each particle.
-        """
-        ## SOME PHYSICAL CONSTANTS
-        #kg_per_amu = 1.660_539_068E-27
-        kboltz = 1.602_176_634E-19 # Joules/eV
-
-        wallPts_, wallVelocities_, maxStep_, trace_output_ = solver_output
-
-        tic = perf_counter()
-        wallPt_output = wallPts_.cpu().numpy()
-        velocity_output = wallVelocities_.cpu().numpy()
-        max_timeStep = maxStep_.cpu().numpy()
-        ion_traces = trace_output_.cpu().numpy()
-
-        # filter out rows containing all zeros
-        wallPt_output = wallPt_output[~np.all(wallPt_output == 0, axis=1)]
-        # Filter velocity_output and get the indices of nonzero rows
-        nonzero_indices = ~np.all(velocity_output == 0, axis=1)
-        velocity_output = velocity_output[nonzero_indices]
-        max_timeStep = max_timeStep[nonzero_indices]
-
-        speed_output = np.linalg.norm(velocity_output, axis=1)
-        ion_mass_kg = self.ion_list[0].mass #* kg_per_amu
-        energy_output = 0.5 * ion_mass_kg * speed_output**2 / kboltz #convert speed to energy in eV
-        self.IO.log.info('Energy output stats: min={:.2f} eV, max={:.2f} eV, avg={:.2f} eV'.format(
-            np.min(energy_output), np.max(energy_output), np.mean(energy_output)))
-
-        wallPtArray = np.asarray( [XYZ_to_RTP(wall_point, Bfield.R0) for wall_point in wallPt_output] ).T
-        outputArray = np.vstack((wallPtArray, velocity_output.T, max_timeStep[None, :]))
-
-        ## CALCULATE UNIT VECTORS
-        unit_vec_xyz = velocity_output/speed_output[:, None]  # Normalize the velocity vectors to get unit vectors
-        radial_vec_xyz = np.asarray( [RTP_XYZ_JAC(wall_point, np.array([1,0,0]), form='rtp2xyz') for wall_point in wallPtArray.T] )# Convert unit vectors to RTP coordinates
-        toroidal_vec_xyz = np.asarray( [RTP_XYZ_JAC(wall_point, np.array([0,0,1]), form='rtp2xyz') for wall_point in wallPtArray.T] )# Convert unit vectors to RTP coordinates
-
-        ## CALCULATE ANGLE FROM NORMAL
-        deposition_angles = np.arccos(np.einsum('ij,ij->i', unit_vec_xyz, radial_vec_xyz))  # Calculate angles between unit vectors and radial vectors
-        deposition_angles_deg = np.degrees(deposition_angles)  # Convert angles to degrees
-        ## CALCULATE TOROIDAL ANGLE
-        cos_toroidal_angles = np.einsum('ij,ij->i', unit_vec_xyz, toroidal_vec_xyz)
-        toroidal_angles = np.arccos(cos_toroidal_angles)
-        toroidal_angles_deg = np.degrees(toroidal_angles)  # Convert angles to degrees
-
-
-        self.IO.log.info('deposition_angles_deg min: {:.2f} deg, max: {:.2f} deg, avg: {:.2f} deg'.format(
-            np.min(deposition_angles_deg), np.max(deposition_angles_deg), np.mean(deposition_angles_deg)))
-        self.IO.log.info('toroidal_angles_deg min: {:.2f} deg, max: {:.2f} deg, avg: {:.2f} deg'.format(
-            np.min(toroidal_angles_deg), np.max(toroidal_angles_deg), np.mean(toroidal_angles_deg)))
-        toc = perf_counter()
-        self.IO.log.info('OUTPUT SENT TO CPU AND CONVERTED TO RTP IN {}SEC'.format(toc-tic))
-
-        return outputArray, energy_output, deposition_angles_deg, toroidal_angles_deg, ion_traces
-
-    def save_output(self, outputArray, ion_traces):
-        """Saves the output data to files in the specified output directory."""
-        trace_filename = 'Ion_traces'
-        self.IO.saveNumpyData(ion_traces, trace_filename)
-        self.IO.log.info('OUTPUT ION TRACES: {}'.format(trace_filename))
-
-        wallpts_filename = 'Wallpt_OUTPUT'
-        self.IO.saveNumpyData(outputArray, wallpts_filename)
-        self.IO.log.info('OUTPUT RESULT DATA: {}'.format(wallpts_filename))
-
-    def run(self, Bfield, Efield=None, nfield=None,
-            ion_neutral_collisions=None, ion_ion_collisions=None, trace_IDs=[],
-            trace_stride=1):
-        """Runs the Boris solver and processes the results.
-
-        Args:
-            Bfield: Magnetic field object providing field interpolation methods.
-            Efield: Electric field object providing field interpolation methods. Defaults to None.
-            nfield: Neutral field object providing field interpolation methods. Defaults to None.
-            ion_neutral_collisions: Ion-neutral collision model name, or None.
-            ion_ion_collisions: Ion-ion collision model name, or None.
-            trace_IDs: List of particle IDs to trace. Defaults to [].
-            trace_stride: Save one trace sample every trace_stride timesteps.
-
-        Returns:
-            Tuple containing:
-                outputArray (np.ndarray): Array of wall point and velocity data.
-                energy_output (np.ndarray): Array of particle energies at termination (in eV).
-                deposition_angles_deg (np.ndarray): Array of deposition angles (in degrees).
-                toroidal_angles_deg (np.ndarray): Array of toroidal angles (in degrees).
-                ion_traces (np.ndarray): Array of traced particle positions.
-        """
-        solv_out = self.parallel_solver(
-            ions = self.ion_list,
-            Bfield = Bfield,
-            Efield = Efield,
-            nfield = nfield,
-            ion_neutral_collisions = ion_neutral_collisions,
-            ion_ion_collisions = ion_ion_collisions,
-            trace_IDs = trace_IDs,
-            trace_stride = trace_stride
-        )
-
-        outputArray, energy_output, deposition_angles_deg, toroidal_angles_deg, ion_traces = self.post_solver(solv_out, Bfield)
-
-        self.save_output(outputArray, ion_traces)
-
-        return outputArray, energy_output, deposition_angles_deg, toroidal_angles_deg, ion_traces
+    stopped = (_launch_chunks(state, traces, magnetic, electric, has_electric, collisions, dt, steps,
+                              chunk_size, compaction_interval, histogram) if steps else state.stop_step.numpy())
+    if np.any(stopped == -2):
+        raise FloatingPointError("Nonfinite particle state after Warp Boris integration")
+    hit_ids = np.flatnonzero(stopped >= 0)
+    final_step = int(stopped.max()) if len(hit_ids) == n else steps
+    saved_steps = list(range(0, final_step + 1, stride))
+    stride_levels = len(saved_steps)
+    if saved_steps[-1] != final_step:
+        saved_steps.append(final_step)
+    if len(saved_steps) > levels:
+        raise IndexError("Insufficient capacity for the requested Boris history")
+    if len(ids):
+        if len(hit_ids):
+            wp.launch(fill_terminated_traces, (stride_levels, len(ids)), [state, tracked, traces], device=device)
+        if len(saved_steps) > stride_levels:
+            wp.launch(record_trace, len(ids), [state, tracked, traces, stride_levels], device=device)
+    rows = len(saved_steps)
+    if len(ids):
+        positions = traces.positions[:rows].numpy()
+        velocities = traces.velocities[:rows].numpy() if save_velocities else None
+    else:
+        positions = np.empty((rows, 0, 3), dtype=np.float64)
+        velocities = np.empty_like(positions) if save_velocities else None
+    hits = wp.array(hit_ids, dtype=wp.int32, device=device)
+    crossings = histogram.products(dt, final_step) if histogram is not None else None
+    return BorisHistory(state.x[hits].numpy(), state.v[hits].numpy(), state.last_inside.numpy(),
+                        hit_ids, positions, velocities, saved_steps, final_step, crossings)

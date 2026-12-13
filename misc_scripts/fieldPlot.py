@@ -4,19 +4,12 @@ import matplotlib.pyplot as plt
 from functools import partial
 from scipy.optimize import curve_fit
 
-import illiad.io as out
 from illiad.mesh import Mesh
 from illiad.utilities.coordtrans import RTP_XYZ_JAC
 
 
 
 def main():
-    ## SET UP RUN DIRECTORY (DATA AND PLOTS *WILL* BE OVERWRITTEN IF DIR ALREADY EXISTS!!)
-    simIO = out.IOHandler("FIELD_STRENGTH_TESTING")
-    simIO.startLog()
-    anlys_dir = 'It486_Ih900_Iv000'
-    simIO.createSubDir(anlys_dir)
-
     ## DEFINE MESH AND LOAD FIELD
     b_hidra = Mesh(R0=0.72, a=0.19)
 
@@ -95,14 +88,14 @@ def main():
     ind_measured = measured_Btor[:, 0]
     dep_measured = measured_Btor[:, 1]    
    
-    simIO.log.info('ind_measured: {}'.format(ind_measured))
-    simIO.log.info('dep_measured: {}'.format(dep_measured))
+    print('ind_measured: {}'.format(ind_measured))
+    print('dep_measured: {}'.format(dep_measured))
 
     ## FITTING
     ##########
     test_errDir = 270.* np.pi/180
     sigma_measured = np.array([0.5, 0.9, 0.6, 0.9])     
-    simIO.log.info('sigma_measured: {}'.format(sigma_measured))    
+    print('sigma_measured: {}'.format(sigma_measured))
     Jon = curve_fit(return_Btor, ind_measured, dep_measured,
                      p0=[1.0, 0.0, test_errDir], sigma=sigma_measured, absolute_sigma=True,
                      bounds=( [0.8, 0.0, np.pi], [1.2, 1e-3 , 2*np.pi] ),  method='dogbox')
@@ -112,10 +105,10 @@ def main():
     calc_errMag = Jon[0][1]
     calc_errDir = Jon[0][2] * 180./np.pi
     perr = np.sqrt(np.diag(Jon[1]))       
-    simIO.log.info('calc_attMult: {}'.format(calc_attMult))
-    simIO.log.info('calc_errMag: {}'.format(calc_errMag))
-    simIO.log.info('calc_errDir: {}'.format(calc_errDir))
-    simIO.log.info('perr: {}'.format(perr))
+    print('calc_attMult: {}'.format(calc_attMult))
+    print('calc_errMag: {}'.format(calc_errMag))
+    print('calc_errDir: {}'.format(calc_errDir))
+    print('perr: {}'.format(perr))
 
     # COMPUTE THE FITTED FIELD VALUES (FOR PLOTTING)
     PHI_PLOT = np.linspace(1, 360., 360)

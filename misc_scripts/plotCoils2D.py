@@ -1,52 +1,24 @@
  ############
  ## IMPORTS
-import pandas as pd
+from pathlib import Path
+
+from illiad.fieldsolver import _parse_coils
 import numpy as np
 import matplotlib.pyplot as plt
 
 from illiad.utilities.coordtrans import XYZ_to_RTP
-import torch
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
-hi_res = [ 191, 180, 360 ] # dr=0.001m., dtheta=2deg., dphi=1deg.
-mesh_size = hi_res
 from scipy.signal import argrelextrema
 
 def main():
     Rmajor = 0.72 #[m]
-    Rminor = 0.19 #[m]
-
-    ## READ COIL INPUT FILE
-    coilfile = "input_files/coils.wega_with_VFCoils"
-    coildata = pd.read_csv(
-    coilfile,
-    header=None,
-    skiprows=3,
-    index_col=None,
-    delim_whitespace=True,
-    names=range(6)) #irregularly-sized rows, pad with NaN's
-
-    ## PARSE COIL DATA
-    coil_delim = coildata.loc[coildata[5].isnull()==False].index.values.tolist() # find index of rows with coil tag
-
-    coiltype = coildata.iloc[coil_delim][5].values
-    turns = [coildata.iloc[i-1][3] for i in coil_delim]
-
-    mycoils = [None]*len(coil_delim)
-    for i, dum in enumerate(coil_delim):
-        if i==0:
-            mycoils[i] = coildata.iloc[:coil_delim[i], 0:4]
-        else:
-            mycoils[i] = coildata.iloc[coil_delim[i-1]+1:coil_delim[i], 0:4]
+    coils = _parse_coils(Path("input_files/coils.wega_with_VFCoils").read_text())
 
     fig = plt.figure()#figsize=(12.8, 9.6)) #default: 6.4 x 4.8
     ax = fig.add_subplot()#projection='3d')
     
-    for n, coil in enumerate(mycoils):
+    for coil_type, turns, vertices in coils:
+        filament = vertices.T
 
-        coilpts = np.asarray(coil, dtype=np.float64)
-        filament = np.ascontiguousarray(coilpts.T[:3])
-        
         r = np.zeros(filament.shape[1])
         t = np.zeros(filament.shape[1])
         p = np.zeros(filament.shape[1])
@@ -60,9 +32,9 @@ def main():
                 t[i] -=360
             p[i] = np.degrees(-phi) +360# Negative to flip the orientation to clockwise to match the helical coils around HIDRA
         
-        if coiltype[n] == 'Helix':
-            if float(coilpts[0][3]) < 0:    c = 'r'; firstTime=0 #Negative current is in red
-            elif float(coilpts[0][3]) > 0:  c = 'g'; firstTime=0 #Positive current is in green
+        if coil_type == 'Helix':
+            if turns < 0:    c = 'r'; firstTime=0 #Negative current is in red
+            elif turns > 0:  c = 'g'; firstTime=0 #Positive current is in green
             
             #This code is used to cut up the helical coils so there aren't huge diagonal lines on the graph. It does this by finding the edges\
             # where the coil cross a plane, splits it there and then graphs each individual split part for the filament\ 
@@ -100,8 +72,8 @@ def main():
              
             
 
-        elif coiltype[n] == 'toroidal_field':     ax.plot(p, t, c='b')
-        elif coiltype[n] == 'Vertical_Field_Coil': two = 1+1 #dont plot the vertical coils
+        elif coil_type == 'toroidal_field':     ax.plot(p, t, c='b')
+        elif coil_type == 'Vertical_Field_Coil': two = 1+1 #dont plot the vertical coils
         else: print('COIL-TYPE ERROR!')
         
 

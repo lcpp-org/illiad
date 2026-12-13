@@ -13,7 +13,6 @@ from pathlib import Path
 import re
 import pandas as pd
 import matplotlib.pyplot as plt
-import illiad.io as out
 from illiad.mesh import Mesh
 
 def rlp_data_loader(root=None):
@@ -98,8 +97,8 @@ def rlp_data_loader(root=None):
 
 def main():
     ## SET UP RUN DIRECTORY AND LOGGING
-    simIO = out.IOHandler(OUTPUT_DIRECTORY_NAME) 
-    simIO.startLog()
+    plot_dir = Path("output") / OUTPUT_DIRECTORY_NAME / "plots"
+    plot_dir.mkdir(parents=True, exist_ok=True)
     ## LOAD SCALAR FIELDS FOR ALL CONDITIONS
     psi_iota3_dflt = Mesh(R0=0.72, a=0.19)
     psi_iota3_dflt.loadScalarField('input_files/big_grid_linearTEST.npy', period=np.array([0, 1, 1]))
@@ -231,7 +230,7 @@ def main():
                 plt.grid(which='both')
                 plt.tick_params(axis='both', labelsize=12)
                 #plt.show()
-                simIO.saveFig(cond+'_'+shot+'_' + TAG + '_psi_profile.png', dpi=300)
+                plt.savefig(plot_dir / (cond+'_'+shot+'_' + TAG + '_psi_profile.png'), dpi=300)
         ## PLOT CI
         # plt.fill_between(x_plot, ne_lower, ne_upper,
         #         color='gray', alpha=0.5, label='95% Bootstrap CI')#, zorder=1)
@@ -250,7 +249,7 @@ def main():
         plt.legend(loc='upper left', fontsize=10)
         plt.grid(which='both')
         plt.tick_params(axis='both', labelsize=12)
-        simIO.saveFig(cond + '_' + TAG + '_psi_profile.png', dpi=300)
+        plt.savefig(plot_dir / (cond + '_' + TAG + '_psi_profile.png'), dpi=300)
 
 
 if __name__ == "__main__":

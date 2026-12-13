@@ -22,12 +22,10 @@ maintaining legacy v1.x compatibility is not a requirement for v2 contributions.
 The existing [public API documentation](docs/PUBLIC_API.md) describes v1.1 and its
 1.x compatibility policy, which still applies to fixes for that series.
 
-Hierarchical analysis directories, nested JSON configurations, selective
-configuration inheritance, and simplified manifests are planned for v2.0
-but are not implemented yet. The initial JOSS release will exclude
-experimental extensions and NVIDIA Warp backend.
-Existing release documentation describes the current tree, not the planned
-v2.0 scope; discuss scope questions in an issue before extending these areas.
+The [v2.0 I/O specification](docs/IO_ARCHITECTURE.md) defines the planned
+directory hierarchy, nested configurations, inheritance and manifests.
+The initial JOSS release scope applies to `release/2.0`. The `feature/warp`
+branch uses Warp for field generation, transport, and SOL tracing.
 
 ## Making a pull request
 
@@ -44,6 +42,30 @@ v2.0 scope; discuss scope questions in an issue before extending these areas.
 4. Push your branch to GitHub and open a pull request against the chosen base.
    Use the template to explain the change, link any related issue, and report
    verification. Draft pull requests are welcome for early feedback.
+
+## Running the tests
+
+Follow the [README installation procedure](README.md#requirements-and-installation)
+with the `test` extra. CPU CI covers Python 3.11 and 3.14 on Linux and Windows.
+For development directly from the checkout, you can install the test extra
+in editable mode with `python -m pip install -e ".[test]"`. Use the ordinary
+installation when checking the installed package as CI does.
+
+Run the tests from outside the checkout with the virtual environment active.
+
+```bash
+source_checkout="$PWD"
+cd "$(mktemp -d)"
+MPLBACKEND=Agg python -I -m pytest "$source_checkout/tests"
+```
+
+Put each tested capability in a `tests/test_<topic>.py` module and name test
+functions `test_*`. Use small synthetic inputs, local fixtures for repeated
+setup and explicit tolerances with units or a discretization rationale.
+The initial suite covers installed imports, CLI help and a circular current
+loop. Add modules as verification cases become available for field generation
+and interpolation, field lines and Poincaré analysis, flux and gradients, Boris
+integration, collisions, configuration and manifests, and end-to-end workflows.
 
 ## Scientific changes
 

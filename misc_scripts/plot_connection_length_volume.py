@@ -1,7 +1,7 @@
 """Replot connection-length volume slices from an already-completed analysis.
 
 This helper reads raw, plane-sorted connection-length samples. It accepts the
-current plane-sharded output as well as historical monolithic NumPy outputs.
+plane-sharded SOL output.
 It does not construct a magnetic field or trace field lines.
 """
 
@@ -21,10 +21,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from illiad.manifest import read_manifest
+from illiad.stages import StagePaths
 from illiad.sol import (
     load_lcfs_boundary,
-    load_poincare_settings,
-    open_plane_crossing_source,
+    ShardedPlaneCrossingSource,
 )
 
 
@@ -37,7 +38,7 @@ OUTPUT_SUBDIR = DATA_SUBDIR
 # selects computational toroidal angles in degrees; for example, 18 or
 # [18, 90, 180].
 PHI_DEG = None
-LCFS_INDEX = 20  # None reads LCFS_INDEX from the Poincare log
+LCFS_INDEX = 20  # None reads the detected LCFS from the magnetic manifest
 
 OUTPUT_FILENAME = "connection_length_{phi_deg:03.0f}_replot_4.png"
 
@@ -501,6 +502,7 @@ def plot_plane(
 
 def main():
     args = parse_args()
+    magnetic = StagePaths(args.analysis_dir, output_root=PROJECT_ROOT / "output")
     analysis_dir = args.analysis_dir
     data_subdir = args.data_subdir
     output_subdir = (
@@ -508,15 +510,14 @@ def main():
     )
     data_dir = PROJECT_ROOT / "output" / analysis_dir / "data" / data_subdir
     output_dir = PROJECT_ROOT / "output" / analysis_dir / "plots" / output_subdir
-    source = open_plane_crossing_source(data_dir)
+    source = ShardedPlaneCrossingSource(data_dir)
     saved_phi_deg = np.asarray(source.plane_phi_deg)
     plane_indices = resolve_plane_indices(saved_phi_deg, args.phi)
     levels, norm, extend, value_min, value_max = make_color_scale(source)
 
-    settings = load_poincare_settings(analysis_dir)
-    lcfs_index = settings.get("LCFS_INDEX") if LCFS_INDEX is None else LCFS_INDEX
+    lcfs_index = LCFS_INDEX
     if lcfs_index is None:
-        raise ValueError("No LCFS index was found; set LCFS_INDEX in this script.")
+        lcfs_index = read_manifest(magnetic)["results"]["DETECTED_LCFS_INDEX"]
 
     print(f"Reading raw data: {data_dir}")
     print(f"Input format: {source.input_format}")
@@ -528,7 +529,7 @@ def main():
         phi_deg = float(saved_phi_deg[plane_index])
         points, values = stream_plane_samples(source, int(plane_index))
         boundary, _ = load_lcfs_boundary(
-            analysis_dir,
+            magnetic.data,
             phi_deg,
             lcfs_index,
         )

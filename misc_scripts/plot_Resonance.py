@@ -1,6 +1,5 @@
 import os
 import sys
-from pathlib import Path
 
 # Allow running from any subdirectory: resolve the project root relative to this file
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -14,7 +13,8 @@ import numpy as np
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from illiad.io import IOHandler
+from illiad.poincare_io import load_plane, plane_index_at_angle
+from illiad.stages import StagePaths
 from illiad.mesh import Mesh
 
 
@@ -37,7 +37,6 @@ PHI_START_DEG = 9.0
 CONTOUR_LEVELS = 20
 
 PLOT_POINCARE = True
-POINCARE_ANLYS_NAME = "Poincare"
 POINCARE_MARKER_SIZE = 0.5
 POINCARE_MARKER_COLOR = "k"
 
@@ -52,12 +51,11 @@ def contour_levels(data, nlevels):
     return np.linspace(data_min, data_max, nlevels)
 
 
-def load_poincare_data(simIO, phi_deg):
-    fname = POINCARE_ANLYS_NAME + '_{:03.0f}.npy'.format(phi_deg)
+def load_poincare_data(data_dir, phi_deg):
     try:
-        radtheta_pts = simIO.loadNumpyData(fname)
-    except FileNotFoundError:
-        simIO.log.warning(f"Poincare data not found for phi={phi_deg:.0f} deg: {fname}")
+        index = plane_index_at_angle(data_dir, phi_deg)
+        radtheta_pts = load_plane(data_dir, index, mmap_mode="r")
+    except (FileNotFoundError, ValueError):
         return None, None
 
     num_sets = radtheta_pts.shape[0]
@@ -80,7 +78,7 @@ def overlay_poincare_points(ax, radtheta_pts, point_total):
                     linewidths=0.0, zorder=5)
 
  
-def plot_resonance_xsections(simIO, b_hidra, b_magnitude,
+def plot_resonance_xsections(stage, plot_dir, b_hidra, b_magnitude,
     r_grid, theta_grid, phi_grid, toroidal_current, helical_current, levels):
     
     rr, tt = np.meshgrid(r_grid, theta_grid)
@@ -111,7 +109,7 @@ def plot_resonance_xsections(simIO, b_hidra, b_magnitude,
 
         if PLOT_POINCARE:
             phi_deg = np.degrees(phi_comp)
-            radtheta_pts, point_total = load_poincare_data(simIO, phi_deg)
+            radtheta_pts, point_total = load_poincare_data(stage.data, phi_deg)
             overlay_poincare_points(ax, radtheta_pts, point_total)
 
         ax.set_rmax(b_hidra.r_max)
@@ -129,7 +127,7 @@ def plot_resonance_xsections(simIO, b_hidra, b_magnitude,
 
         fig.tight_layout()
         plot_name = f"Bmag_resonance_phi={np.degrees(phi_comp):02.0f}.png"
-        simIO.saveFig(f"{ANLYS_SUBDIR}/{plot_name}")
+        fig.savefig(plot_dir / plot_name, dpi=300)
         plt.close(fig)
 
 
@@ -142,11 +140,9 @@ def plotResonance(input_params=None):
             globals()[str(key)] = value
 
     ## DATA AND PLOTS *WILL* BE OVERWRITTEN IF THE DIRECTORY ALREADY EXISTS!!
-    simIO = IOHandler(ANLYS_DIR)
-    simIO.startLog()
-    simIO.createSubDir(ANLYS_SUBDIR)
-    simIO.log.info(f"Toroidal current [kA]: {CURRENT_TOR}, Helical current [kA]: {CURRENT_HEL}, Resonance contour [T]: {RESONANCE_B_T}")
-    simIO.log.info(f"Analysis directory: {ANLYS_DIR}, Analysis subdirectory: {ANLYS_SUBDIR}")
+    stage = StagePaths(ANLYS_DIR)
+    plot_dir = stage.plots / ANLYS_SUBDIR
+    plot_dir.mkdir(parents=True, exist_ok=True)
 
     ## DEFINE MESH AND LOAD MAGNETIC FIELD
     b_hidra = Mesh(R0=0.72, a=0.19)
@@ -172,11 +168,11 @@ def plotResonance(input_params=None):
     print("Fields calculated.")
 
 
-    plot_resonance_xsections(simIO, b_hidra, b_magnitude,
+    plot_resonance_xsections(stage, plot_dir, b_hidra, b_magnitude,
         r_grid, theta_grid, phi_grid,
         CURRENT_TOR, CURRENT_HEL, CONTOUR_LEVELS)
     
-    print(f"Saved plots in {Path(simIO.plot_dir) / ANLYS_SUBDIR}")
+    print(f"Saved plots in {plot_dir}")
 
 
 

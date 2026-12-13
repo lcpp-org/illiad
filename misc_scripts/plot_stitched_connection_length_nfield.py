@@ -8,6 +8,7 @@ the original analysis.
 
 import argparse
 from contextlib import nullcontext
+import logging
 import gc
 from pathlib import Path
 import sys
@@ -23,10 +24,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from illiad.io import IOHandler
+from illiad.manifest import read_manifest
+from illiad.stages import StagePaths
 from illiad.sol import (
     load_lcfs_boundary,
-    load_poincare_settings,
 )
 
 
@@ -34,7 +35,7 @@ from illiad.sol import (
 ANALYSIS_DIR = "IOTA3_1000sp_atol1e-9"
 DATA_SUBDIR = "ConLenVolume_REDO_250spins_rk1mm_RegularGrid_Stitched_v2"
 OUTPUT_SUBDIR = None  # None writes replots to the input data subdirectory
-LCFS_INDEX = None     # None reads LCFS_INDEX from the Poincare log
+LCFS_INDEX = None     # None reads the detected LCFS from the magnetic manifest
 
 # None replots every saved plane. A scalar or iterable selects computational
 # toroidal angles in degrees; for example, 18 or [18, 90, 180]. The same
@@ -134,7 +135,7 @@ def parse_args():
         "--lcfs-index",
         type=int,
         default=LCFS_INDEX,
-        help="LCFS Poincare surface index (default: read from the Poincare log).",
+        help="LCFS Poincare surface index (default: read from the magnetic manifest).",
     )
     parser.add_argument(
         "--phi",
@@ -309,8 +310,7 @@ def plot_plane(
     levels,
     norm,
     extend,
-    sim_io,
-    output_subdir,
+    plot_dir,
 ):
     plot_theta = np.concatenate(([0.0], theta))
     plot_data = np.vstack((plane[-1], plane))
@@ -419,8 +419,7 @@ def plot_plane(
     colorbar.set_label(COLORBAR_LABEL)
 
     output_name = OUTPUT_FILENAME.format(phi_deg=phi_deg)
-    sim_io.saveFig(output_name, dpi=DPI, subdir=output_subdir)
-    sim_io.log.info("Saved stitched-field replot: %s/%s", output_subdir, output_name)
+    fig.savefig(plot_dir / output_name, dpi=DPI)
     if SHOW_PLOT:
         plt.show()
     else:
@@ -430,6 +429,7 @@ def plot_plane(
 
 def main():
     args = parse_args()
+    magnetic = StagePaths(args.analysis_dir, output_root=PROJECT_ROOT / "output")
     output_subdir = (
         args.data_subdir
         if args.output_subdir is None
@@ -462,48 +462,12 @@ def main():
         value_max,
     ) = make_color_scale(field)
 
-    settings = load_poincare_settings(args.analysis_dir)
-    lcfs_index = (
-        settings.get("LCFS_INDEX")
-        if args.lcfs_index is None
-        else args.lcfs_index
-    )
+    lcfs_index = args.lcfs_index
     if lcfs_index is None:
-        raise ValueError("No LCFS index was found; provide --lcfs-index.")
-
-    sim_io = IOHandler(args.analysis_dir)
-    sim_io.startLog(
-        log_name="plot_stitched_connection_length_nfield.log",
-        subdir=output_subdir,
-        logger_name=f"{output_subdir}_stitched_replot",
-    )
-    run_settings = {
-        "ANALYSIS_DIR": args.analysis_dir,
-        "DATA_SUBDIR": args.data_subdir,
-        "OUTPUT_SUBDIR": output_subdir,
-        "FIELD_PATH": str(field_path),
-        "FIELD_SHAPE": field.shape,
-        "SELECTED_PLANES": plane_indices.size,
-        "LCFS_INDEX": lcfs_index,
-        "COLOR_SCALE": COLOR_SCALE,
-        "COLORMAP": COLORMAP,
-        "N_LEVELS": N_LEVELS,
-        "DATA_MIN": data_min,
-        "DATA_MAX": data_max,
-        "VMIN": value_min,
-        "VMAX": value_max,
-        "CONTOUR_EXTEND": extend,
-        "SHOW_LCFS": SHOW_LCFS,
-        "SHOW_STITCH_BOUNDARY": SHOW_STITCH_BOUNDARY,
-        "SHOW_VESSEL": SHOW_VESSEL,
-        "DPI": DPI,
-        "SHOW_PROGRESS": args.progress,
-    }
-    sim_io.inputsBoilerplate(
-        "STITCHED-FIELD REPLOT INPUTS",
-        run_settings,
-        list(run_settings),
-    )
+        lcfs_index = read_manifest(magnetic)["results"]["DETECTED_LCFS_INDEX"]
+    plot_dir = magnetic.plots / output_subdir
+    plot_dir.mkdir(parents=True, exist_ok=True)
+    log = logging.getLogger(__name__)
 
     print(f"Reading stitched field: {field_path}")
     print(f"Planes selected: {plane_indices.size} of {saved_phi_deg.size}")
@@ -519,7 +483,7 @@ def main():
         disable=not args.progress,
     )
     log_context = (
-        logging_redirect_tqdm(loggers=[sim_io.log])
+        logging_redirect_tqdm(loggers=[log])
         if args.progress
         else nullcontext()
     )
@@ -527,7 +491,7 @@ def main():
         for plane_index in progress:
             phi_deg = float(saved_phi_deg[plane_index])
             lcfs_boundary, _ = load_lcfs_boundary(
-                args.analysis_dir,
+                magnetic.data,
                 phi_deg,
                 lcfs_index,
             )
@@ -542,12 +506,10 @@ def main():
                 levels,
                 norm,
                 extend,
-                sim_io,
-                output_subdir,
+                plot_dir,
             )
 
-    plot_dir = Path(sim_io.plot_dir) / output_subdir
-    sim_io.log.info(
+    log.info(
         "## STITCHED-FIELD REPLOT FINISHED: %d plots saved to %s ##",
         plane_indices.size,
         plot_dir,

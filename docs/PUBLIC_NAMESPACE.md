@@ -4,10 +4,8 @@ The preferred public import path is `illiad.*`, with shared utilities grouped
 under `illiad.utilities.*`. Former `classes.*`, `utility.*`, and
 `plot_funcs.*` packages have been removed.
 
-Detailed stability and method contracts are defined in
-[PUBLIC_API.md](PUBLIC_API.md). In version 1.1.0, the installed commands,
-documented JSON keys, version identifier, and run-configuration utilities are
-stable. Documented research-class object models remain provisional.
+The [public API](PUBLIC_API.md) describes the installed workflows. Numerical
+research interfaces are provisional.
 
 ## Version
 
@@ -15,15 +13,28 @@ stable. Documented research-class object models remain provisional.
 from illiad import __version__
 ```
 
-## IO and Meshes
+## Stage configuration and meshes
 
 ```python
-from illiad.io import IOHandler
-from illiad.mesh import Mesh, TorchMesh
+from illiad.config import ConfigError, resolve_config
+from illiad.manifest import read_manifest
+from illiad.stages import StagePaths
+from illiad.mesh import Mesh, load_field, load_magnetic_field
 ```
 
-`Mesh` is the NumPy/SciPy-oriented structured mesh. `TorchMesh` is the
-torch-backed mesh used by Boris and `SOLTracer`.
+Pass the magnetic stage's data directory to `illiad.poincare_io.load_plane`
+and `load_plane_coordinates` for indexed Poincaré products.
+
+Pass the effective configuration from `resolve_config` to `load_field` to
+construct an assembled NumPy `Mesh` for `Mesh.evaluate`.
+See the [field interrogation example and coordinate conventions](PUBLIC_API.md#magnetic-field-interrogation).
+
+Pass `load_magnetic_field` a mesh initialized with the resolved major and minor
+radii, the resolved `MAGNETIC` section, and `periodicity` from
+`GEOMETRY.MAGNETIC_PERIODICITY`. It loads the normalized coil contributions
+and sets the effective laboratory Cartesian error vector. Direct mesh calls
+to `setErrorField(xyz_t)` take `[Bx, By, Bz]` in tesla.
+[Magnetic assembly contract](IO_ARCHITECTURE.md#magnetic-analysis)
 
 ## Poincare and Flux Analyses
 
@@ -36,59 +47,59 @@ from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
 matching for island-chain selection. `FluxGradientor` can consume a newly
 interpolated profile or an existing regular scalar field.
 
-## SOL Analysis
+The mesh-based flux classes take a field and numerical settings.
+`FluxCalculator.process_all_phi_angles` consumes an iterable of planes.
+`FluxInterpolator` takes source angles and an indexed plane reader.
+`FluxGradientor.electric_field` takes a scalar array and, when filtering,
+an LCFS reader. The profile workflow handles stage publication.
 
-```python
-from illiad.sol import (
-    CrossingChunk,
-    NpyPlaneCrossingSource,
-    PlaneCrossingSource,
-    SOLDensity,
-    SOLPotential,
-    SOLRegularizer,
-    SOLTracer,
-    build_torch_magnetic_field,
-    load_lcfs_boundary,
-    load_poincare_settings,
-    minimum_boundary_distance,
-    open_plane_crossing_source,
-    resolve_device,
-)
-```
+## Magnetic-field and SOL utilities
 
-`SOLTracer` is the official open-field-line analysis class. It builds
-LCFS-exterior seed grids, traces both directions with a `TorchMesh`, saves
-compact toroidal-plane crossings, and produces optional contour plots.
+`illiad.fieldsolver.field_from_coils` takes a coil file, mesh size and periodicity,
+major and minor radii in metres, and a mapping of coil types to currents in amperes.
+It returns the Cartesian field in tesla with axes `(component, r, theta, phi)`.
+It sums the file's filaments at the supplied currents. Coil parsing validates
+finite vertices, consistent signed turns, and tagged closing markers.
+Use `illiad-fieldsolver` for per-set bases, clockwise offsets and sidecars.
+Its [configuration](IO_ARCHITECTURE.md#magnetic-basis-generation) is independent
+of `resolve_config` and `StagePaths`.
 
-`SOLRegularizer` consumes plane crossing chunks and writes the regular
-float64 `(phi, theta, rho)` connection-length field used by later SOL
-profile analyses. `PlaneCrossingSource` defines the chunk interface, and
-`NpyPlaneCrossingSource` adapts current compact and legacy expanded outputs.
-
-`SOLDensity` and `SOLPotential` are the package-native profile stitchers.
-They consume saved interior, connection-length, and Poincare artifacts and
-share their LCFS geometry and attenuation implementation through
-`illiad.sol.stitching`.
+`illiad.sol.build_sol_magnetic_field` takes resolved `MAGNETIC` and `GEOMETRY`
+sections and a device. `load_lcfs_boundary(magnetic_data, phi_deg, lcfs_index)`
+fits the selected surface on an indexed magnetic plane. The tracer and regularizer
+share plane shards in the `illiad-plane-crossings-v1` format through
+`PlaneShardWriter` and `ShardedPlaneCrossingSource`. The density and potential
+routines take arrays and use the LCFS geometry helpers in `illiad.sol.stitching`.
 
 ## Particles, Boris, and Collisions
 
 ```python
 from illiad.particle import Particle, FieldLine, Ion
 from illiad.boris import Boris
-from illiad.collisions import (
-    Collisions,
-    kg_per_amu,
-    kboltz,
-    eps0,
-    sqrt_pi,
-    Li_mass,
-    He_mass,
+from illiad.collisions import coulomb_factors
+from illiad.utilities.physical_constants import (
+    ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU, VACUUM_PERMITTIVITY,
+    SPECIES_MASS_AMU, get_species_mass_amu,
 )
 ```
 
-Ion-neutral collision selectors are `viscous_drag` and `langevin`. Ion-ion
-collision selectors are `linear_fp` and `fokker_planck`. Use `None` to disable
-either collision category programmatically.
+`Boris(logger=...)` accepts the stage logger. `setConditions` configures the
+time step and collision parameters. `integrate` takes prepared ions, fields,
+tracked particle IDs and a stride, and returns wall impacts and strided histories.
+
+Select `langevin` for ion-neutral collisions and `fokker_planck` for ion-ion
+collisions. Use `None` to disable either independently. Each enabled operator
+advances velocity once per full timestep between two frequency-corrected
+magnetic half-rotations.
+
+Prepare the run-constant Coulomb factors with `coulomb_factors` using masses
+in kg, charge states in elementary charges, and bath temperature in eV.
+`Collisions.fokker_planck` takes those factors and accepts optional Cartesian
+bath flow in m/s. For direct calls, `n_b` is the background ion number density
+in m⁻³. The coefficient helper returns the drag frequency, the parallel
+variance rate, and the transverse variance rate per perpendicular component.
+The [transport contract](IO_ARCHITECTURE.md#collision-coefficients) gives the
+regularized equations and bath assumptions.
 
 ## Particle Initialization
 
@@ -100,7 +111,8 @@ from illiad.utilities.point_generators import (
 )
 ```
 
-`ionInitializer` returns ions, combined initial velocity/position data, and
+`ionInitializer` takes the selected planes, surface arrays, Fourier settings,
+and launch plot directory. It returns ions, combined initial velocity/position data, and
 launch normals in one emitter-major order. `generate_MB_velocities` uses
 Maxwellian speeds and cosine-weighted hemispherical directions.
 
@@ -110,24 +122,12 @@ Maxwellian speeds and cosine-weighted hemispherical directions.
 from illiad.utilities.coordtrans import (
     RTP_to_XYZ,
     XYZ_to_RTP,
-    XYZ_to_RTP2,
     RTP_to_XYZ_many,
     XYZ_to_RTP_many,
     rot_vecXYZ_byPHI,
     RTP_XYZ_JAC,
-    RTP_XYZ_JAC2,
     axisShift,
     align_z_to_vector,
-)
-```
-
-## Run Configuration
-
-```python
-from illiad.utilities.run_config import (
-    load_inputs_json,
-    merge_input_params,
-    normalize_phi_gens,
 )
 ```
 
@@ -137,5 +137,32 @@ from illiad.utilities.run_config import (
 from illiad import plotting
 ```
 
-Python imports from `misc_scripts` and `fastplotlib_tests` remain outside the
-public namespace.
+Magnetic and flux figure functions include `poincare_figure`,
+`connection_length_figure`, `flux_by_surface_figure`,
+`selected_flux_profile_figure` and `profile_field_figure`. Transport retains
+`boris_plotInitEnergies`, `boris_plotInitVelocities`, `boris_plotWallHist`,
+`boris_plotCombined`, `boris_plotParticlesOverTime` and `boris_plotTraces`.
+The launch workflow uses `launch_plane_figure` with prepared emitter geometry.
+See the [static figure API](PUBLIC_API.md#static-figures) for figure ownership
+and export.
+
+`illiad.colors` exports `UIUC` and `UIUC_CMAP` for custom Matplotlib figures
+and trajectory visualizations.
+
+The retired static callables are `boris_plotWallPoints`,
+`boris_plotWallPoints3D`, `boris_plotFinalEnergies`, `boris_plotDepoAngles`,
+`boris_plotCombined_Hist` and `boris_plotTracesPoincare`.
+`boris_plotCombined` provides the per-impact scatter and count marginal.
+
+## Trajectory visualization
+
+```python
+from illiad.visualization import animate_ions
+```
+
+This entry point accepts a completed ion transport stage for interactive
+playback or selected-frame PNG and MP4 output. See the
+[trajectory visualization API](PUBLIC_API.md#trajectory-visualization) for
+optional dependencies and usage.
+
+Python imports from `misc_scripts` remain outside the public namespace.

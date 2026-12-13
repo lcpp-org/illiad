@@ -2,6 +2,7 @@
 
 import numpy as np
 import logging
+from .utilities.physical_constants import ELEMENTARY_CHARGE, KG_PER_AMU
 #import phi_events
 
 
@@ -114,8 +115,8 @@ class Ion(Particle):
         self.vel0_XYZ = np.zeros(3, dtype=np.float32)
         self.maxLife = maxlife
 
-        self.charge = charge_z * 1.60217663E-19 # Coulombs
-        self.mass = mass_amu * 1.66053907E-27 # kilograms
+        self.charge = charge_z * ELEMENTARY_CHARGE
+        self.mass = mass_amu * KG_PER_AMU
         self.charge_mass_ratio = self.charge / self.mass
 
         self.pos_XYZ = []

@@ -5,7 +5,6 @@ from pathlib import Path
 import re
 import pandas as pd
 import matplotlib.pyplot as plt
-import illiad.io as out
 from illiad.mesh import Mesh
 #import "UIUC" color definitions from \plot_funcs\plotFuncs.py
 from illiad.plotting import UIUC

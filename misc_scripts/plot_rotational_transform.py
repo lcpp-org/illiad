@@ -1,9 +1,7 @@
 """Calculate and plot rotational transform from an existing Poincare run."""
 
 import argparse
-import ast
 from pathlib import Path
-import re
 import sys
 
 import matplotlib.pyplot as plt
@@ -14,6 +12,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from illiad.manifest import read_manifest
+from illiad.stages import StagePaths
+from illiad.poincare_io import load_plane, plane_index_at_angle, plane_path
 from illiad.utilities.coordtrans import axisShift
 
 # Analysis settings
@@ -38,70 +39,6 @@ def parse_args():
         ),
     )
     return parser.parse_args()
-
-def _parse_log_value(text):
-    try: return ast.literal_eval(text)
-    except (SyntaxError, ValueError): return text
-
-
-def load_poincare_settings(analysis_dir):
-    """Read initial-condition and LCFS information from the Poincare log."""
-    log_path = (
-        PROJECT_ROOT
-        / "output"
-        / analysis_dir
-        / "logs"
-        / "Poincare"
-        / "poincare.log"
-    )
-    if not log_path.is_file(): raise FileNotFoundError(f"Poincare log not found: {log_path}")
-
-    settings = {}
-    input_pattern = re.compile(r"^\|\s*([A-Z][A-Z0-9_]+):\s*(.*?)\s*$")
-    lcfs_pattern = re.compile(r"LCFS_index\s*=\s*(\d+)")
-
-    for log_line in log_path.read_text().splitlines():
-        pipe_index = log_line.find("|")
-        message = log_line[pipe_index:] if pipe_index >= 0 else log_line
-        input_match = input_pattern.match(message)
-        if input_match:
-            settings[input_match.group(1)] = _parse_log_value(input_match.group(2))
-
-        lcfs_match = lcfs_pattern.search(log_line)
-        if lcfs_match:
-            settings["LCFS_INDEX"] = int(lcfs_match.group(1))
-
-    required = {"IC_PHI_DEG", "START_RADIUS", "END_RADIUS", "NLINES"}
-    missing = sorted(required.difference(settings))
-    if missing:
-        raise ValueError(f"Missing required values in {log_path}: {', '.join(missing)}")
-    if settings.get("DOUBLE_LINE", False):
-        raise ValueError(
-            "Rotational transform cannot be recovered from DOUBLE_LINE output "
-            "because its forward and reverse crossings are combined."
-        )
-
-    return settings, log_path
-
-
-def load_poincare_data(analysis_dir, phi_deg):
-    data_path = (
-        PROJECT_ROOT
-        / "output"
-        / analysis_dir
-        / "data"
-        / "Poincare"
-        / f"Poincare_{phi_deg:03.0f}.npy")
-
-    if not data_path.is_file(): raise FileNotFoundError(f"Poincare plane data not found: {data_path}")
-
-    data = np.load(data_path, mmap_mode="r")
-    if data.ndim != 3 or data.shape[1] != 2:
-        raise ValueError(
-            f"Expected Poincare data shaped (surfaces, 2, crossings), got "
-            f"{data.shape} in {data_path}.")
-    return data, data_path
-
 
 def calculate_rotational_transform(poincare_data, min_crossings):
     """Calculate iota = -Delta(theta)/(2*pi*Delta(toroidal turns)).
@@ -188,15 +125,23 @@ def plot_rotational_transform(initial_radii, iota, lcfs_index, phi_deg, analysis
 
 def main():
     args = parse_args()
-    settings, log_path = load_poincare_settings(args.analysis_dir)
+    paths = StagePaths(args.analysis_dir, output_root=PROJECT_ROOT / "output")
+    document = read_manifest(paths)
+    if document["configuration"]["INTEGRATION"]["DOUBLE_LINE"]:
+        raise ValueError("Rotational transform requires forward-only crossings.")
+    settings = document["configuration"]["SAMPLING"]
+    lcfs = document["results"]["DETECTED_LCFS_INDEX"]
+    available = document["results"]["AVAILABLE_SURFACE_INDICES"]
     phi_deg = settings["IC_PHI_DEG"] if args.phi_deg is None else args.phi_deg
 
-    poincare_data, data_path = load_poincare_data(args.analysis_dir, phi_deg)
+    index = plane_index_at_angle(paths.data, phi_deg)
+    data_path = plane_path(paths.data, index)
+    poincare_data = load_plane(paths.data, index, mmap_mode="r")
     expected_surfaces = int(settings["NLINES"])
     if poincare_data.shape[0] != expected_surfaces:
         raise ValueError(
             f"Poincare data contains {poincare_data.shape[0]} surfaces, but the "
-            f"log reports NLINES={expected_surfaces}.")
+            f"manifest reports NLINES={expected_surfaces}.")
 
     initial_radii = np.linspace(
         float(settings["START_RADIUS"]),
@@ -207,10 +152,8 @@ def main():
         calculate_rotational_transform(poincare_data, args.min_crossings)
     )
 
-    data_dir = PROJECT_ROOT / "output" / args.analysis_dir / "data" / "Poincare"
-    plot_dir = PROJECT_ROOT / "output" / args.analysis_dir / "plots" / "Poincare"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    plot_dir.mkdir(parents=True, exist_ok=True)
+    data_dir = paths.data
+    plot_dir = paths.plots
     stem = f"rotational_transform_phi_{phi_deg:03.0f}"
     output_data_path = data_dir / f"{stem}.npz"
     output_plot_path = plot_dir / f"{stem}.png"
@@ -221,20 +164,16 @@ def main():
         iota=iota,
         coordinate_winding=coordinate_winding,
         crossing_count=crossing_count,
-        is_closed_surface=(
-            np.arange(expected_surfaces) >= settings["LCFS_INDEX"]
-            if "LCFS_INDEX" in settings
-            else np.full(expected_surfaces, True)
-        ),
+        is_closed_surface=np.isin(np.arange(expected_surfaces), available),
         surface_center_xz_m=surface_center_xz,
         phi_deg=phi_deg,
         min_crossings=args.min_crossings,
         source_poincare_file=str(data_path),
-        source_poincare_log=str(log_path),
+        source_manifest=str(paths.manifest),
     )
 
     plot_rotational_transform(initial_radii, iota,
-        settings.get("LCFS_INDEX"),
+        lcfs,
         phi_deg,
         args.analysis_dir,
         output_plot_path)
@@ -244,11 +183,7 @@ def main():
         f"Calculated finite-transit iota for "
         f"{np.count_nonzero(valid)}/{iota.size} field lines."
     )
-    if "LCFS_INDEX" in settings:
-        closed_valid = valid & (
-            np.arange(expected_surfaces) >= settings["LCFS_INDEX"]
-        )
-        print(f"Plotted {np.count_nonzero(closed_valid)} closed surfaces.")
+    print(f"Plotted {np.count_nonzero(valid[available])} closed surfaces.")
     print(f"Saved data: {output_data_path}")
     print(f"Saved plot: {output_plot_path}")
 

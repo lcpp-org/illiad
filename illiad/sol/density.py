@@ -12,14 +12,14 @@ The selected density exponent is applied as
 
 The output is a float64 ``(phi, theta, rho)`` scalar field.  Its default
 normalization is ``n_axis = 1`` so the result can continue to be scaled by
-the Boris ``PLASMA_DENSITY`` input when loaded as a density field.
+the Boris ``ELECTRON_DENSITY`` input and divided by the background ion charge
+state when loaded as an ion density field.
 """
 
 from contextlib import nullcontext
 import gc
 import os
 from pathlib import Path
-from types import SimpleNamespace
 from time import perf_counter
 
 import matplotlib.pyplot as plt
@@ -29,15 +29,11 @@ import numpy as np
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from .tracer import load_lcfs_boundary, load_poincare_settings
+from .tracer import load_lcfs_boundary
 from . import stitching as common
 
 
-# Numerical and plotting implementation settings not exposed by the CLI.
-MAJOR_RADIUS_M = 0.72
-
 # Surface mapping and numerical differentiation
-VESSEL_RADIUS_M = None  # None uses the outermost rho grid node
 BOUNDARY_RESAMPLE_POINTS = 720
 PATH_SAMPLES = 256
 NORMAL_DERIVATIVE_STEP_M = 0.002
@@ -53,16 +49,11 @@ FIGSIZE = (7, 6)
 DPI = 300
 COLORMAP = "afmhot"
 N_LEVELS = 100
-PLOT_VMIN = None  # Normalized density; None uses n_wall/n_axis or log floor
-PLOT_VMAX = None  # Normalized density; None uses 1
-LOG_PLOT_VMIN = 1e-4
 CONTOUR_EXTEND = "neither"
 PHYSICAL_PHI_OFFSET_DEG = 198.0
 MIDPLANE_TRACE_PHI_DEG = (324.0, 360.0)
 MIDPLANE_TRACE_FIGSIZE = (8, 5)
 
-OUTPUT_FIELD_FILENAME = "stitched_density_connection_length.npy"
-MODEL_METADATA_FILENAME = "piecewise_density_metadata.npz"
 OUTPUT_PLOT_FILENAME = "stitched_density_{phi_deg:03.0f}.png"
 MIDPLANE_TRACE_FILENAME = "midplane_density_trace.png"
 
@@ -93,8 +84,6 @@ def validate_settings(n_axis, n_lcfs, n_wall, alpha, sol_beta):
         and LAMBDA_N_MIN_M > LAMBDA_N_MAX_M
     ):
         raise ValueError("LAMBDA_N_MIN_M cannot exceed LAMBDA_N_MAX_M.")
-    if LOG_PLOT_VMIN <= 0.0:
-        raise ValueError("LOG_PLOT_VMIN must be positive.")
     if CONTOUR_EXTEND not in {"neither", "both", "min", "max"}:
         raise ValueError("Invalid CONTOUR_EXTEND setting.")
 
@@ -147,11 +136,11 @@ def construct_density_plane(sol_plane, linear_profile_plane,
     diagnostics["density_max"] = float(np.max(output))
     return output, diagnostics
 
-def build_density_field(analysis_dir, sol, linear_profile, rho, theta, phi_deg,
+def build_density_field(magnetic_data, sol, linear_profile, rho, theta, phi_deg,
                         lcfs_index, vessel_radius, l_parallel_0,
                         n_axis, n_lcfs, n_wall,
                         alpha, sol_beta,
-                        output_path, sim_io, show_progress):
+                        output_path, log, show_progress):
 
     diagnostic_shape = (phi_deg.size, BOUNDARY_RESAMPLE_POINTS)
     boundaries = np.empty(diagnostic_shape + (2,), dtype=np.float64)
@@ -173,12 +162,12 @@ def build_density_field(analysis_dir, sol, linear_profile, rho, theta, phi_deg,
     ## SET UP PHI LOOP
     start_time = perf_counter()
     progress = tqdm(range(phi_deg.size), desc="Constructing piecewise density", unit="plane", dynamic_ncols=True, disable=not show_progress)
-    log_context = (logging_redirect_tqdm(loggers=[sim_io.log]) if show_progress else nullcontext())
+    log_context = (logging_redirect_tqdm(loggers=[log]) if show_progress else nullcontext())
     try:
         with log_context:
             for plane_index in progress:
 
-                boundary, _ = load_lcfs_boundary(analysis_dir, float(phi_deg[plane_index]), lcfs_index)
+                boundary, _ = load_lcfs_boundary(magnetic_data, float(phi_deg[plane_index]), lcfs_index)
                 plane, diagnostics = construct_density_plane(sol[plane_index], linear_profile[plane_index], theta, rho,
                                                              grid_points, boundary, vessel_radius, l_parallel_0,
                                                              n_axis, n_lcfs, n_wall, alpha, sol_beta)
@@ -193,7 +182,7 @@ def build_density_field(analysis_dir, sol, linear_profile, rho, theta, phi_deg,
                 wall_distance[plane_index] = diagnostics["path_wall_distance"]
                 bridge_width[plane_index] = diagnostics["bridge_width"]
                 chi_wall[plane_index] = diagnostics["chi_wall"]
-                sim_io.log.info("Constructed density phi=%03.0f: %d interior/%d exterior cells, lambda_n,0 %.6g/%.6g/%.6g m, bridge "
+                log.info("Constructed density phi=%03.0f: %d interior/%d exterior cells, lambda_n,0 %.6g/%.6g/%.6g m, bridge "
                     "%.6g/%.6g/%.6g m, chi_n,w min %.6g, density %.6g to %.6g.",
                     phi_deg[plane_index],
                     diagnostics["inside_cells"],
@@ -221,7 +210,7 @@ def build_density_field(analysis_dir, sol, linear_profile, rho, theta, phi_deg,
         raise
 
     elapsed = perf_counter() - start_time
-    sim_io.log.info("Constructed %d density planes in %.3f s (%.3f s/plane).",
+    log.info("Constructed %d density planes in %.3f s (%.3f s/plane).",
                     phi_deg.size, elapsed, elapsed / phi_deg.size)
 
     metadata = {
@@ -249,7 +238,7 @@ def build_density_field(analysis_dir, sol, linear_profile, rho, theta, phi_deg,
 
 def plot_density_plane(density_plane, grid_x, grid_z, boundary, vessel_radius, phi_value,
                        n_axis, color_scale, plot_vmin, plot_vmax, show_lcfs,
-                       sim_io, output_subdir):
+                       plot_dir):
 
     plot_x = np.vstack((grid_x[-1], grid_x))
     plot_z = np.vstack((grid_z[-1], grid_z))
@@ -282,26 +271,26 @@ def plot_density_plane(density_plane, grid_x, grid_z, boundary, vessel_radius, p
     colorbar = fig.colorbar(contour, ax=ax, pad=0.03)
     colorbar.set_label(r"Normalized density $n/n_0$")
     fig.tight_layout()
-    sim_io.saveFig(OUTPUT_PLOT_FILENAME.format(phi_deg=phi_value), subdir=output_subdir, dpi=DPI)
+    fig.savefig(Path(plot_dir) / OUTPUT_PLOT_FILENAME.format(phi_deg=phi_value), dpi=DPI)
     plt.close(fig)
 
 def generate_density_plots(field, rho, theta, phi_deg, boundaries, vessel_radius,
                            n_axis, color_scale, plot_vmin, plot_vmax, show_lcfs,
-                           sim_io, output_subdir, show_progress):
+                           log, plot_dir, show_progress):
 
     _, grid_x, grid_z, _ = common.make_grid(rho, theta)
     progress = tqdm(  range(phi_deg.size), desc="Plotting piecewise density", unit="plane", dynamic_ncols=True, disable=not show_progress)
-    log_context = (logging_redirect_tqdm(loggers=[sim_io.log]) if show_progress else nullcontext())
+    log_context = (logging_redirect_tqdm(loggers=[log]) if show_progress else nullcontext())
     with log_context:
         for plane_index in progress:
             plot_density_plane(np.asarray(field[plane_index]), grid_x, grid_z, boundaries[plane_index], vessel_radius, float(phi_deg[plane_index]),
                                n_axis, color_scale, plot_vmin, plot_vmax, show_lcfs,
-                               sim_io, output_subdir)
+                               plot_dir)
             if plane_index % 10 == 0:
                 gc.collect()
 
 def generate_midplane_density_plot(field, rho, theta, phi_deg,
-                                   vessel_radius, n_axis, n_lcfs, sim_io, output_subdir):
+                                   vessel_radius, n_axis, n_lcfs, plot_dir):
 
     theta_lfs_index = common.nearest_coordinate_index(theta, 2.0 * np.pi, "theta_LFS")
     theta_hfs_index = common.nearest_coordinate_index(theta, np.pi, "theta_HFS")
@@ -323,193 +312,5 @@ def generate_midplane_density_plot(field, rho, theta, phi_deg,
     ax.grid(color="0.75", linewidth=0.5)
     ax.legend(loc="best")
     fig.tight_layout()
-    sim_io.saveFig(MIDPLANE_TRACE_FILENAME, subdir=output_subdir, dpi=DPI)
+    fig.savefig(Path(plot_dir) / MIDPLANE_TRACE_FILENAME, dpi=DPI)
     plt.close(fig)
-
-def _run_analysis(args, sim_io):
-    validate_settings(args.n_axis, args.n_lcfs, args.n_wall, args.alpha, args.sol_beta)
-
-
-    output_subdir = (args.output_subdir if args.output_subdir is not None else f"{args.sol_subdir}_Density_v2")
-
-    poincare_settings = load_poincare_settings(args.analysis_dir)
-    lcfs_index, lcfs_index_source = common.resolve_lcfs_index(args.lcfs_index, args.nfield_file, poincare_settings)
-
-    input_data = common.load_inputs(sim_io.data_dir, args.sol_subdir, args.nfield_subdir, args.nfield_file, sol_field_filename=args.sol_field_file)
-    sol, linear_profile, rho, theta, phi_deg, sol_path, profile_path = input_data
-
-    vessel_radius = (float(rho[-1]) if VESSEL_RADIUS_M is None else float(VESSEL_RADIUS_M))
-    sol_data_dir = Path(sim_io.data_dir) / args.sol_subdir
-    common.validate_regular_grid_contract(
-        rho,
-        theta,
-        phi_deg,
-        vessel_radius,
-    )
-    trace_metadata = common.validate_trace_metadata(
-        sol_data_dir,
-        lcfs_index=lcfs_index,
-        vessel_radius_m=vessel_radius,
-        major_radius_m=MAJOR_RADIUS_M,
-    )
-    lcfs_preflight_planes = common.validate_lcfs_artifacts(
-        sim_io.data_dir,
-        phi_deg,
-        lcfs_index,
-        vessel_radius,
-    )
-    l_parallel_0, l_parallel_0_source = common.resolve_l_parallel_0(
-        args.l_parallel_0_m,
-        poincare_settings,
-        major_radius_m=MAJOR_RADIUS_M,
-        trace_data_dir=sol_data_dir,
-    )
-    print(
-        f"Using LCFS surface {lcfs_index} ({lcfs_index_source}) and "
-        f"L_parallel,0={l_parallel_0:.6g} m"
-    )
-    if PLOT_VMIN is None:
-        plot_vmin = (LOG_PLOT_VMIN if args.color_scale == "log" else args.n_wall / args.n_axis)
-    else:
-        plot_vmin = float(PLOT_VMIN)
-    plot_vmax = 1.0 if PLOT_VMAX is None else float(PLOT_VMAX)
-
-    if plot_vmin >= plot_vmax:
-        raise ValueError("Resolved plot limits require PLOT_VMIN < PLOT_VMAX.")
-    if args.color_scale == "log" and plot_vmin <= 0.0:
-        raise ValueError("Logarithmic plot limits require PLOT_VMIN > 0.")
-    if not np.isclose(vessel_radius, rho[-1], rtol=0.0, atol=1e-12):
-        raise ValueError("The exact wall boundary requires VESSEL_RADIUS_M to equal the outermost rho grid node.")
-
-    output_data_dir = Path(sim_io.data_dir) / output_subdir
-    output_data_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_data_dir / OUTPUT_FIELD_FILENAME
-    for coordinate, filename in ((rho, common.RHO_FILENAME), (theta, common.THETA_FILENAME), (phi_deg, common.PHI_FILENAME)):
-        sim_io.saveNumpyData(coordinate, filename.removesuffix(".npy"), subdir=output_subdir)
-
-    ## CALCULATIONS
-    finite_sol = np.asarray(sol[np.isfinite(sol) & (sol > 0.0)])
-    run_settings = {
-        "ANALYSIS_DIR": args.analysis_dir,
-        "SOL_SUBDIR": args.sol_subdir,
-        "SOL_FIELD": str(sol_path),
-        "NFIELD_SUBDIR": args.nfield_subdir,
-        "LINEAR_PROFILE_FILE": str(profile_path),
-        "OUTPUT_SUBDIR": output_subdir,
-        "OUTPUT_FIELD_FILENAME": OUTPUT_FIELD_FILENAME,
-        "FIELD_SHAPE": sol.shape,
-        "LCFS_INDEX": lcfs_index,
-        "LCFS_INDEX_SOURCE": lcfs_index_source,
-        "N_AXIS": args.n_axis,
-        "N_LCFS": args.n_lcfs,
-        "N_WALL": args.n_wall,
-        "DELTA_N_CORE": args.n_axis - args.n_lcfs,
-        "DELTA_N_SOL": args.n_lcfs - args.n_wall,
-        "ALPHA": args.alpha,
-        "NFIELD_INPUT_PROFILE": "1 - Psi_bar (alpha=1)",
-        "SOL_BETA": args.sol_beta,
-        "L_PARALLEL_0_M": l_parallel_0,
-        "L_PARALLEL_0_SOURCE": l_parallel_0_source,
-        "TRACE_METADATA_PREFLIGHT": trace_metadata,
-        "LCFS_PREFLIGHT_PLANES": lcfs_preflight_planes,
-        "MAJOR_RADIUS_M": MAJOR_RADIUS_M,
-        "SOL_CONNECTION_LENGTH_MIN_M": float(np.min(finite_sol)),
-        "SOL_CONNECTION_LENGTH_MAX_M": float(np.max(finite_sol)),
-        "VESSEL_RADIUS_M": vessel_radius,
-        "BOUNDARY_RESAMPLE_POINTS": BOUNDARY_RESAMPLE_POINTS,
-        "PATH_SAMPLES": PATH_SAMPLES,
-        "NORMAL_DERIVATIVE_STEP_M": NORMAL_DERIVATIVE_STEP_M,
-        "SURFACE_SLOPE_SMOOTHING_SIGMA": SURFACE_SLOPE_SMOOTHING_SIGMA,
-        "TREE_WORKERS": TREE_WORKERS,
-        "LAMBDA_N_MIN_M": LAMBDA_N_MIN_M,
-        "LAMBDA_N_MAX_M": LAMBDA_N_MAX_M,
-        "COLOR_SCALE": args.color_scale,
-        "PLOT_VMIN": plot_vmin,
-        "PLOT_VMAX": plot_vmax,
-        "SHOW_LCFS": args.show_lcfs,
-        "MIDPLANE_TRACE_PHI_DEG": MIDPLANE_TRACE_PHI_DEG,
-        "MIDPLANE_TRACE_FILENAME": MIDPLANE_TRACE_FILENAME,
-        "GENERATE_PLOTS": args.plots,
-        "SHOW_PROGRESS": args.progress,
-    }
-    sim_io.inputsBoilerplate("PIECEWISE FLUX / CONNECTION-LENGTH DENSITY INPUTS", run_settings, list(run_settings))
-    if run_settings["SOL_CONNECTION_LENGTH_MAX_M"] >= l_parallel_0:
-        sim_io.log.warning("The exterior field reaches %.6g m, at or above L_parallel_0 %.6g m; values will be capped at the LCFS reference.",
-            run_settings["SOL_CONNECTION_LENGTH_MAX_M"], l_parallel_0)
-
-    field, metadata = build_density_field(args.analysis_dir, sol, linear_profile,
-                                          rho, theta, phi_deg, lcfs_index,
-                                          vessel_radius, l_parallel_0,
-                                          args.n_axis, args.n_lcfs, args.n_wall,
-                                          args.alpha, args.sol_beta,
-                                          output_path, sim_io, args.progress)
-
-    ## SAVE OUTPUT
-    metadata_path = output_data_dir / MODEL_METADATA_FILENAME
-    np.savez_compressed(metadata_path, **metadata)
-    sim_io.log.info("Saved piecewise density: %s", output_path)
-    sim_io.log.info("Saved density model metadata: %s", metadata_path)
-    sim_io.log.info("Finite-wall LCFS density-slope factor 1/(1-exp(-chi_n,w)): %.6g to %.6g.",
-        np.min(1.0 / (-np.expm1(-metadata["chi_n_wall"]))),
-        np.max(1.0 / (-np.expm1(-metadata["chi_n_wall"]))))
-
-    ## PLOTTING
-    if args.plots:
-        generate_midplane_density_plot(field, rho, theta, phi_deg,
-                                       vessel_radius, args.n_axis, args.n_lcfs, sim_io, output_subdir)
-        generate_density_plots(field, rho, theta, phi_deg, metadata["lcfs_boundary_xz_m"], vessel_radius,
-                               args.n_axis, args.color_scale, plot_vmin, plot_vmax, args.show_lcfs,
-                               sim_io, output_subdir, args.progress)
-        sim_io.log.info( "Saved density midplane trace and %d contour plots under %s.", phi_deg.size, Path(sim_io.plot_dir) / output_subdir)
-
-    sim_io.log.info("## PIECEWISE PLASMA-DENSITY MODEL FINISHED ##")
-
-    return field, metadata, output_path, metadata_path
-
-
-class SOLDensity:
-    """Construct a piecewise core/SOL plasma-density field.
-
-    The analysis consumes an existing linear interior profile, a regular-grid
-    SOL connection-length field, and saved Poincare surfaces. It does not
-    perform field-line tracing.
-    """
-
-    def __init__(self, IO_handler, input_params):
-        self.simIO = IO_handler
-        self.input_params = dict(input_params)
-        self.field = None
-        self.metadata = None
-        self.output_path = None
-        self.metadata_path = None
-
-    def run(self):
-        """Build, save, and optionally plot the density field."""
-        params = self.input_params
-        for key in ("GENERATE_PLOTS", "SHOW_LCFS", "SHOW_PROGRESS"):
-            if not isinstance(params[key], bool):
-                raise ValueError(f"{key} must be a boolean")
-        if params["COLOR_SCALE"] not in {"linear", "log"}:
-            raise ValueError("COLOR_SCALE must be 'linear' or 'log'")
-        args = SimpleNamespace(
-            analysis_dir=params["ANLYS_DIR"],
-            sol_subdir=params["SOL_SUBDIR"],
-            sol_field_file=params["SOL_FIELD_FILENAME"],
-            nfield_subdir=params["NFIELD_SUBDIR"],
-            nfield_file=params["NFIELD_FILENAME"],
-            output_subdir=params["ANLYS_SUBDIR"],
-            lcfs_index=params["LCFS_INDEX"],
-            n_axis=params["N_AXIS"],
-            n_lcfs=params["N_LCFS"],
-            n_wall=params["N_WALL"],
-            alpha=params["ALPHA"],
-            sol_beta=params["SOL_BETA"],
-            l_parallel_0_m=params["L_PARALLEL_0_M"],
-            plots=params["GENERATE_PLOTS"],
-            show_lcfs=params["SHOW_LCFS"],
-            color_scale=params["COLOR_SCALE"],
-            progress=params["SHOW_PROGRESS"],
-        )
-        result = _run_analysis(args, self.simIO)
-        self.field, self.metadata, self.output_path, self.metadata_path = result
-        return self.field

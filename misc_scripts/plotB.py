@@ -4,12 +4,12 @@ import numpy as np
 from mpl_toolkits import mplot3d
 import matplotlib.pyplot as plt
 
-import illiad.io as out
+from pathlib import Path
 from illiad.mesh import Mesh
 
 '''
 Things to change include
-simIO out
+plot directory
 input magnetic file to be loaded
 angles for PHI
 booleans for highToLow and deltas for getValuesAlong0
@@ -34,8 +34,8 @@ ERRFIELD_DIR_DEG = 271.5 #[degrees]
 
 
 ## SET UP RUN DIRECTORY
-simIO = out.IOHandler(OUTPUT_DIRECTORY_NAME) 
-simIO.startLog()
+plot_dir = Path("output") / OUTPUT_DIRECTORY_NAME / "plots"
+plot_dir.mkdir(parents=True, exist_ok=True)
 
 ## DEFINE MESH AND LOAD FIELD
 tor_mult_total = FIELD_SCALE_TOR * INPUT_CURR_TOR/1000.
@@ -141,7 +141,7 @@ def plot_Xsection(title, data, filename, phi_toPlot):
         plt.tight_layout()
         #plt.savefig(filename + '_phi={:02.0f}.png'.format(p*180/np.pi),dpi=300)
         plot_name = filename + '_phi={:02.0f}.png'.format(phi_comp*180/np.pi)
-        simIO.saveFig(plot_name)
+        plt.savefig(plot_dir / plot_name, dpi=300)
     plt.close()
 
 

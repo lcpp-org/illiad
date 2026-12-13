@@ -163,6 +163,7 @@ cython_debug/
 
 # Project-local generated outputs and run artifacts
 output/
+/basis/
 *.log
 *.mp4
 *.avi

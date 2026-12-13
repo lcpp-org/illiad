@@ -31,9 +31,7 @@ from misc_scripts.magnetic_footprint import (
     build_magnetic_field,
     make_initial_conditions,
 )
-from illiad.io import IOHandler
 from illiad.plotting import global_plotPorts
-from illiad.utilities.run_config import load_inputs_json, merge_input_params
 
 
 DEFAULT_INPUTS = {
@@ -129,12 +127,12 @@ def arrow_vectors(map_vectors, tangent_strength, mode):
     return directions, reference
 
 
-def plot_quiver(phi, theta, components, map_vectors, params, sim_io, mode):
+def plot_quiver(phi, theta, components, map_vectors, params, plot_dir, mode):
     strength = np.linalg.norm(components, axis=1)
     tangent = np.linalg.norm(components[:, :2], axis=1)
     arrows, reference = arrow_vectors(map_vectors, tangent, mode)
     fig, ax = plt.subplots(figsize=(16, 6))
-    global_plotPorts(ax, sim_io)
+    global_plotPorts(ax)
     q = ax.quiver(
         phi.ravel(), theta.ravel(), arrows[:, 0], arrows[:, 1], strength,
         angles="uv", scale_units="inches",
@@ -163,13 +161,13 @@ def plot_quiver(phi, theta, components, map_vectors, params, sim_io, mode):
     if mode == "magnitude" and reference > 0:
         ax.quiverkey(q, 0.82, 1.20, 1, f"{reference:.3g} T tangent", labelpos="E")
     filename = f"magnetic_wall_quiver_{mode}.png"
-    sim_io.saveFig(filename, dpi=params["DPI"])
+    fig.savefig(plot_dir / filename, dpi=params["DPI"])
     plt.close(fig)
-    return Path(sim_io.plot_dir) / filename
+    return plot_dir / filename
 
 
 def main(input_overrides=None):
-    params = merge_input_params(DEFAULT_INPUTS, input_overrides)
+    params = {**DEFAULT_INPUTS, **(input_overrides or {})}
     validate_inputs(params)
     points, phi, theta = make_initial_conditions(params)
     magnetic_field = build_magnetic_field(params)
@@ -183,8 +181,11 @@ def main(input_overrides=None):
         raise ValueError("Magnetic field contains nonfinite samples.")
     components, map_vectors = project_field(points, field_xyz, params["RMAJOR"])
     (PROJECT_ROOT / "output" / "magnetic_wall_quiver").mkdir(parents=True, exist_ok=True)
-    sim_io = IOHandler(f"magnetic_wall_quiver/{params['ANALYSIS_NAME']}")
-    data_path = Path(sim_io.data_dir) / "magnetic_wall_quiver.npz"
+    run_dir = PROJECT_ROOT / "output" / "magnetic_wall_quiver" / params["ANALYSIS_NAME"]
+    plot_dir = run_dir / "plots"
+    plot_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "data").mkdir(exist_ok=True)
+    data_path = (run_dir / "data") / "magnetic_wall_quiver.npz"
     shape = (*phi.shape, 3)
     np.savez_compressed(
         data_path, phi_wall_deg=phi, theta_deg=theta,
@@ -196,7 +197,7 @@ def main(input_overrides=None):
     )
     modes = ("normalized", "magnitude") if params["ARROW_MODE"] == "both" else (params["ARROW_MODE"],)
     for mode in modes:
-        print(plot_quiver(phi, theta, components, map_vectors, params, sim_io, mode))
+        print(plot_quiver(phi, theta, components, map_vectors, params, plot_dir, mode))
     print(data_path)
 
 
@@ -205,7 +206,7 @@ if __name__ == "__main__":
     parser.add_argument("--inputs-json", help="JSON overrides of DEFAULT_INPUTS.")
     args = parser.parse_args()
     if args.inputs_json:
-        main(load_inputs_json(args.inputs_json, "Wall-quiver inputs"))
+        main(json.loads(Path(args.inputs_json).read_text()))
     else:
         for case in DEFAULT_CASES:
             print(f"Running {case['ANALYSIS_NAME']}", flush=True)

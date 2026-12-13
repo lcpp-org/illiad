@@ -13,17 +13,16 @@ import matplotlib.pyplot as plt
 from functools import partial
 from scipy.optimize import curve_fit, least_squares
 
-import illiad.io as out
+from pathlib import Path
+from illiad._hidra_calibration import horizontal_error_xyz
 from illiad.mesh import Mesh
 from illiad.utilities.coordtrans import RTP_XYZ_JAC
 
 
 def main():
     ## SET UP RUN DIRECTORY (DATA AND PLOTS *WILL* BE OVERWRITTEN IF DIR ALREADY EXISTS!!)
-    simIO = out.IOHandler("BFIELD_VALIDATION_PLOTS_3")
-    simIO.startLog()
-    anlys_dir = 'It486_Ih900_Iv000'
-    simIO.createSubDir(anlys_dir)
+    plot_dir = Path("output") / "BFIELD_VALIDATION_PLOTS_3" / "plots"
+    plot_dir.mkdir(parents=True, exist_ok=True)
 
     plot_name = "bfield_fitting_040126"
     #plot_title = "Fitting only r=0 points:"
@@ -34,13 +33,11 @@ def main():
     ## DEFINE MESH AND LOAD FIELDS
     # Load Toroidal Field Coils
     b_TCoils = Mesh(R0=0.72, a=0.19)
-    b_TCoils.loadCartesianField('input_files/It486_Ih000_Iv000_1p000_1p000.npy', errField=True, att_mult=1.0)
-    b_TCoils.set_nonPer_errField(err_mag=0.0, err_dir=0.0)
+    b_TCoils.loadCartesianField('input_files/It486_Ih000_Iv000_1p000_1p000.npy', att_mult=1.0)
     b_TCoils.att_mult = 1.0
     # Load Helical Field Coils
     b_HCoils = Mesh(R0=0.72, a=0.19)
-    b_HCoils.loadCartesianField('input_files/It000_Ih900_Iv000_1p000_1p000.npy', errField=True, att_mult=1.0)
-    b_HCoils.set_nonPer_errField(err_mag=0.0, err_dir=0.0)
+    b_HCoils.loadCartesianField('input_files/It000_Ih900_Iv000_1p000_1p000.npy', att_mult=1.0)
     b_HCoils.att_mult = 1.0
 
 
@@ -51,11 +48,9 @@ def main():
         phi_radians = (phi_deg+a_phi)*np.pi/180.
         point = np.array([assumed_rad, assumed_theta, phi_radians])
 
-        b_TCoils.set_nonPer_errField(err_mag=errMag, err_dir=errDir)
-        b_HCoils.set_nonPer_errField(err_mag=errMag, err_dir=errDir)
-
         B_xyz = b_TCoils.interpField(point, Cart=False)[0] * torMult
         B_xyz += b_HCoils.interpField(point, Cart=False)[0] * helMult
+        B_xyz += horizontal_error_xyz(errMag, errDir)
 
         B_rtp = RTP_XYZ_JAC(point, B_xyz) # Br, Bpol, Btor
 
@@ -67,9 +62,7 @@ def main():
         b_norm = np.zeros(N)
 
         # manually add the error field as a Cartesian perturbation to the Bfield at each point, to avoid scaling by torMult & helMult
-        xerr_adder = errMag * np.cos(errDir)
-        yerr_adder = -errMag * np.sin(errDir)
-        err_adder = np.array([xerr_adder, yerr_adder, 0.0]).T
+        err_adder = horizontal_error_xyz(errMag, errDir)
 
         for i in range(N):
             phi = independents[i, 1]
@@ -138,9 +131,9 @@ def main():
     ind_measured = measurements[:, :2]
     dep_measured = np.sqrt(measurements[:, 2]**2 + measurements[:, 3]**2 + measurements[:, 4]**2)
 
-    simIO.log.info('sigma_measured: {}'.format(sigma_measured[i_fitpoints]))    ## GET REAL VALUES FOR THE 9cm MEASUREMENTS!:
-    simIO.log.info('ind_measured: {}'.format(ind_measured[i_fitpoints]))
-    simIO.log.info('dep_measured: {}'.format(dep_measured[i_fitpoints]))
+    print('sigma_measured: {}'.format(sigma_measured[i_fitpoints]))    ## GET REAL VALUES FOR THE 9cm MEASUREMENTS!:
+    print('ind_measured: {}'.format(ind_measured[i_fitpoints]))
+    print('dep_measured: {}'.format(dep_measured[i_fitpoints]))
 
     ## FITTING
     ##########
@@ -178,13 +171,13 @@ def main():
     perr = np.sqrt(np.diag(pcov))   
     condition_num = np.linalg.cond(pcov)
 
-    simIO.log.info('\n** RESULTS ** :')
-    simIO.log.info('calc_errMag: {}'.format(calc_errMag))
-    simIO.log.info('calc_errDir: {}'.format(calc_errDir_deg))
-    simIO.log.info('calc_torMult: {}'.format(calc_torMult))
-    simIO.log.info('calc_helMult: {}'.format(calc_helMult))
-    simIO.log.info('perr: {}'.format(perr))
-    simIO.log.info('condition_num: {}'.format(condition_num))
+    print('\n** RESULTS ** :')
+    print('calc_errMag: {}'.format(calc_errMag))
+    print('calc_errDir: {}'.format(calc_errDir_deg))
+    print('calc_torMult: {}'.format(calc_torMult))
+    print('calc_helMult: {}'.format(calc_helMult))
+    print('perr: {}'.format(perr))
+    print('condition_num: {}'.format(condition_num))
 
     resultString = f'{calc_errMag=:.4e}[Tesla], {calc_errDir_deg=:.3f}[deg], {calc_torMult=:.4f}, {calc_helMult=:.4f}\n{perr=}'
 
@@ -297,7 +290,7 @@ def main():
 
     plt.subplots_adjust(wspace=0.3, hspace=0.15)
     #plt.tight_layout()
-    simIO.saveFig(plot_name)"""
+    plt.savefig(plot_dir / (plot_name), dpi=300)"""
 
 
     ### ARTICLE PLOT 1 ###
@@ -382,7 +375,7 @@ def main():
                   facecolor='white', edgecolor='0.75',
                   borderpad=0.35, labelspacing=0.35,
                   handlelength=2.4, handletextpad=0.8)
-    simIO.saveFig('solo_' + plot_name + '_r0.png', dpi=400)
+    plt.savefig(plot_dir / ('solo_' + plot_name + '_r0.png'), dpi=400)
 
 
 
@@ -409,7 +402,7 @@ def main():
     axSolo.set_xlim(0, 360)
     axSolo.set_xticks(np.arange(0, 361, 90))
     plt.tight_layout()
-    simIO.saveFig('solo_' + plot_name + '_lf.png', dpi=400)
+    plt.savefig(plot_dir / ('solo_' + plot_name + '_lf.png'), dpi=400)
     
     '''UNUSED FUNCTIONS
     def return_Btor(independents, errMag=0.0, errDir=0.0, torMult=1.0, helMult=1.0):

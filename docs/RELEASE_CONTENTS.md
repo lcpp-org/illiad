@@ -8,23 +8,23 @@ Python package. Release artifacts are narrower than the research working tree.
 The wheel contains:
 
 - The `illiad` package, including `illiad.cli`, `illiad.flux`, `illiad.mesh`,
-  `illiad.sol`, and the Poincare, Boris, collision, IO, particle, utility, and
-  plotting modules.
-- `fastplotlib_tests` standalone viewer modules.
-- Distribution metadata, dependencies, the GPL-3.0-only license, and ten
-  command entry points:
-  `illiad-fieldsolver`, `illiad-poincare`, `illiad-flux-calc`,
-  `illiad-flux-grad`, `illiad-sol-trace`, `illiad-sol-regularize`,
-  `illiad-sol-density`, `illiad-sol-potential`, and `illiad-boris`.
+  `illiad.sol`, `illiad.workflows`, and the Poincare, Boris, collision, particle,
+  utility and plotting modules, and `illiad.visualization` for trajectory
+  playback and export.
+- Distribution metadata, dependencies, the GPL-3.0-only license and four
+  console commands, `illiad-fieldsolver`, `illiad-poincare`,
+  `illiad-flux-profile` and `illiad-boris`.
 
-`illiad-sol-density` and `illiad-sol-potential` use the package-native
-`SOLDensity` and `SOLPotential` implementations. Their shared geometry and
-attenuation helpers live in `illiad.sol.stitching`; the installed commands do
-not depend on `misc_scripts`.
+`illiad-boris` runs the Warp selected-surface emitter workflow from
+`illiad.workflows.transport` using completed v2 stages. Production field
+arrays and run directories are supplied separately.
+The core installation produces static workflow figures with Matplotlib on
+headless systems. The fastplotlib viewer and FFmpeg export use optional extras.
 
-Root launchers, example JSON files, documentation sources, and reference input
-files are source-distribution resources; callers should not assume they are
-runtime files beside an installed wheel.
+The source distribution provides the example JSON files, documentation sources,
+and reference inputs. For an installed wheel, supply the templates and coil
+geometry from the source distribution to run `illiad-fieldsolver`. Installation
+does not run basis generation.
 
 ## Source Distribution
 
@@ -32,30 +32,22 @@ The source archive includes:
 
 - `README.md`, `CHANGELOG.md`, `LICENSE`, `pyproject.toml`, `MANIFEST.in`, and
   Markdown files under `docs/`.
-- Root launchers:
-  `runFieldsolver.py`, `runPoincare.py`, `runFluxCalc.py`, `runFluxGrad.py`,
-  `runSOLTrace.py`, `runSOLRegularize.py`, `runSOLConnectionLength.py`,
-  `runSOLDensity.py`, `runSOLPotential.py`, and `runBoris.py`.
-- Complete tracked JSON templates under `input_files/`:
-  `fieldsolver_inputs.example.json`, `poincare_inputs.example.json`,
-  `flux_calc_inputs.example.json`, `flux_grad_inputs.example.json`,
-  `sol_trace_inputs.example.json`, `sol_regularize_inputs.example.json`,
-  `sol_connection_length_inputs.example.json`,
-  `sol_density_inputs.example.json`, `sol_potential_inputs.example.json`,
-  `boris_inputs.example.json`, and `animation_inputs.example.json`.
-- Python sources under `illiad/` and `fastplotlib_tests/`.
+- The three stage inputs, production and smoke `v2_fieldsolver*.example.json`
+  inputs, the alternate nested magnetic
+  input `poincare_inputs.example.json`.
+- Python sources under `illiad/` and the playback and movie example
+  `examples/animate_ions.py`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
 
-SOL tracing, regularization, and profile construction are implemented by
-`SOLTracer`, `SOLRegularizer`, `SOLDensity`, and `SOLPotential` under
-`illiad.sol`.
+The wheel also contains the Biot–Savart solver and SOL numerical utilities.
 
 ## Excluded Content
 
 - The complete `misc_scripts/` research-script directory.
+- Retired `fastplotlib_tests` prototypes and their JSON and argument files.
 - Local working JSON files under `input_files/`; only `*.example.json`
   templates are included.
-- Generated analysis products under `output/`.
+- Generated analysis products under `output/` and basis pairs under `basis/`.
 - Python/test caches, virtual environments, editor state, installers, object
   files, and cluster job/output files.
 - Large generated scientific arrays such as `.npy`, `.npz`, `.h5`, and
@@ -73,3 +65,9 @@ a documented download step.
 
 A scientific result should retain the ILLIAD version, configuration inputs,
 dependency environment, and provenance for separately distributed data.
+Authoritative attribution and redistribution provenance for the tracked
+`coils.wega_with_VFCoils` geometry are outstanding release-preparation items.
+
+Update the package version from `1.1.0` to `2.0.0` as part of
+[#34](https://github.com/lcpp-org/illiad/issues/34) before tagging and publishing
+the v2.0.0 release.
