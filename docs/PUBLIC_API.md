@@ -268,7 +268,7 @@ when you supply `output`.
 from illiad.stages import StagePaths
 from illiad.visualization import animate_ions
 
-run = StagePaths("EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "trace-001")
+run = StagePaths("EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "typ-001")
 animate_ions(run, particle_ids=[0, 4, 12], color="energy")
 animate_ions(run, frame=8, resolution=(1920, 1080), output="IonTracePreview.png")
 animate_ions(run, history="path", frame_stride=2, fps=60, output="IonTraceAnim.mp4")
