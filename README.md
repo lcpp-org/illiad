@@ -1,3 +1,59 @@
+# ILLIAD
+
+> **Development status · v2.0 alpha (`v2.0.0-alpha.1`).** ILLIAD is undergoing
+> verification, validation and documentation improvements in preparation for a
+> Journal of Open Source Software (JOSS) submission.
+
+**ILLIAD** (**IL**linois **L**agrangian **I**on **A**dvection and **D**eposition) is
+a Python framework for modeling magnetic topology, trace impurity-ion transport
+and wall deposition in stellarator plasmas and their scrape-off layer (SOL).
+
+The code was developed for lithium evaporation experiments in the HIDRA
+stellarator at the University of Illinois Urbana-Champaign. ILLIAD connects
+reconstructed HIDRA fields to kinetic particle tracing so wall-deposition
+patterns can be compared with magnetic topology, background-plasma models,
+and lithium ion dynamics.
+
+[Installation](#requirements-and-installation) · [Quick start](#quick-start) · [GitHub Issues](https://github.com/lcpp-org/illiad/issues)
+
+<details>
+
+<summary><strong>Architecture and capabilities</strong></summary>
+
+Native NVIDIA Warp kernels run Biot–Savart field solving, SOL field-line
+tracing, Boris ion pushing, collisions and particle plane-crossing
+accumulation on CPU or NVIDIA CUDA devices. Adaptive Poincaré integration
+and flux-profile reconstruction and interpolation use NumPy and SciPy on
+the CPU. See the [public API](docs/PUBLIC_API.md) and [changelog](CHANGELOG.md)
+for the release interfaces and history. The
+[`pytorch-pre-warp` tag](https://github.com/lcpp-org/illiad/tree/pytorch-pre-warp)
+preserves the historical PyTorch implementation.
+
+### Capabilities
+
+- Reconstruct HIDRA vacuum magnetic fields from coil geometry with
+  Biot-Savart integration and fitted field corrections.
+- Trace field lines, generate Poincaré sections, identify the last closed flux
+  surface (LCFS), and diagnose low-order island chains from measured
+  rotational transform.
+- Integrate toroidal flux and interpolate normalized interior profiles with
+  independent 2-D or periodically wrapped local 3-D RBF fits. Reconstruct
+  straight-line magnetic coordinates on closed surfaces with
+  `FLUX.STRAIGHT_ANGLE`.
+- Trace open SOL field lines with the Python API in `illiad.sol.tracer` and
+  regularize saved crossings onto the scalar-field mesh with
+  `illiad.sol.regularizer`.
+- Generate a Cartesian electric field from either a newly interpolated flux
+  profile or an existing regular scalar field.
+- Advance a selected test-ion species with a Boris-Buneman full-orbit pusher, optional
+  ion-neutral and ion-ion collisions, wall termination, trace capture, and
+  deposition diagnostics. Set `PLANE_CROSSINGS.PHI_DEG` in the transport
+  input to save time-binned, directional particle crossing histograms.
+- Inspect completed ion trajectories interactively or export PNG and MP4 with
+  the optional fastplotlib viewer. The source checkout includes scripts for
+  visualizing [straight-angle grids](misc_scripts/plot_straight_angle_wireframe_3d.py)
+  and [particle plane crossings](misc_scripts/animate_plane_crossings.py).
+
 ```
     ----------------------------------------------------
     |  ██╗██╗    ██╗    ██╗ █████╗ ██████╗             |
@@ -10,47 +66,11 @@
     ----------------------------------------------------
 ```
 
-# ILLIAD
+</details>
 
-**ILLIAD** ( **IL**linois **L**agrangian **I**on **A**dvection and **D**eposition) is a Python
-modeling framework for reconstructing three-dimensional magnetic and
-electrostatic fields and simulating trace impurity-ion transport through the
-scrape-off layer (SOL).
+<details>
 
-The code was developed for lithium evaporation experiments in the HIDRA
-stellarator at the University of Illinois Urbana-Champaign. ILLIAD connects
-reconstructed HIDRA fields to kinetic particle tracing so wall-deposition
-patterns can be compared with magnetic topology, background-plasma models,
-and lithium ion dynamics.
-
-## Release Status
-
-This branch prepares the v2.0/JOSS release. The package metadata currently
-reports version 1.1.0. See [the public API](docs/PUBLIC_API.md) for the
-supported commands on this branch and [the changelog](CHANGELOG.md) for
-earlier releases.
-
-## Features
-
-- Reconstruct HIDRA vacuum magnetic fields from coil geometry with
-  Biot-Savart integration and fitted field corrections.
-- Trace field lines, generate Poincare sections, identify the last closed flux
-  surface (LCFS), and diagnose low-order island chains from measured
-  rotational transform.
-- Integrate toroidal flux and interpolate normalized interior profiles with
-  independent 2-D or periodically wrapped local 3-D RBF fits.
-- Trace open SOL field lines on CPU or CUDA with the Warp
-  functions in `illiad.sol.tracer`, retaining compact plane-sorted crossing data, and regularize
-  saved crossings onto the package-standard scalar-field mesh.
-- Generate a Cartesian electric field from either a newly interpolated flux
-  profile or an existing regular scalar field.
-- Advance a selected test-ion species with a Boris-Buneman full-orbit pusher, optional
-  ion-neutral and ion-ion collisions, wall termination, trace capture, and
-  deposition diagnostics.
-- Inspect completed ion trajectories interactively or export PNG and MP4 with
-  the optional fastplotlib viewer.
-
-## Repository Layout
+<summary><strong>Repository layout</strong></summary>
 
 - `illiad/cli/`: adapters behind the installed commands.
 - `illiad/sol/`: numerical routines for SOL tracing, connection-length regularization,
@@ -61,7 +81,6 @@ earlier releases.
 - `illiad/`: Poincare, Boris, collision, particle, and plotting code.
 - `misc_scripts/`: source-only research and plotting scripts. They are not
   installed and are not public API.
-
 - `input_files/*.example.json`: tracked configuration templates.
 - `input_files/`: tracked reference inputs plus ignored local JSON overrides
   and generated scientific data.
@@ -71,18 +90,26 @@ earlier releases.
 Release artifact contents are summarized in
 [`docs/RELEASE_CONTENTS.md`](docs/RELEASE_CONTENTS.md).
 
-## Requirements and Installation
+</details>
 
-Use an existing Python interpreter version 3.11 or newer. The CPU CI matrix
-targets Python 3.11 and 3.14 on Linux and Windows. The standard Warp wheel
-supports CPU execution and generally needs no separate CUDA Toolkit. CUDA
-execution requires a supported NVIDIA GPU and a compatible driver. See the
-[Warp installation guide](https://nvidia.github.io/warp/stable/user_guide/installation.html).
+<a name="requirements-and-installation"></a>
+
+<details>
+
+<summary><strong>Requirements and installation</strong></summary>
+
+Use Python 3.11 or newer. The CPU CI matrix targets Python 3.11 and 3.14 on
+Linux and Windows. A standard installation brings in NumPy, SciPy,
+Matplotlib, tqdm and `warp-lang>=1.20`. CPU execution needs no GPU or CUDA
+Toolkit.
+
+Clone the current `main` branch or use `--branch v2.0.0-alpha.1` once the
+alpha tag is available. Keep the checkout to run the bundled inputs.
 
 ### Linux / WSL
 
 ```bash
-git clone --branch feature/warp https://github.com/lcpp-org/illiad.git
+git clone --branch main https://github.com/lcpp-org/illiad.git
 cd illiad
 python3 -m venv .venv
 source .venv/bin/activate
@@ -92,7 +119,7 @@ python -m pip install .
 ### Native Windows (PowerShell)
 
 ```powershell
-git clone --branch feature/warp https://github.com/lcpp-org/illiad.git
+git clone --branch main https://github.com/lcpp-org/illiad.git
 cd illiad
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -109,6 +136,23 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process
 
 You can also run the virtual environment's Python directly without activation,
 for example `.\.venv\Scripts\python.exe -m pip install .`.
+
+### NVIDIA GPU
+
+Use the same installation with a supported NVIDIA GPU and a compatible driver.
+The default Warp 1.20 PyPI wheels for Linux and Windows x86-64 require a
+Turing-class GPU or newer and an R580-series driver or newer for CUDA. For
+CUDA 12 compatibility and other platforms, consult the
+[Warp installation guide](https://nvidia.github.io/warp/v1.20/user_guide/installation.html).
+With the environment active, verify that Warp sees a CUDA device.
+
+```bash
+nvidia-smi
+python -c "import warp as wp; print(wp.get_devices())"
+```
+
+Warp workflows use the available default device. To run them on CPU on a
+CUDA-equipped host, set `CUDA_VISIBLE_DEVICES=-1` before starting the commands.
 
 ### Illinois Campus Cluster
 
@@ -184,10 +228,30 @@ See the [contributor guide](CONTRIBUTING.md#running-the-tests) for testing a
 standard installation outside the checkout. For scientific calculations, use
 the [input templates](input_files/) and [analysis workflow examples](#analysis-workflow).
 
-## Commands
+</details>
 
-Installing ILLIAD provides the following `illiad-*` commands. Each accepts
-nested JSON inputs.
+<a name="quick-start"></a>
+
+<details>
+
+<summary><strong>Quick start</strong></summary>
+
+Run the existing CPU smoke input from the root of a fresh source checkout or
+an extracted source distribution. On Linux or WSL, the following command
+forces CPU execution. In PowerShell, set `$env:CUDA_VISIBLE_DEVICES = "-1"`,
+then run the same `illiad-fieldsolver` command.
+
+```bash
+CUDA_VISIBLE_DEVICES=-1 illiad-fieldsolver --inputs input_files/v2_fieldsolver_smoke.example.json
+```
+
+The smoke input generates three small NPY basis arrays and matching provenance
+sidecars under `basis/hidra_smoke/`. The solver protects existing files.
+
+The following four commands run the configured HIDRA example from coil
+geometry through ion transport. The first command generates the production
+bases in `basis/hidra/` used by the subsequent commands. These inputs can
+require substantial compute time and memory, particularly on CPU.
 
 ```bash
 illiad-fieldsolver --inputs input_files/v2_fieldsolver.example.json
@@ -196,10 +260,9 @@ illiad-flux-profile --inputs input_files/v2_flux_profile.example.json
 illiad-boris --inputs input_files/v2_ion_transport.example.json
 ```
 
-Run this sequence from a source checkout or an extracted source distribution.
-Installation provides the commands. The source distribution provides the
-coil geometry and templates. Before
-customizing a template, copy it to the same directory without `.example`:
+Installation provides the commands. The source checkout or distribution supplies
+the coil geometry and templates. Before customizing a template, copy it to the
+same directory without `.example`.
 
 ```bash
 cp input_files/v2_magnetic.example.json input_files/poincare_inputs.json
@@ -236,27 +299,25 @@ public imports.
 To query the assembled magnetic field in Python before running Poincaré
 analysis, see the [field interrogation example](docs/PUBLIC_API.md#magnetic-field-interrogation).
 
-## Analysis Workflow
+</details>
+
+<a name="analysis-workflow"></a>
+
+<details>
+
+<summary><strong>Analysis workflow</strong></summary>
 
 ### Prepare magnetic basis fields
 
 `illiad-fieldsolver` generates separate toroidal, helical, and vertical HIDRA
 reference fields at +1000 A from `input_files/coils.wega_with_VFCoils`. The
 production template writes three NPY arrays and their matching JSON sidecars
-to `basis/hidra/`. Run it once and reuse those files across analyses. Use the
-smoke template to check an installation using a smaller grid.
-
-```bash
-illiad-fieldsolver input_files/v2_fieldsolver_smoke.example.json
-```
-
-The smoke template writes to `basis/hidra_smoke/`. Its resolution is suitable
-for checking the workflow. The solver refuses to replace any existing NPY
-or JSON output. Keep both files immutable once an analysis uses them. See the
+to `basis/hidra/`. Run it once and reuse those files across analyses.
+Keep both files immutable once an analysis uses them. See the
 [field generation contract](docs/IO_ARCHITECTURE.md#magnetic-basis-generation)
 for signed currents, clockwise coil offsets, mesh conventions and provenance.
 
-### 1. Trace Poincare surfaces
+### 1. Trace Poincaré surfaces
 
 The example uses the three production references in `basis/hidra/`, with zero
 vertical operating current. Copy the example before changing run-specific
@@ -356,7 +417,7 @@ definitions, tracking times and output arrays.
 from illiad.stages import StagePaths
 from illiad.visualization import animate_ions
 
-run = StagePaths("EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "trace-001")
+run = StagePaths("EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "typ-001")
 animate_ions(run)
 animate_ions(run, history="path", frame_stride=2, fps=60,
              resolution=(1920, 1080), output="IonTraceAnim.mp4")
@@ -380,14 +441,18 @@ Use `--deposition` to enable it explicitly or `--no-deposition` to hide
 markers after impact. Run it with ILLIAD and the viewer extra installed.
 
 ```bash
-python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID
-python misc_scripts/animate_ions.py MAGNETIC_ID PROFILE_ID TRANSPORT_ID --output IonTraceAnim.mp4
+python misc_scripts/animate_ions.py EXAMPLE_BFIELD EXAMPLE_PROFILE typ-001
+python misc_scripts/animate_ions.py EXAMPLE_BFIELD EXAMPLE_PROFILE typ-001 --output IonTraceAnim.mp4
 ```
 
 The default playback rate is 60 FPS. MP4 export defaults to 3840 × 2160 at
 120 FPS and also requires the export extra. Use `--help` for overrides.
 
-## Outputs and Reproducibility
+</details>
+
+<details>
+
+<summary><strong>Outputs and reproducibility</strong></summary>
 
 Each v2 stage has its own `manifest.json`, `data/`, `plots/` and `logs/`.
 Summary figures are saved directly in `plots/`. The magnetic stage groups
@@ -407,12 +472,44 @@ filenames. Use `--rerun` to archive and replace an existing leaf stage.
 Retain the input JSON, package version, dependency environment and provenance
 of separately distributed fields with each scientific result.
 
-## Contributing and Support
+</details>
 
-Bug reports, enhancement requests, and support questions are welcome through
-[GitHub Issues](https://github.com/lcpp-org/illiad/issues). See
-[CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow and guidance
-on pull requests.
+<details>
+
+<summary><strong>Known limitations</strong></summary>
+
+- Test ions move through prescribed fields and background plasma. Density and
+  potential come from a reconstructed or supplied profile, and the collision
+  modules use prescribed stationary neutral and Maxwellian ion backgrounds.
+  Transport does not evolve the plasma or feed ion losses back into it.
+- The downstream workflows use HIDRA's circular toroidal wall and five-period
+  magnetic-basis convention. Wall impacts and port overlays use this
+  idealized vessel model. The port outlines are visualization aids.
+- Scientific verification and validation continue during the alpha. See the
+  [release contents](docs/RELEASE_CONTENTS.md#data-policy) for the status of
+  bundled research inputs.
+
+</details>
+
+<details>
+
+<summary><strong>Contributing and support</strong></summary>
+
+We invite external researchers to run the examples, try their own inputs and
+report results, bugs or documentation gaps. Include the ILLIAD version,
+platform, Warp device and a minimal reproducer when possible.
+[GitHub Issues](https://github.com/lcpp-org/illiad/issues)
+
+See the [contributor guide](CONTRIBUTING.md) for the contribution workflow and pull request guidance.
+
+</details>
+
+## Citation
+
+For the original HIDRA application, cite Gula et al. (2026),
+*Kinetic modeling of lithium impurity transport in the HIDRA stellarator
+during controlled lithium evaporation*, Nuclear Fusion 66, 126035.
+[Article](https://doi.org/10.1088/1741-4326/aea4c5)
 
 ## License
 

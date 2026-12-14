@@ -3,10 +3,29 @@
 Notable changes to ILLIAD are recorded here. The project follows Semantic
 Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
-## [Unreleased]
+## [2.0.0-alpha.1]
+
+First Warp-based public alpha (`2.0.0a1` in Python package metadata).
+
+### Warp migration
+
+- Use native Warp kernels on CPU and NVIDIA CUDA for Biot–Savart field
+  generation, SOL tracing, magnetic-field sampling, Boris transport and
+  ion-neutral and ion-ion collisions. Remove the PyTorch runtime dependency.
+- Keep adaptive Poincaré integration on CPU and use SciPy radial basis
+  functions for profile interpolation.
+- Publish four v2 commands for magnetic basis generation, Poincaré analysis,
+  flux profiles and ion transport. SOL connection-length tracing and
+  regularization are available through Python.
 
 ### Added
 
+- Reconstruct straight-line magnetic coordinates on closed flux surfaces,
+  with static wireframe plots, an interactive viewer from the source checkout,
+  and straight-angle sampling for ion launches.
+- Accumulate optional, time-resolved directional particle plane-crossing
+  histograms during transport. Plot and animate saved histograms with
+  source-checkout scripts.
 - Add `illiad.visualization.animate_ions` for interactive ion trajectory
   playback, selected-frame PNGs and exact-resolution H.264 MP4 export from
   completed transport runs using fastplotlib.
@@ -36,7 +55,7 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 ### Changed
 
 - Reduce parallel CPU Poincaré tracing memory by sharing the assembled field
-  through read-only NumPy mappings and deferring PyTorch imports.
+  through read-only NumPy mappings.
 - Consolidate static diagnostics around figure-returning Matplotlib plotters
   and a scoped scientific style. Workflows retain the existing PNG locations.
   Interpolation debug mode logs the selected profile's saved plot path.
