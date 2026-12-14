@@ -315,14 +315,15 @@ def poincare_figure(radtheta_pts, phi_deg, minor_radius):
 
 
 @mpl.rc_context(SCIENTIFIC_STYLE)
-def connection_length_figure(radii, lengths, detected, launch_phi_deg):
+def connection_length_figure(radii, lengths, detected, launch_phi_deg, *, turns=False):
     """Mark the detected LCFS on the connection-length diagnostic."""
     fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
     ax.plot(radii, lengths, "-o", color=BLUE)
     ax.plot(radii[detected], lengths[detected], "^", color=ORANGE, markersize=7,
             label=f"Detected LCFS index {detected}")
-    ax.set(title=f"Connection lengths · launch φ {launch_phi_deg:g}°",
-           xlabel="Launch minor radius [m]", ylabel="Connection length [m]", yscale="log")
+    title = "Toroidal turns" if turns else "Connection lengths"
+    ax.set(title=f"{title} · launch φ {launch_phi_deg:g}°", xlabel="Launch minor radius [m]",
+           ylabel="Toroidal turns" if turns else "Connection length [m]", yscale="log")
     ax.grid(True, which="both")
     ax.legend()
     return fig

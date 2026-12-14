@@ -146,7 +146,11 @@ EFFECTIVE_MAGNETIC = {
 POINCARE = {
     "MAGNETIC": MAGNETIC,
     "INTEGRATION": {
+        "TRACE_METHOD": (choices("cartesian", "toroidal_angle"), OMIT),
         "SOLVER": (choices("LSODA", "RK45", "RK23", "DOP853", "Radau", "BDF"), "LSODA"),
+        "MAX_STEP_M": (nullable(positive), OMIT),
+        "TRACE_BLOCK_SPINS": (index, OMIT),
+        "MAX_STEP_RAD": (nullable(positive), OMIT),
         "RTOL": (positive, 2.49e-12), "ATOL": (positive, 1e-8),
         "SPINS": (count, 600), "NTHREADS": (integer, -1), "DOUBLE_LINE": (boolean, False),
     },
