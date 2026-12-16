@@ -4,7 +4,9 @@ Describe what changed and why.
 
 ## Related issue
 
-Link an issue if applicable (for example, `Closes #123`), or write "None".
+For substantive changes, reference an existing issue. Use `Closes #123` if
+this PR fully resolves it or `Refs #123` if work remains. For minor
+corrections that do not warrant an issue, write "None".
 
 ## Testing / verification
 
@@ -18,6 +20,6 @@ or output formats, if applicable. Otherwise, write "Not applicable".
 
 ## Checklist
 
-- [ ] The change is focused and targets the appropriate base branch.
+- [ ] The change is focused and targets the intended branch (normally `main`).
 - [ ] Relevant verification and its limitations are described above.
 - [ ] Documentation/examples and regression tests are updated where appropriate.

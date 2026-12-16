@@ -5,32 +5,30 @@ are welcome. Use [GitHub Issues](https://github.com/lcpp-org/illiad/issues)
 to report bugs, request enhancements, or seek support. Check existing issues
 first. For bugs, include steps to reproduce, expected and actual behavior,
 the ILLIAD version or commit, relevant environment details, and a small input
-example or error log when possible. For larger changes, opening an issue
-first can help agree on scope; an issue is not required for every small fix.
+example or error log when possible.
+
+Before making a substantive change, open an issue or reference an existing
+one. Discuss the scope of significant changes there before starting work.
+Minor corrections such as typos can skip the issue.
 
 ## Branches and release scope
 
-- `main` is for stable releases. Base fixes intended for the current stable
-  release on `main`.
-- `release/2.0` is for development of the v2.0.0 JOSS release. Base changes
-  intended for that release on `release/2.0`.
-- Use short-lived feature or fix branches, such as `fix/particle-output` or
-  `docs/example-inputs`, and target their base branch when opening a pull request.
+`main` is the primary development branch and integrates the Warp implementation.
+Create a short-lived branch from the latest `main`. Common names include
+`feature/particle-source`, `fix/particle-output`, `docs/example-inputs`,
+`test/gyro-orbit`, `refactor/plotting`, and `experiment/field-interpolation`.
+These are conventions, not requirements.
 
-Version 2.0 intentionally breaks v1.x interfaces to provide a clean foundation;
-maintaining legacy v1.x compatibility is not a requirement for v2 contributions.
-The existing [public API documentation](docs/PUBLIC_API.md) describes v1.1 and its
-1.x compatibility policy, which still applies to fixes for that series.
-
-The [v2.0 I/O specification](docs/IO_ARCHITECTURE.md) defines the planned
-directory hierarchy, nested configurations, inheritance and manifests.
-The initial JOSS release scope applies to `release/2.0`. The `feature/warp`
-branch uses Warp for field generation, transport, and SOL tracing.
+Version 2.0 intentionally breaks v1.x interfaces. The
+[public API documentation](docs/PUBLIC_API.md) describes v2 and retains the
+1.x compatibility policy for fixes to that series. See the
+[v2.0 I/O specification](docs/IO_ARCHITECTURE.md) for nested configurations,
+stage directories, and manifests.
 
 ## Making a pull request
 
-1. Fork the repository if you do not have write access, clone your fork, and
-   create a feature or fix branch from the appropriate base above. Follow the
+1. If you lack write access, fork the repository, clone your fork, and create
+   your branch from the upstream repository's latest `main`. Follow the
    [README installation instructions](README.md#requirements-and-installation)
    to set up a development environment when needed.
 2. Keep changes focused on one problem. Update relevant documentation and
@@ -39,42 +37,59 @@ branch uses Warp for field generation, transport, and SOL tracing.
    Small reproducible examples and manual checks are useful; explain missing
    data, hardware, or other limits that prevented verification. For
    documentation changes, check links and run `git diff --check`.
-4. Push your branch to GitHub and open a pull request against the chosen base.
-   Use the template to explain the change, link any related issue, and report
-   verification. Draft pull requests are welcome for early feedback.
+4. Push your branch to your fork or the shared repository and open a pull
+   request against `main` in `lcpp-org/illiad`. Use the template to explain the
+   change and report verification. Draft pull requests are welcome for early
+   feedback.
+
+Several pull requests can address one issue. Use `Refs #123` while work
+remains and `Closes #123` in the pull request that fully resolves it. For a
+minor correction without an issue, write "None".
+
+Labels categorize issues and pull requests, sub-issues break larger tasks
+into smaller ones, and milestones group work by intended release.
 
 ## Running the tests
 
 Follow the [README installation procedure](README.md#requirements-and-installation)
-with the `test` extra. CPU CI covers Python 3.11 and 3.14 on Linux and Windows.
-For development directly from the checkout, you can install the test extra
-in editable mode with `python -m pip install -e ".[test]"`. Use the ordinary
-installation when checking the installed package as CI does.
+using Python 3.11 or newer. The standard installation includes Warp. For
+development, use `python -m pip install -e ".[test]"`
+and run `python -m pytest` from the repository root.
 
-Run the tests from outside the checkout with the virtual environment active.
+CPU CI tests the installed package on Linux and Windows with Python 3.11
+and 3.14. To reproduce its checks in Bash, start at the repository root
+with a fresh virtual environment active. The subshell runs pytest outside
+the checkout.
 
 ```bash
-source_checkout="$PWD"
-cd "$(mktemp -d)"
-MPLBACKEND=Agg python -I -m pytest "$source_checkout/tests"
+python -m pip install ".[test]"
+python -m pip check
+(
+  source_checkout="$PWD"
+  test_dir="$(mktemp -d)" || exit 1
+  cd "$test_dir" || exit 1
+  CUDA_VISIBLE_DEVICES="-1" MPLBACKEND=Agg python -I -m pytest "$source_checkout/tests"
+)
 ```
 
 Put each tested capability in a `tests/test_<topic>.py` module and name test
 functions `test_*`. Use small synthetic inputs, local fixtures for repeated
 setup and explicit tolerances with units or a discretization rationale.
-The initial suite covers installed imports, CLI help and a circular current
-loop. Add modules as verification cases become available for field generation
-and interpolation, field lines and Poincaré analysis, flux and gradients, Boris
-integration, collisions, configuration and manifests, and end-to-end workflows.
+
+The suite checks package imports, CLI behavior, configuration, stage paths,
+manifests, and plotting. Numerical cases include a circular current loop,
+magnetic field interpolation, Poincaré crossings, flux reconstruction,
+Boris orbits, collisions, and a radial SOL profile. Workflow tests exercise
+field generation, Poincaré tracing, flux profiles, and ion transport.
 
 ## Scientific changes
 
-Describe the units, coordinate conventions, assumptions, and expected
+Describe the units, coordinate conventions, physical assumptions, and expected
 numerical effects of scientific code changes. Validate against an analytical
 case, trusted reference, or previous result where appropriate, explaining
 tolerances and intentional differences. Add a focused regression test when
 practical, especially for numerical bug fixes. Report relevant solver settings,
-random seeds, and CPU/GPU environment so others can reproduce the check;
+random seeds, and CPU/GPU environment so others can reproduce the check.
 CPU-only checks do not establish GPU behavior.
 
 Keep large generated data and run outputs out of pull requests. Provide small
@@ -83,10 +98,23 @@ with the [data policy](docs/RELEASE_CONTENTS.md#data-policy).
 
 ## Review and merge
 
-A maintainer reviews the scope, clarity, scientific reasoning, and reported
-verification, and may ask for revisions or additional evidence. Once concerns
-are resolved, a maintainer merges the pull request into the appropriate branch.
-The release branch is integrated into `main` when the release is ready.
-There is no prescribed number of reviewers or required merge style in this
-workflow. Automated CI checks and branch protection are not prerequisites
-established by this guide; include your verification results in the pull request.
+Changes to protected branches normally go through pull requests. The
+maintainer evaluates the scope, clarity, scientific reasoning, and reported
+verification and may request revisions or additional evidence. Independent
+approval is optional. All required CI checks must pass before merging.
+
+The maintainer squash-merges each pull request into a single commit.
+GitHub automatically deletes eligible working branches after merge.
+
+## Releases and versioning
+
+Merging into `main` does not create a release. Each release identifies a
+tagged commit and has release notes. ILLIAD follows Semantic Versioning
+(`MAJOR.MINOR.PATCH`) for its public API. Increment the major version for
+incompatible changes, minor for backward-compatible features, and patch for
+backward-compatible fixes. Prereleases may be alphas, betas, or release
+candidates.
+
+Explicitly document changes affecting scientific results, numerical methods,
+configuration compatibility, or output formats in the pull request and
+release notes.
