@@ -1,0 +1,34 @@
+{
+    "MAGNETIC_INPUT": "input_files/v2_magnetic_solverTest.json",
+    "SOL_RUN": "direct_181x360_rk4_001_500_morePhi",
+    "TRACE_METHOD": "direct_grid",
+    "DEVICE": "cuda",
+
+    "LCFS_INDEX": 16,
+    "LCFS_CLEARANCE_M": 0.0,
+    "LCFS_SPLINE_SMOOTHING": 0.001,
+    "LCFS_BOUNDARY_POINTS": 1000,
+    "LCFS_METRICS": true,
+
+    "SEED_PHI_DEG": [306, 324, 342, 360, 18],
+    "N_RHO": 181,
+    "N_THETA": 360,
+    "RHO_MIN": 0.0,
+    "RHO_MAX": 0.19,
+
+    "SPINS": 500,
+    "STEP_RAD": 0.001,
+    "INTEGRATOR": "rk4",
+    "WALL_BISECTION_STEPS": 24,
+    "BATCH_SIZE": 65536,
+    "STEP_CHUNK_SIZE": 256,
+
+    "GENERATE_PLOTS": true,
+    "COLOR_SCALE": "log",
+    "COLORMAP": "afmhot",
+    "N_LEVELS": 50,
+    "VMIN": 0.01,
+    "VMAX": null,
+    "DPI": 180,
+    "PHYSICAL_PHI_OFFSET_DEG": 198
+}

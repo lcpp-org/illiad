@@ -303,7 +303,7 @@ def poincare_figure(radtheta_pts, phi_deg, minor_radius):
     fig, ax = plt.subplots(figsize=(6, 6), layout="constrained")
     palette = colormaps["viridis"]
     hits = sum(np.count_nonzero(np.isfinite(theta)) for theta, _ in radtheta_pts)
-    size = 8 if hits < 400 else 2
+    size = 6 if hits < 400 else 1
     for index, (theta, radius) in enumerate(radtheta_pts):
         color = palette(0.12 + 0.73 * index / max(1, len(radtheta_pts) - 1))
         ax.scatter(*_section_xy(theta, radius), color=color, s=size, linewidths=0, rasterized=True)

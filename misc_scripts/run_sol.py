@@ -3,12 +3,13 @@ import inspect
 import json
 import logging
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 
 from illiad.config import resolve_config
 from illiad.manifest import read_manifest
-from illiad.sol import tracer, crossings
+from illiad.sol import tracer, crossings, direct_grid, direct_plots
 
 
 def make_writer(data_dir, n_planes, major_radius):
@@ -31,7 +32,8 @@ def make_writer(data_dir, n_planes, major_radius):
     return writer_type(data_dir, plane_phi_deg, major_radius)
 
 
-def main(input_file):
+def main(input_file, **plot_options):
+    started = perf_counter()
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | %(message)s"
@@ -57,6 +59,15 @@ def main(input_file):
     p["VESSEL_RADIUS_M"] = geometry["RMINOR_M"]
     p["ENABLE_ERRFIELD"] = magnetic["ENABLE_ERRFIELD"]
 
+    output = resolved.paths.directory / "sol" / p["SOL_RUN"]
+    method = p.get("TRACE_METHOD", "crossings")
+    if method == "direct_grid":
+        return direct_grid.run(p, manifest["configuration"], magnetic_data, output, log, started, **plot_options)
+    if method != "crossings":
+        raise ValueError('TRACE_METHOD must be "crossings" or "direct_grid".')
+
+    if plot_options:
+        raise ValueError("Metric and scale options require direct_grid.")
     tracer.validate_runtime_settings(p)
 
     # Assemble the magnetic field on the selected device.
@@ -89,7 +100,6 @@ def main(input_file):
              len(seeds["initial_conditions_rtp"]))
 
     # Establish a new output directory.
-    output = resolved.paths.directory / "sol" / p["SOL_RUN"]
     output.mkdir(parents=True, exist_ok=False)
 
     data_dir = output / "data"
@@ -160,15 +170,21 @@ def main(input_file):
     log.info("SOL results: %s", output)
 
 
-def replot(run_dir, max_samples, phi):
+def replot(run_dir, max_samples, phi, **plot_options):
     with (run_dir / "settings.json").open() as f:
         params = json.load(f)
     if max_samples is not None:
         params["PLOT_MAX_SAMPLES"] = max_samples
 
     data_dir = run_dir / "data"
-    source = crossings.ShardedPlaneCrossingSource(data_dir)
-    angles = np.asarray(source.plane_phi_deg)
+    direct = params.get("TRACE_METHOD") == "direct_grid"
+    if direct:
+        angles = np.asarray(params["PLANE_PHI_DEG"])
+    else:
+        if plot_options:
+            raise ValueError("Metric and scale options require direct_grid.")
+        source = crossings.ShardedPlaneCrossingSource(data_dir)
+        angles = np.asarray(source.plane_phi_deg)
     indices = None
     if phi is not None:
         indices = []
@@ -180,6 +196,11 @@ def replot(run_dir, max_samples, phi):
             indices.append(int(matches[0]))
         indices = list(dict.fromkeys(indices))
 
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(message)s")
+    log = logging.getLogger("SOL")
+    if direct:
+        return direct_grid.plot(run_dir, params, log, range(len(angles)) if indices is None else indices,
+                                **plot_options)
     trace_data = {
         "crossing_source": source,
         "plane_phi_deg": angles,
@@ -188,8 +209,6 @@ def replot(run_dir, max_samples, phi):
     magnetic = resolve_config(params["MAGNETIC_INPUT"], "magnetic")
     plot_dir = run_dir / "plots_replot"
     plot_dir.mkdir(exist_ok=True)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(message)s")
-    log = logging.getLogger("SOL")
     tracer.plot_all_planes(
         magnetic.paths.data, params["LCFS_INDEX"], trace_data, plot_dir, log,
         params, plane_indices=indices,
@@ -204,12 +223,23 @@ if __name__ == "__main__":
     mode.add_argument("--replot", type=Path, help="Plot an existing SOL run directory.")
     parser.add_argument("--plot-max-samples", type=int, help="Override the saved plot sample limit.")
     parser.add_argument("--phi", type=float, nargs="+", help="Saved computational plane angles for replotting.")
+    parser.add_argument("--metric", nargs="+", choices=["all", *direct_plots.LABELS],
+                        help="Direct-grid metrics to plot (default: connection_length).")
+    parser.add_argument("--scale", choices=["linear", "log"], help="Scale for lengths and distances.")
+    parser.add_argument("--vmin", type=float, help="Lower color limit in metres.")
+    parser.add_argument("--vmax", type=float, help="Upper color limit in metres.")
     args = parser.parse_args()
+    options = {k: v for k, v in vars(args).items()
+               if k in ("metric", "scale", "vmin", "vmax") and v is not None}
+    if not np.isfinite([args.vmin or 0, args.vmax or 0]).all():
+        parser.error("Color limits must be finite.")
+    if args.vmin is not None and args.vmax is not None and args.vmin >= args.vmax:
+        parser.error("--vmin must be less than --vmax")
     if args.replot is None:
         if args.plot_max_samples is not None or args.phi is not None:
             parser.error("--plot-max-samples and --phi require --replot")
-        main(args.inputs)
+        main(args.inputs, **options)
     else:
         if args.plot_max_samples is not None and args.plot_max_samples <= 0:
             parser.error("--plot-max-samples must be positive")
-        replot(args.replot, args.plot_max_samples, args.phi)
+        replot(args.replot, args.plot_max_samples, args.phi, **options)

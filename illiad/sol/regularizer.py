@@ -628,6 +628,12 @@ def plot_plane(
     plot_dir,
     log,
     params,
+    *,
+    capped=None,
+    metric="connection_length",
+    metric_label="Total traced length [m]",
+    metric_cmap=None,
+    categories=None,
 ):
     """Plot one regular field plane in the Cartesian cross-section."""
     plot_theta = np.concatenate(([0.0], theta))
@@ -641,15 +647,33 @@ def plot_plane(
     plot_z = plot_rho_grid * np.sin(plot_theta_grid)
 
     fig, ax = plt.subplots(figsize=(7, 6))
-    color_artist = ax.contourf(
-        plot_x,
-        plot_z,
-        plot_data,
-        levels=levels,
-        norm=norm,
-        cmap=params["COLORMAP"],
-        extend=extend,
-    )
+    title = "Regular-grid connection length"
+    label = "Connection length [m]"
+    angle_format = "03.0f"
+    plot_name = f"connection_length_field_{phi_deg:03.0f}.png"
+    if capped is None:
+        color_artist = ax.contourf(
+            plot_x, plot_z, plot_data, levels=levels, norm=norm,
+            cmap=params["COLORMAP"], extend=extend,
+        )
+    else:
+        # Display one cell per launch, including isolated and capped nodes.
+        dr = (rho[1] - rho[0]) / 2
+        edges = np.maximum(0, np.r_[rho - dr, rho[-1] + dr])
+        angles = (plot_theta + np.pi / theta.size)[:, None]
+        cmap = metric_cmap if categories else plt.get_cmap(metric_cmap or params["COLORMAP"], params["N_LEVELS"])
+        color_artist = ax.pcolormesh(edges * np.cos(angles), edges * np.sin(angles),
+                                     plane, norm=norm, cmap=cmap)
+        color_artist.set_clip_path(plt.Circle((0, 0), params["VESSEL_RADIUS_M"], transform=ax.transData))
+        ax.fill(*boundary.T, color=ax.get_facecolor())
+        if capped.any():
+            ax.scatter(plot_x[1:][capped], plot_z[1:][capped], s=3, c="deepskyblue",
+                       linewidths=0, label="Capped (traced portion only)")
+        title = ("LCFS approach (same-plane approximation)" if metric.startswith("lcfs_")
+                 else "Direct-grid SOL tracing")
+        label = metric_label
+        angle_format = "03g"
+        plot_name = f"{metric}_direct_{phi_deg:03g}.png"
     closed_boundary = np.vstack((boundary, boundary[0]))
     ax.plot(
         closed_boundary[:, 0],
@@ -671,9 +695,9 @@ def plot_plane(
         phi_deg + params["PHYSICAL_PHI_OFFSET_DEG"]
     ) % 360.0
     ax.set_title(
-        "Regular-grid connection length\n"
-        f"$\\phi_{{phy}}={physical_phi:03.0f}^\\circ$ CW from North split, "
-        f"$\\phi_c={phi_deg:03.0f}^\\circ$"
+        f"{title}\n"
+        f"$\\phi_{{phy}}={physical_phi:{angle_format}}^\\circ$ CW from North split, "
+        f"$\\phi_c={phi_deg:{angle_format}}^\\circ$"
     )
     ax.set_xlabel(r"$x=\rho\cos\theta$ [m]")
     ax.set_ylabel(r"$z=\rho\sin\theta$ [m]")
@@ -681,14 +705,19 @@ def plot_plane(
     ax.set_ylim(-vessel_radius, vessel_radius)
     ax.set_aspect("equal")
     ax.grid(linewidth=0.4, color="0.75")
-    ax.legend(loc="upper right")
+    if capped is None:
+        ax.legend(loc="upper right")
+    else:
+        fig.subplots_adjust(bottom=0.20)
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.14), ncol=3,
+                  markerscale=3, fontsize=8, columnspacing=1, handletextpad=0.5)
     colorbar = fig.colorbar(color_artist, ax=ax, pad=0.03)
-    colorbar.set_label("Connection length [m]")
-
-    plot_name = f"connection_length_field_{phi_deg:03.0f}.png"
+    if categories:
+        colorbar.set_ticks(np.arange(len(categories)), labels=categories)
+    colorbar.set_label(label)
     fig.savefig(Path(plot_dir) / plot_name, dpi=params["DPI"])
     log.info(
-        "Saved regular-grid contour: %s/%s",
+        "Saved regular-grid plot: %s/%s",
         plot_dir,
         plot_name,
     )

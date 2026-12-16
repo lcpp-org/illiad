@@ -196,7 +196,7 @@ class StraightAngleOutput:
         for loop in loops.reshape(-1, self.calc.ntheta, 2):
             if np.isfinite(loop).all():
                 ax.plot(*_xy(np.vstack((loop, loop[0]))).T, color="0.8", lw=.55)
-        for charts in curves.values():
+        for (q, _), charts in curves.items():
             lines = np.full((2*self.calc.nsurfaces, len(self.levels), 2), np.nan)
             for surface, (values, curve) in charts.items():
                 ax.plot(*np.vstack((curve, curve[0])).T, color="0.40", lw=.65)
@@ -206,8 +206,13 @@ class StraightAngleOutput:
                     if (PolygonPath(previous_curve).contains_points(curve, radius=1e-8).all()
                             or PolygonPath(curve).contains_points(previous_curve, radius=1e-8).all()):
                         lines[2*surface-1] = (values + previous) / 2
-            for level, xy in enumerate(lines.transpose(1, 0, 2)):
-                ax.plot(*xy.T, color=plt.cm.hsv(level/len(self.levels)), lw=.85, marker=".", ms=2)
+            angle_lines = lines.transpose(1, 0, 2)
+            if q > 1:
+                levels = np.linspace(0, len(self.levels), max(1, len(self.levels)//2),
+                                     endpoint=False, dtype=int)
+                angle_lines = angle_lines[levels]
+            for xy in angle_lines:
+                ax.plot(*xy.T, color="black", lw=.5, marker=".", ms=2, mew=0)
         ax.set(aspect="equal", xlabel=r"$R-R_0$ (m)", ylabel="$Z$ (m)",
                xlim=(-1.04*vessel, 1.04*vessel), ylim=(-1.04*vessel, 1.04*vessel),
                title=fr"Straight-angle cross-section · $\phi={phi:g}^\circ$")
