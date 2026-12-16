@@ -1,0 +1,18 @@
+changelog:
+  categories:
+    - title: Bug Fixes
+      labels: [bug]
+    - title: Physics and Numerical Methods
+      labels: [physics, numerics]
+    - title: New Features and Enhancements
+      labels: [enhancement]
+    - title: Performance Improvements
+      labels: [performance]
+    - title: Verification and Testing
+      labels: [testing]
+    - title: Documentation
+      labels: [documentation]
+    - title: Maintenance and Refactoring
+      labels: [maintenance, refactor]
+    - title: Other Changes
+      labels: ["*"]
