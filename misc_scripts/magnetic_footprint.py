@@ -27,7 +27,7 @@ os.chdir(PROJECT_ROOT)
 
 from illiad.mesh import Mesh
 from illiad.plotting import global_plotPorts
-from illiad.poincare import Poincare
+from illiad.poincare_solver import Poincare
 from illiad.utilities.coordtrans import XYZ_to_RTP_many
 from illiad.utilities.phi_events import inVV
 
