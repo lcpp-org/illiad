@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from shutil import copyfile
 import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -14,10 +15,11 @@ import warp as wp
 import illiad
 from illiad import fieldsolver
 from illiad._magnetic_basis import BASIS_LAYOUT
-from illiad.config import ConfigError, resolve_config
+from basis_fixture import publish_circles
+from illiad.config import ConfigError, _effective_offset, resolve_config
 from illiad.manifest import read_manifest
-from illiad.mesh import Mesh, load_magnetic_field
-from illiad.mesh.warp_mesh import upload_magnetic_grid
+from illiad.mesh import Mesh, load_field, load_magnetic_field
+from illiad.mesh.warp_mesh import sample_vectors, upload_magnetic_grid
 from illiad.poincare_solver import Poincare, launch_seeds
 from illiad.poincare_io import FORWARD_COUNTS_FILENAME, load_plane, load_plane_coordinates
 from illiad.workflows import fieldsolver as workflow
@@ -95,7 +97,7 @@ def test_offset_clockwise_covariance_of_direct_field():
 
     reference = direct(xyz, probes)
     offset = fieldsolver._offset_vertices
-    effective = workflow._effective_offset
+    effective = _effective_offset
     assert offset(xyz, effective(360)) is xyz
     np.testing.assert_array_equal(direct(offset(xyz, 0), probes), reference)
     for sign in (1, -1):
@@ -129,64 +131,66 @@ def test_vertical_filaments_match_two_coaxial_circular_loops():
     ({"MESH_SIZE": [1, 12, 60]}, "MESH_SIZE"),
     ({"MESH_SIZE": [5, 12, 61]}, "divisible"),
     ({"MESH_SIZE": [5, 12.0, 60]}, "integer"),
-    ({"GEOMETRY": {"RMAJOR_M": .19, "RMINOR_M": .19, "MAGNETIC_PERIODICITY": [0, 1, 5]}}, "RMAJOR_M"),
-    ({"GEOMETRY": {"RMAJOR_M": .72, "RMINOR_M": .19, "MAGNETIC_PERIODICITY": [1, 1, 5]}}, "MAGNETIC_PERIODICITY"),
-    ({"COIL_FILE": "missing"}, "readable geometry"),
+    ({"COIL_FILE": "missing"}, "readable file"),
+    ({"LABEL": "Helix"}, "Duplicate coil set"),
     ({"COIL_SETS": []}, "at least one"),
     ({"LABEL": "missing"}, "Unknown coil set"),
     ({"REFERENCE_CURRENT_A": 0}, "nonzero"),
     ({"REFERENCE_CURRENT_A": float("inf")}, "finite number"),
     ({"PHI_OFFSET_DEG": float("nan")}, "finite number"),
-    ({"OUTPUT_FILE": "hel.npy"}, "Duplicate output"),
-    ({"OUTPUT_FILE": "hel.json"}, "must be a .npy filename"),
-    ({"OUTPUT_FILE": "../wrong.npy"}, "within OUTPUT_DIR"),
+    ({"OUTPUT_FILE": "custom.npy"}, "Unknown key"),
 ])
 def test_preflight_before_mesh(inputs, monkeypatch, change, message):
     path, config = inputs
-    target = config if change.keys() <= config.keys() else config["COIL_SETS"][0]
+    settings = config["FIELDSOLVER"]
+    target = settings if change.keys() <= settings.keys() else settings["COIL_SETS"][0]
     target.update(change)
     path.write_text(json.dumps(config))
     monkeypatch.setattr(fieldsolver, "_coil_mesh", lambda *args: pytest.fail("Mesh built before preflight"))
     with pytest.raises(ConfigError, match=message):
         workflow.run_fieldsolver(path)
-    assert not Path(config["OUTPUT_DIR"]).exists()
+    assert not Path("output").exists()
 
 
-@pytest.mark.parametrize("existing", ["vert.npy", "vert.json"])
-def test_no_overwrite_even_on_later_output(inputs, monkeypatch, existing):
+def test_partial_basis_stays_incomplete(inputs, monkeypatch):
     path, config = inputs
-    output = Path(config["OUTPUT_DIR"])
-    output.mkdir(parents=True)
-    previous = output / existing
-    previous.write_bytes(b"protected")
-    monkeypatch.setattr(fieldsolver, "_coil_mesh", lambda *args: pytest.fail("Mesh built before preflight"))
-    with pytest.raises(ConfigError, match=f"Refusing to overwrite.*{existing}"):
-        workflow.run_fieldsolver(path)
-    assert list(output.iterdir()) == [previous]
-    assert previous.read_bytes() == b"protected"
+    paths = resolve_config(path, "fieldsolver").paths
+    solve = fieldsolver._field_on_mesh
+
+    def fail_on_helix(mesh, coils, currents):
+        if "Helix" in currents:
+            return np.full_like(mesh, np.nan)
+        return solve(mesh, coils, currents)
+
+    monkeypatch.setattr(fieldsolver, "_field_on_mesh", fail_on_helix)
+    with pytest.raises(ValueError, match="nonfinite"):
+        illiad.fieldsolve(path)
+    assert not read_manifest(paths, require_complete=False)["complete"]
+    assert {p.name for p in paths.data.iterdir()} == {"tor.npy"}
+    assert not (paths.directory / ".writer").exists()
+    assert "nonfinite" in (paths.logs / "fieldsolver.log").read_text()
+    path.write_text(json.dumps({"ANALYSIS": {**config["ANALYSIS"], "BFIELD": "invalid"}}))
+    with pytest.raises(ConfigError, match="incomplete"):
+        resolve_config(path, "magnetic")
+    assert not (paths.directory / "magnetic").exists()
 
 
-def test_failed_publication_cleans_its_pair(inputs, monkeypatch):
+def test_sibling_mesh_and_immutable_basis(inputs):
     path, config = inputs
-    link = workflow.os.link
-
-    def fail_helical_npy(source, target):
-        if target.name == "hel.npy":
-            raise OSError("simulated link failure")
-        link(source, target)
-
-    monkeypatch.setattr(workflow.os, "link", fail_helical_npy)
-    with pytest.raises(RuntimeError, match="Helix.*simulated link failure"):
-        workflow.run_fieldsolver(path)
-    assert {p.name for p in Path(config["OUTPUT_DIR"]).iterdir()} == {"tor.npy", "tor.json"}
-
-
-def test_nonfinite_solver_result_is_never_published(inputs, monkeypatch):
-    path, config = inputs
-    monkeypatch.setattr(fieldsolver, "_field_on_mesh", lambda mesh, *_: np.full(mesh.shape, np.nan))
-    with pytest.raises(RuntimeError, match="nonfinite field"):
-        workflow.run_fieldsolver(path)
-    assert not list(Path(config["OUTPUT_DIR"]).iterdir())
+    first = resolve_config(path, "fieldsolver").paths
+    illiad.fieldsolve(path)
+    before = first.manifest.read_bytes()
+    config["FIELDSOLVER"]["MESH_SIZE"] = [9, 24, 120]
+    path.write_text(json.dumps(config))
+    with pytest.raises(FileExistsError):
+        illiad.fieldsolve(path)
+    config["ANALYSIS"]["BASIS"] = "fine"
+    path.write_text(json.dumps(config))
+    second = resolve_config(path, "fieldsolver").paths
+    illiad.fieldsolve(path)
+    assert read_manifest(second)["results"]["STORED_MESH_COUNTS"] == [9, 24, 24]
+    assert first.manifest.read_bytes() == before
+    assert not (first.directory.parent / "manifest.json").exists()
 
 
 def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch):
@@ -195,68 +199,50 @@ def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch
     run = subprocess.run(["illiad", "fieldsolver", str(path)], cwd=tmp_path,
                          capture_output=True, text=True, timeout=120)
     assert run.returncode == 0, run.stderr
-    assert "Finished 3 basis fields" in run.stdout
-    assert "device cpu" in run.stdout
-    assert not (tmp_path / "output").exists()
-
-    output = Path(config["OUTPUT_DIR"])
-    # Offset by half the 9-degree spacing of the 40 toroidal coils, plus a full turn.
-    variants = [(500, "half.npy", 360), (-1000, "negative.npy", 0), (1000, "offset.npy", 364.5)]
-    config["COIL_SETS"] = [dict(LABEL="toroidal_field", REFERENCE_CURRENT_A=current,
-                                OUTPUT_FILE=name, PHI_OFFSET_DEG=offset) for current, name, offset in variants]
-    path.write_text(json.dumps(config))
-    assert illiad.fieldsolve(path) is None
-
-    source_digest = hashlib.sha256(COIL_FILE.read_bytes()).hexdigest()
+    assert "Finished 3 basis fields" in run.stdout and "device cpu" in run.stdout
+    paths = resolve_config(path, "fieldsolver").paths
+    doc = read_manifest(paths)
+    assert doc["configuration"]["GEOMETRY"] == {
+        "RMAJOR_M": .72, "RMINOR_M": .19, "MAGNETIC_PERIODICITY": [0, 1, 5]}
+    assert doc["configuration"]["FIELDSOLVER"]["MESH_SIZE"] == [5, 12, 60]
+    metadata = doc["results"]
+    assert metadata["LAYOUT"] == BASIS_LAYOUT
+    assert metadata["STORED_MESH_COUNTS"] == [5, 12, 12]
+    assert metadata["COIL_FILE_SHA256"] == hashlib.sha256(COIL_FILE.read_bytes()).hexdigest()
+    assert metadata["MESH_COORDINATE_DTYPE"] == "float32"
+    assert {p.name for p in paths.data.iterdir()} == {"tor.npy", "hel.npy", "vert.npy"}
     fields = {}
-    for name, current, offset, counts in [
-        ("tor", 1000, 0, (40, 2000)), ("hel", 1000, 0, (14, 1120)), ("vert", 1000, 0, (2, 198)),
-        ("half", 500, 0, (40, 2000)), ("negative", -1000, 0, (40, 2000)), ("offset", 1000, 4.5, (40, 2000)),
-    ]:
-        basis = output / f"{name}.npy"
-        fields[name] = field = np.load(basis)
-        metadata = json.loads(basis.with_suffix(".json").read_text())
+    for role, counts in [("TOR", (40, 2000)), ("HEL", (14, 1120)), ("VERT", (2, 198))]:
+        basis = paths.data / metadata[f"FIELD_FILE_{role}"]
+        details = metadata["COILS"][role]
+        fields[role] = field = np.load(basis)
         assert field.shape == (3, 5, 12, 12) and field.dtype == np.float64
         assert np.isfinite(field).all() and np.any(field != 0)
-        assert {key: metadata[key] for key in BASIS_LAYOUT} == BASIS_LAYOUT
-        assert metadata["FULL_MESH_COUNTS"] == [5, 12, 60]
-        assert metadata["STORED_MESH_COUNTS"] == [5, 12, 12]
-        assert metadata["COIL_FILE_SHA256"] == source_digest
-        assert metadata["NPY_SHA256"] == hashlib.sha256(basis.read_bytes()).hexdigest()
-        assert (metadata["REFERENCE_CURRENT_A"], metadata["PHI_OFFSET_DEG"]) == (current, offset)
-        assert (metadata["FILAMENT_COUNT"], metadata["RETAINED_VERTEX_COUNT"]) == counts
-        assert metadata["MESH_COORDINATE_DTYPE"] == "float32"
-        assert metadata["ARRAY_DTYPE"] == "float64"
-    # Allow FP64 roundoff in independent segment sums, with a 1 fT floor near zero.
-    np.testing.assert_allclose(fields["half"], .5 * fields["tor"], rtol=1e-12, atol=1e-15)
-    np.testing.assert_allclose(fields["negative"], -fields["tor"], rtol=1e-12, atol=1e-15)
-    assert not np.allclose(fields["offset"], fields["tor"], rtol=1e-12, atol=1e-15)
+        assert details["NPY_SHA256"] == hashlib.sha256(basis.read_bytes()).hexdigest()
+        assert (details["FILAMENT_COUNT"], details["RETAINED_VERTEX_COUNT"]) == counts
+        assert details["ARRAY_DTYPE"] == "float64"
     combined = fieldsolver.field_from_coils(COIL_FILE, [5, 12, 60], [0, 1, 5], .72, .19,
                                           {"toroidal_field": 1000, "Helix": 1000, "Vertical_Field_Coil": 1000})
-    # The combined solve accumulates segments in file order across coil sets.
-    np.testing.assert_allclose(combined, fields["tor"] + fields["hel"] + fields["vert"], rtol=0, atol=1e-15)
+    np.testing.assert_allclose(combined, sum(fields.values()), rtol=0, atol=1e-15)
+    config["ANALYSIS"]["BASIS"] = "offset"
+    config["FIELDSOLVER"]["COIL_SETS"] = config["FIELDSOLVER"]["COIL_SETS"][:1]
+    config["FIELDSOLVER"]["COIL_SETS"][0]["PHI_OFFSET_DEG"] = 364.5
+    path.write_text(json.dumps(config))
+    assert illiad.fieldsolve(path) is None
+    rotated = resolve_config(path, "fieldsolver").paths
+    assert read_manifest(rotated)["configuration"]["FIELDSOLVER"]["COIL_SETS"][0]["PHI_OFFSET_DEG"] == 4.5
+    assert not np.allclose(np.load(rotated.data / "tor.npy"), fields["TOR"], rtol=1e-12, atol=1e-15)
 
     analysis = {
-        "ANALYSIS": {"NAME": "smoke"},
-        "MAGNETIC": {"FIELD_FILE_TOR": str(output / "tor.npy"), "FIELD_FILE_HEL": str(output / "hel.npy"),
-                     "FIELD_FILE_VERT": str(output / "vert.npy"), "CURRENT_VERT": .02},
+        "ANALYSIS": {"MACHINE": "HIDRA", "BASIS": "smoke", "BFIELD": "trace"},
+        "MAGNETIC": {"CURRENT_VERT": .02},
         "SAMPLING": {"NLINES": 4, "NPLANES": 4, "START_RADIUS": .14, "END_RADIUS": .05},
         "INTEGRATION": {"SPINS": 2, "RTOL": 1e-6, "SOLVER": "RK45", "DOUBLE_LINE": True, "NTHREADS": 1},
     }
     magnetic_input = path.with_name("magnetic.json")
-    expected = .486 * .9448 * fields["tor"] - .9 * .902284 * fields["hel"] + .02 * fields["vert"]
-    for name, reference in [("half", 500), ("negative", -1000), ("tor", 1000)]:
-        analysis["MAGNETIC"]["FIELD_FILE_TOR"] = str(output / f"{name}.npy")
-        magnetic_input.write_text(json.dumps(analysis))
-        resolved = resolve_config(magnetic_input, "magnetic")
-        assert resolved.configuration["MAGNETIC"]["REFERENCE_CURRENT_A_TOR"] == reference
-        mesh = Mesh(.72, .19)
-        load_magnetic_field(mesh, resolved.configuration["MAGNETIC"])
-        np.testing.assert_allclose(np.stack((mesh.Bx, mesh.By, mesh.Bz)), expected, rtol=0, atol=3e-16)
-        grid = upload_magnetic_grid(mesh, device="cpu")
-        np.testing.assert_allclose(grid.values.numpy(), np.moveaxis(expected, 0, -1), rtol=0, atol=3e-16)
-
-    run = subprocess.run(["illiad", "poincare", str(magnetic_input)], cwd=tmp_path,
+    magnetic_input.write_text(json.dumps(analysis))
+    resolved = resolve_config(magnetic_input, "magnetic")
+    run = subprocess.run([sys.executable, "-m", "illiad", "poincare", str(magnetic_input)], cwd=tmp_path,
                          capture_output=True, text=True, timeout=120)
     assert run.returncode == 0, run.stderr
     manifest = read_manifest(resolved.paths)
@@ -274,3 +260,67 @@ def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch
     np.testing.assert_array_equal(counts, forward)
     combined = np.column_stack([np.isfinite(load_plane(data, i)[:, 0]).sum(axis=1) for i in range(len(angles))])
     assert np.all(combined >= counts) and np.any(combined > counts)
+
+
+def test_reference_current_invariance_through_absolute_flux(inputs):
+    path, config = inputs
+    xyz = np.array([[.78, -.02, .03], [0., .81, -.05], [-.70, .10, .01]])
+    magnetic_path = path.with_name("magnetic.json")
+    profile_path = path.with_name("profile.json")
+    transport_path = path.with_name("transport.json")
+    np.save("potential.npy", np.zeros((60, 12, 5)))
+    for reference in (1000., 500., -1000.):
+        config["ANALYSIS"]["BASIS"] = f"ref{reference:g}"
+        config["FIELDSOLVER"]["COIL_SETS"][0].update(REFERENCE_CURRENT_A=reference, PHI_OFFSET_DEG=360.)
+        path.write_text(json.dumps(config))
+        illiad.fieldsolve(path)
+        identity = {**config["ANALYSIS"], "BFIELD": "nominal"}
+        magnetic_path.write_text(json.dumps({
+            "ANALYSIS": identity, "MAGNETIC": {"CURRENT_TOR": .486, "CURRENT_VERT": .02},
+            "SAMPLING": {"NLINES": 4, "NPLANES": 6},
+        }))
+        resolved = resolve_config(magnetic_path, "magnetic")
+        basis, = resolved.paths.ancestors
+        raw = np.load(basis.data / "tor.npy")
+        settings = resolved.configuration["MAGNETIC"]
+        assert settings["REFERENCE_CURRENT_A_TOR"] == reference
+        assert settings["MULTIPLIER_TOR"] == pytest.approx(.9448 * 486 / reference)
+        field = load_field(resolved.configuration)
+        assembled = np.stack((field.Bx, field.By, field.Bz))
+        grid = upload_magnetic_grid(field, device="cpu")
+        samples = field.evaluate(xyz)
+        np.testing.assert_allclose(sample_vectors(grid, xyz), samples, rtol=0, atol=2e-15)
+        if reference == 1000.:
+            tor = raw
+            expected = .486 * .9448 * tor - .9 * .902284 * np.load(basis.data / "hel.npy")
+            expected += .02 * np.load(basis.data / "vert.npy")
+            probes = samples
+        np.testing.assert_allclose(raw, (reference / 1000.) * tor, rtol=1e-12, atol=1e-15)
+        np.testing.assert_allclose(assembled, expected, rtol=0, atol=3e-16)
+        np.testing.assert_allclose(grid.values.numpy(), np.moveaxis(expected, 0, -1), rtol=0, atol=3e-16)
+        np.testing.assert_allclose(samples, probes, rtol=0, atol=2e-15)
+
+        # Use identical synthetic contours to isolate amplitude from field-line integration.
+        publish_circles(resolved)
+        identity["PROFILE"] = "core"
+        profile_path.write_text(json.dumps({
+            "ANALYSIS": identity,
+            "FLUX": {"NPHI": 2, "NTHETA": 24, "MAX_SUBSETS": 1, "FOURIER_MODES": 8,
+                     "LCFS_INDEX": 1, "PLOT_ALL": False},
+            "INTERPOLATION": {"NPHI": 60},
+            "GRADIENT": {"INPUT_FIELD_FILE": "potential.npy", "FILTER_OUTSIDE_LCFS": False},
+        }))
+        profile = resolve_config(profile_path, "flux_profile")
+        result = illiad.flux_profile(profile)
+        flux = np.load(profile.paths.data / result["TOROIDAL_FLUX_FILE"])
+        assert np.all(flux[1] > 0.)
+        if reference == 1000.:
+            baseline = flux
+        np.testing.assert_allclose(flux, baseline, rtol=1e-12, atol=1e-15)
+        transport_path.write_text(json.dumps({
+            "ANALYSIS": {**identity, "RUN": "ions"}, "SAMPLING": {"NPHI": 6}, "TRACKING": {"NPHI": 1},
+        }))
+        transport = resolve_config(transport_path, "ion_transport")
+        assert settings == profile.configuration["MAGNETIC"] == transport.configuration["MAGNETIC"]
+        with pytest.raises(FileExistsError):
+            illiad.fieldsolve(path)
