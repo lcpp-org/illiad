@@ -30,7 +30,7 @@ PORTS = SOURCE / "input_files/HIDRA_ports.csv"
 
 @pytest.fixture
 def transport_run(tmp_path):
-    paths = StagePaths("test-field", "core", "seeded", output_root=tmp_path)
+    paths = StagePaths("HIDRA", "standard", "test-field", "core", "seeded", output_root=tmp_path)
     paths.data.mkdir(parents=True)
     # Use manifest references other than the producer's default filenames.
     results = dict(N_PARTICLES=16, N_TRACKED=4, N_SAVED_LEVELS=4, INTEGRATION_UPDATES=7,
@@ -42,7 +42,7 @@ def transport_run(tmp_path):
         "MAGNETIC": {"PHI_OFFSET_DEG": 47.5},
         "INTEGRATION": {"DT": 1e-6},
     }
-    paths.manifest.write_text(json.dumps(dict(schema_version=2, stage=paths.stage, complete=True,
+    paths.manifest.write_text(json.dumps(dict(schema_version=3, stage=paths.stage, complete=True,
                                              configuration=configuration, results=results)))
     positions = np.zeros((4, 4, 3))
     positions[..., 0] = 0.8
@@ -563,7 +563,7 @@ def test_research_script_invocation_defaults(research_script, args, fps, resolut
     main, calls = research_script
     main(["test-field", "core", "seeded", *args])
     (run, options), = calls
-    assert run == StagePaths("test-field", "core", "seeded")
+    assert run == StagePaths("HIDRA", "standard", "test-field", "core", "seeded")
     assert options == dict(
         particle_ids=None, color="energy", cmap="UIUC", color_range=(0, 20), max_particles=30000,
         marker_size=4, history="none", history_length=24, frame_stride=2, fps=fps, resolution=resolution,
@@ -575,12 +575,12 @@ def test_research_script_invocation_defaults(research_script, args, fps, resolut
 def test_research_script_overrides(research_script, tmp_path):
     main, calls = research_script
     ids = ["test-field", "core", "seeded"]
-    main([*ids, "--output-root", str(tmp_path), "--vmin", "1", "--vmax", "100",
+    main([*ids, "--basis", "fine", "--output-root", str(tmp_path), "--vmin", "1", "--vmax", "100",
           "--max-particles", "50000", "--ids", "12", "2", "--history", "path", "--history-length", "128",
           "--marker-size", "3", "--stride", "4", "--wire-alpha", "0.15", "--cmap", "viridis",
           "--no-compass", "--no-label-ports", "--no-deposition", "--port-file", "other.csv"])
     (run, options), = calls
-    assert run == StagePaths(*ids, output_root=tmp_path)
+    assert run == StagePaths("HIDRA", "fine", *ids, output_root=tmp_path)
     assert options == dict(
         particle_ids=[12, 2], color="energy", cmap="viridis", color_range=(1, 100), max_particles=50000,
         marker_size=3, history="path", history_length=128, frame_stride=4, fps=60, resolution=None,
@@ -642,7 +642,7 @@ from illiad.visualization import animate_ions
 from illiad.stages import StagePaths
 assert set(colormaps) == registry
 assert UIUC['il_blue'] == '#13294B' and UIUC_CMAP.N == 256
-run = StagePaths('test-field', 'core', 'seeded', output_root=Path(sys.argv[1]))
+run = StagePaths("HIDRA", "standard", 'test-field', 'core', 'seeded', output_root=Path(sys.argv[1]))
 blocker.allowed_requests = True
 for operation, extra in (
     (lambda: animate_ions(run), '.[viewer]'),
