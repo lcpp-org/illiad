@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from illiad.particle import FieldLine
-from illiad.poincare import Poincare, _reached_endpoint, identify_inner_lcfs, omitted_seed_planes, pack_plane
+from illiad.poincare_solver import Poincare, _reached_endpoint, identify_inner_lcfs, omitted_seed_planes, pack_plane
 
 
 class HelicalField:
@@ -154,7 +154,7 @@ def test_plane_channels_units_and_trailing_padding():
 
 
 def test_initial_plane_excluded_and_terminal_plane_included():
-    from illiad.poincare import _extract_plane_crossings
+    from illiad.poincare_solver import _extract_plane_crossings
 
     # A quarter-circle from the periodic plane to 90 degrees.
     def solution(t):

@@ -11,11 +11,11 @@ The wheel contains:
   `illiad.sol`, `illiad.workflows`, and the Poincare, Boris, collision, particle,
   utility and plotting modules, and `illiad.visualization` for trajectory
   playback and export.
-- Distribution metadata, dependencies, the GPL-3.0-only license and four
-  console commands, `illiad-fieldsolver`, `illiad-poincare`,
-  `illiad-flux-profile` and `illiad-boris`.
+- Distribution metadata, dependencies, the GPL-3.0-only license and one
+  console entry point, `illiad`. Both `illiad` and `python -m illiad` offer
+  the `fieldsolver`, `poincare`, `flux-profile` and `boris` subcommands.
 
-`illiad-boris` runs the Warp selected-surface emitter workflow from
+`illiad boris` runs the Warp selected-surface emitter workflow from
 `illiad.workflows.transport` using completed v2 stages. Production field
 arrays and run directories are supplied separately.
 The core installation produces static workflow figures with Matplotlib on
@@ -23,7 +23,7 @@ headless systems. The fastplotlib viewer and FFmpeg export use optional extras.
 
 The source distribution provides the example JSON files, documentation sources,
 and reference inputs. For an installed wheel, supply the templates and coil
-geometry from the source distribution to run `illiad-fieldsolver`. Installation
+geometry from the source distribution to run `illiad fieldsolver`. Installation
 does not run basis generation.
 
 ## Source Distribution

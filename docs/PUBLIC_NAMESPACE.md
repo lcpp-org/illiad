@@ -7,11 +7,16 @@ under `illiad.utilities.*`. Former `classes.*`, `utility.*`, and
 The [public API](PUBLIC_API.md) describes the installed workflows. Numerical
 research interfaces are provisional.
 
-## Version
+## Workflows and version
 
 ```python
-from illiad import __version__
+from illiad import __version__, fieldsolve, poincare, flux_profile, boris
 ```
+
+`import illiad` loads workflow dependencies only when you access a function.
+See the [workflow table](PUBLIC_API.md#installed-commands) for JSON inputs,
+return values and rerun options. The numerical classes now live in
+`illiad.poincare_solver` and `illiad.boris_solver`.
 
 ## Stage configuration and meshes
 
@@ -39,7 +44,7 @@ to `setErrorField(xyz_t)` take `[Bx, By, Bz]` in tesla.
 ## Poincare and Flux Analyses
 
 ```python
-from illiad.poincare import Poincare
+from illiad.poincare_solver import Poincare
 from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
 ```
 
@@ -60,7 +65,7 @@ major and minor radii in metres, and a mapping of coil types to currents in ampe
 It returns the Cartesian field in tesla with axes `(component, r, theta, phi)`.
 It sums the file's filaments at the supplied currents. Coil parsing validates
 finite vertices, consistent signed turns, and tagged closing markers.
-Use `illiad-fieldsolver` for per-set bases, clockwise offsets and sidecars.
+Use `illiad fieldsolver` for per-set bases, clockwise offsets and sidecars.
 Its [configuration](IO_ARCHITECTURE.md#magnetic-basis-generation) is independent
 of `resolve_config` and `StagePaths`.
 
@@ -75,7 +80,7 @@ routines take arrays and use the LCFS geometry helpers in `illiad.sol.stitching`
 
 ```python
 from illiad.particle import Particle, FieldLine, Ion
-from illiad.boris import Boris
+from illiad.boris_solver import Boris
 from illiad.collisions import coulomb_factors
 from illiad.utilities.physical_constants import (
     ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU, VACUUM_PERMITTIVITY,

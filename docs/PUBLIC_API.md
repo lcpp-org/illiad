@@ -4,7 +4,7 @@ This document defines the public interface on the ILLIAD v2.0 release branch. In
 not listed here are implementation details even when they are importable from
 a source checkout.
 
-The installed commands and their nested JSON inputs support basis generation, magnetic tracing,
+The Python workflows and CLI use the same JSON inputs for basis generation, magnetic tracing,
 flux profiles, and ion transport. The Python namespace also exposes numerical
 routines for programmatic research use.
 
@@ -90,18 +90,31 @@ is undefined at zero magnitude.
 
 ## Installed Commands
 
-| Command | Status | Purpose | Configuration |
+| Command | Python call | Purpose | Configuration |
 | --- | --- | --- | --- |
-| `illiad-fieldsolver` | Active | Generate reusable magnetic basis arrays and JSON sidecars from coil geometry. | `input_files/v2_fieldsolver.example.json` |
-| `illiad-poincare` | Active | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_magnetic.example.json` |
-| `illiad-flux-profile` | Active | Reconstruct a v2 profile and optionally generate scalar and electric fields. | `input_files/v2_flux_profile.example.json` |
-| `illiad-boris` | Active | Run full-orbit test-ion transport. | `input_files/v2_ion_transport.example.json` |
+| `illiad fieldsolver INPUTS` | `illiad.fieldsolve(path)` | Generate reusable magnetic basis arrays from coil geometry. | `input_files/v2_fieldsolver.example.json` |
+| `illiad poincare INPUTS` | `illiad.poincare(path)` | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_magnetic.example.json` |
+| `illiad flux-profile INPUTS` | `illiad.flux_profile(path)` | Reconstruct a flux profile and optionally generate scalar and electric fields. | `input_files/v2_flux_profile.example.json` |
+| `illiad boris INPUTS` | `illiad.boris(path)` | Run full-orbit test-ion transport. | `input_files/v2_ion_transport.example.json` |
 
-Pass one UTF-8 JSON file as `INPUTS` or `--inputs INPUTS`. Relative paths
-resolve from the invocation directory. Each command accepts `--help`.
-The three stage commands require an `ANALYSIS` object and accept `--rerun`
-to archive and replace an existing leaf. Invalid input exits with status 2, workflow
-failure exits with status 1, and successful completion exits with status 0.
+Pass the path to one JSON file. Relative paths resolve from the working
+directory. Use `illiad --help`, `illiad <command> --help` or `illiad --version`.
+The module form accepts the same arguments, for example
+`python -m illiad flux-profile profile.json`.
+
+The CLI exits with 0 on success, 2 for usage or configuration errors and 1 for workflow failures.
+
+After `import illiad`, pass a string or `pathlib.Path` to any workflow.
+`fieldsolve` returns `None` and protects existing basis files. The three
+analysis stages require an `ANALYSIS` object, also accept an existing
+`ResolvedConfig` for the matching stage and return the results dictionary
+published in the manifest. Python callers receive exceptions directly.
+
+Existing stages cause an error by default. To archive and replace a leaf
+stage, use `--rerun` or the keyword-only argument `rerun=True`, as in
+`illiad.poincare("magnetic.json", rerun=True)`. Field generation has no
+rerun option. See the [guarded Python example](../README.md#run-the-same-workflow-from-python)
+for multiprocessing.
 
 ## JSON Configuration Interface
 
@@ -126,8 +139,8 @@ The longer `poincare_inputs.example.json` illustrates a 1,000-spin run using the
 
 ### `v2_flux_profile.example.json`
 
-Run `illiad-flux-profile INPUTS` or call
-`illiad.workflows.flux.run_flux_profile(resolve_config(INPUTS, "flux_profile"))`.
+Run `illiad flux-profile INPUTS` or call
+`illiad.flux_profile(path)`.
 Both use the completed magnetic parent. `--rerun` (Python `rerun=True`)
 archives an existing leaf profile. A successful call returns the same results
 dictionary published in the manifest.
@@ -163,14 +176,12 @@ units, coordinate conventions, and an example.
 ### `v2_ion_transport.example.json`
 
 ```python
-from illiad.config import resolve_config
-from illiad.workflows.transport import run_ion_transport
+import illiad
 
-resolved = resolve_config("input_files/v2_ion_transport.example.json", "ion_transport")
-results = run_ion_transport(resolved)
+results = illiad.boris("input_files/v2_ion_transport.example.json")
 ```
 
-`illiad-boris --inputs INPUTS` uses this workflow. Both interfaces require
+`illiad boris INPUTS` uses this workflow. Both interfaces require
 completed magnetic and profile ancestors. `rerun=True` in Python corresponds
 to `--rerun`. The return value is the published transport results dictionary.
 
@@ -400,7 +411,7 @@ imageio-ffmpeg 0.6.0 with FFmpeg 7.0.2.
 
 The [Python namespace](PUBLIC_NAMESPACE.md) lists the stage and numerical
 interfaces. Flat v1 inputs, `IOHandler`, and the v1 flux and SOL command
-interfaces are retired. `illiad-fieldsolver` uses the standalone v2 JSON
+interfaces are retired. `illiad fieldsolver` uses the standalone v2 JSON
 schema, which breaks compatibility with the v1 invocation and settings.
 Each v2 stage publishes its effective
 configuration and product references in `manifest.json`. The

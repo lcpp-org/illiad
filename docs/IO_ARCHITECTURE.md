@@ -1,6 +1,6 @@
 # v2.0 analysis I/O contract
 
-Each analysis stage command resolves its nested JSON input with `illiad.config.resolve_config`.
+Each analysis workflow resolves its nested JSON input with `illiad.config.resolve_config`.
 The workflows use `StagePaths` and `illiad.manifest` to publish products and
 pass stage loggers, indexed plane readers, and output directories to the
 numerical routines. Completed v2 stages retain their filenames and schema.
@@ -8,11 +8,11 @@ The resolver rejects flat v1 inputs.
 
 ## Magnetic basis generation
 
-Run `illiad-fieldsolver --inputs input_files/v2_fieldsolver.example.json`
+Run `illiad fieldsolver input_files/v2_fieldsolver.example.json`
 from a directory containing the source distribution's `input_files/` resources.
-The JSON path can also be passed positionally. The command produces reusable
-external inputs for the magnetic stage. Generation runs only on explicit
-invocation and has no stage directory or manifest.
+The command produces reusable external inputs for the magnetic stage.
+Generation runs only on explicit invocation and has no stage directory or
+manifest.
 
 | Key | Contract |
 | --- | --- |
@@ -271,12 +271,11 @@ After generating production references in `basis/hidra/` from the invocation
 directory, run
 
 ```bash
-illiad-poincare --inputs input_files/v2_magnetic.example.json
+illiad poincare input_files/v2_magnetic.example.json
 ```
 
-The command also accepts the JSON path positionally. The workflow checks that
-each supplied basis contains a finite real array on the shared grid with shape
-`(3, nr, ntheta, nphi)` and at least two radial nodes.
+The workflow checks that each supplied basis contains a finite real array on
+the shared grid with shape `(3, nr, ntheta, nphi)` and at least two radial nodes.
 
 When stdout and stderr are terminals, the progress bar updates as the parent
 process consumes directional traces in launch order. Solid cells show completed
@@ -313,7 +312,7 @@ is 360°. Each array has shape `(NLINES, 2, max_hits_on_this_plane)`. Channel
 0 is poloidal angle in radians and channel 1 is minor radius in metres. Row
 indices follow launch order from `START_RADIUS` inward to `END_RADIUS`.
 The connection-length vector uses the same launch order. Reconstruct the
-launch radii exactly with `illiad.poincare.launch_seeds(manifest["configuration"]["SAMPLING"])[:, 0]`.
+launch radii exactly with `illiad.poincare_solver.launch_seeds(manifest["configuration"]["SAMPLING"])[:, 0]`.
 New manifests reference the vector under `results.CONNECTION_LENGTHS_FILE`.
 Completed older magnetic stages can be used when that reference is absent.
 Each row starts with chronological forward hits, followed by chronological
@@ -448,7 +447,7 @@ stitching, and straight-field-line angles are outside this representation.
 
 #### Profile products
 
-Run `illiad-flux-profile --inputs input_files/v2_flux_profile.example.json`.
+Run `illiad flux-profile input_files/v2_flux_profile.example.json`.
 Products live in `output/<NAME>/profiles/<PROFILE>/data/`. The stage writes
 figures in `plots/`, run details in `logs/flux_profile.log`, and publishes one
 completed manifest after all requested calculations and writes succeed.
@@ -538,7 +537,7 @@ explicit density field.
 ### Ion transport
 
 ```bash
-illiad-boris --inputs input_files/v2_ion_transport.example.json
+illiad boris input_files/v2_ion_transport.example.json
 ```
 
 With `SAMPLING.LAUNCH_SURFACE_INDEX` omitted or set to `null`, emitters use the
@@ -819,9 +818,8 @@ To extend the interface, add a field and validator to its consuming stage in
 `illiad/_config_schema.py`, identify the numerical argument that consumes it,
 and test its effective value. Add an explicit handoff in `illiad/config.py`
 when another stage needs it. Keep runtime scientific results in the producer's
-manifest. The staged CLI helper `illiad.cli._config.parse_stage_args` captures
-the invocation directory and parses an input path and optional intentional
-rerun flag for the staged commands.
+manifest. The CLI passes the input path and optional `--rerun` flag to the
+same [Python workflows](PUBLIC_API.md#installed-commands).
 
 ## Manifests and Completion
 
@@ -848,12 +846,12 @@ LCFS index. Numerical arrays belong in `data/`.
 A profile runs against its completed magnetic parent:
 
 ```python
+import illiad
 from illiad.config import resolve_config
 from illiad.manifest import read_manifest
-from illiad.workflows.flux import run_flux_profile
 
 profile = resolve_config("inputs/flux_LCFS32.json", "flux_profile")
-results = run_flux_profile(profile)
+results = illiad.flux_profile(profile)
 metadata = read_manifest(profile.paths)
 ```
 

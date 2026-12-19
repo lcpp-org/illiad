@@ -4,6 +4,7 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from functools import partial
+from pathlib import Path
 import sys
 from time import perf_counter
 import traceback
@@ -12,11 +13,11 @@ import numpy as np
 from tqdm import tqdm
 
 from .._plot_style import save_figure
-from ..config import ResolvedConfig
+from ..config import ResolvedConfig, resolve_config
 from ..manifest import start_stage
 from ._magnetic import load_field
 from ..plotting import connection_length_figure, poincare_figure
-from ..poincare import Poincare, launch_seeds, pack_plane
+from ..poincare_solver import Poincare, launch_seeds, pack_plane
 from ..poincare_io import CONNECTION_LENGTHS_FILENAME, FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
 from ..stages import StageType
 
@@ -141,8 +142,10 @@ def _trace(tracer, seeds, integration, nplanes, total, workers, log):
                   f"Integration time: {perf_counter() - started:.3f} s", file=log)
 
 
-def run_poincare(resolved: ResolvedConfig, *, rerun=False):
-    """Execute a resolved magnetic configuration and return the published results."""
+def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) -> dict:
+    """Trace Poincaré planes from JSON or a resolved configuration and return the published results."""
+    if not isinstance(resolved, ResolvedConfig):
+        resolved = resolve_config(resolved, StageType.MAGNETIC)
     paths = resolved.paths
     if paths.stage != StageType.MAGNETIC:
         raise ValueError("run_poincare requires a magnetic-stage configuration")
@@ -194,4 +197,6 @@ def run_poincare(resolved: ResolvedConfig, *, rerun=False):
             np.save(paths.data / FORWARD_COUNTS_FILENAME, result.forward_counts, allow_pickle=False)
             results["FORWARD_COUNTS_FILE"] = FORWARD_COUNTS_FILENAME
         attempt.mark_complete(results)
+    print(f"Completed {paths.directory} with {results['NPLANES']} planes "
+          f"and detected LCFS index {results['DETECTED_LCFS_INDEX']}.")
     return results

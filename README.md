@@ -72,7 +72,7 @@ preserves the historical PyTorch implementation.
 
 <summary><strong>Repository layout</strong></summary>
 
-- `illiad/cli/`: adapters behind the installed commands.
+- `illiad/cli.py` handles both `illiad` and `python -m illiad`.
 - `illiad/sol/`: numerical routines for SOL tracing, connection-length regularization,
   density and potential profiles, and LCFS geometry.
 - `illiad/flux/`: flux calculation, interpolation, and gradient analyses.
@@ -239,10 +239,10 @@ the [input templates](input_files/) and [analysis workflow examples](#analysis-w
 Run the existing CPU smoke input from the root of a fresh source checkout or
 an extracted source distribution. On Linux or WSL, the following command
 forces CPU execution. In PowerShell, set `$env:CUDA_VISIBLE_DEVICES = "-1"`,
-then run the same `illiad-fieldsolver` command.
+then run the same `illiad fieldsolver` command.
 
 ```bash
-CUDA_VISIBLE_DEVICES=-1 illiad-fieldsolver --inputs input_files/v2_fieldsolver_smoke.example.json
+CUDA_VISIBLE_DEVICES=-1 illiad fieldsolver input_files/v2_fieldsolver_smoke.example.json
 ```
 
 The smoke input generates three small NPY basis arrays and matching provenance
@@ -254,43 +254,51 @@ bases in `basis/hidra/` used by the subsequent commands. These inputs can
 require substantial compute time and memory, particularly on CPU.
 
 ```bash
-illiad-fieldsolver --inputs input_files/v2_fieldsolver.example.json
-illiad-poincare --inputs input_files/v2_magnetic.example.json
-illiad-flux-profile --inputs input_files/v2_flux_profile.example.json
-illiad-boris --inputs input_files/v2_ion_transport.example.json
+illiad fieldsolver input_files/v2_fieldsolver.example.json
+illiad poincare input_files/v2_magnetic.example.json
+illiad flux-profile input_files/v2_flux_profile.example.json
+illiad boris input_files/v2_ion_transport.example.json
 ```
 
-Installation provides the commands. The source checkout or distribution supplies
+Installation provides the `illiad` command. The source checkout or distribution supplies
 the coil geometry and templates. Before customizing a template, copy it to the
 same directory without `.example`.
 
 ```bash
 cp input_files/v2_magnetic.example.json input_files/poincare_inputs.json
-illiad-poincare --inputs input_files/poincare_inputs.json
+illiad poincare input_files/poincare_inputs.json
 ```
 
-Working `*.json` files are ignored by Git. This keeps run-specific settings
-out of commits without hiding the release templates.
-
-Each active command also accepts the JSON path positionally:
+Use `illiad --help`, `illiad poincare --help` or `illiad --version` to inspect
+the installation. You can replace `illiad` with `python -m illiad` in any command.
 
 ```bash
-illiad-poincare input_files/poincare_inputs.json
+python -m illiad poincare input_files/poincare_inputs.json
 ```
 
-Supply either the positional path or `--inputs`, but not both.
+### Run the same workflow from Python
 
-Relative input and output paths resolve from the process working directory.
-Existing completed v2 stages can be reused with the nested
-inputs. The preferred Python imports include:
+The functions accept strings or `pathlib.Path` objects. Keep the calls under
+the main guard so multiprocessing workers can safely import the script.
 
 ```python
-from illiad.config import resolve_config
-from illiad.stages import StagePaths
-from illiad.mesh import Mesh, load_field
-from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
-from illiad.sol.tracer import trace_connection_length_volume
+from pathlib import Path
+import illiad
+
+if __name__ == "__main__":
+    inputs = Path("input_files")
+    illiad.fieldsolve(inputs / "v2_fieldsolver.example.json")
+    magnetic = illiad.poincare(inputs / "v2_magnetic.example.json")
+    profile = illiad.flux_profile(inputs / "v2_flux_profile.example.json")
+    transport = illiad.boris(inputs / "v2_ion_transport.example.json")
+    print(transport["N_WALL_IMPACTS"])
 ```
+
+Both interfaces resolve relative paths from the working directory. Run the
+example once in a fresh workspace. Basis generation protects existing files.
+The three analysis stages return their published results dictionaries and
+reject existing targets by default. To archive and replace a leaf stage,
+use `--rerun` or pass `rerun=True` in Python.
 
 See [`docs/PUBLIC_API.md`](docs/PUBLIC_API.md) for command and configuration
 contracts and [`docs/PUBLIC_NAMESPACE.md`](docs/PUBLIC_NAMESPACE.md) for
@@ -309,7 +317,7 @@ analysis, see the [field interrogation example](docs/PUBLIC_API.md#magnetic-fiel
 
 ### Prepare magnetic basis fields
 
-`illiad-fieldsolver` generates separate toroidal, helical, and vertical HIDRA
+`illiad fieldsolver` generates separate toroidal, helical, and vertical HIDRA
 reference fields at +1000 A from `input_files/coils.wega_with_VFCoils`. The
 production template writes three NPY arrays and their matching JSON sidecars
 to `basis/hidra/`. Run it once and reuse those files across analyses.
@@ -324,7 +332,7 @@ vertical operating current. Copy the example before changing run-specific
 values.
 
 ```bash
-illiad-poincare --inputs input_files/v2_magnetic.example.json
+illiad poincare input_files/v2_magnetic.example.json
 ```
 
 The v2 command writes indexed NumPy planes, plots, a log and a manifest to
@@ -354,7 +362,7 @@ Use the same `ANALYSIS.NAME` as the completed magnetic stage. Give the profile
 its own `ANALYSIS.PROFILE`, for example `LCFS32`.
 
 ```bash
-illiad-flux-profile --inputs input_files/v2_flux_profile.example.json
+illiad flux-profile input_files/v2_flux_profile.example.json
 ```
 
 The default `FLUX.PRODUCT="fields"` saves the reconstructed surface flux,
@@ -373,7 +381,7 @@ Use the same `ANALYSIS.NAME` and `ANALYSIS.PROFILE` as the completed magnetic an
 flux-profile stages. Choose `ANALYSIS.RUN` for this transport run.
 
 ```bash
-illiad-boris --inputs input_files/v2_ion_transport.example.json
+illiad boris input_files/v2_ion_transport.example.json
 ```
 
 Boris applies the requested shell offsets to the profile-selected LCFS by default.

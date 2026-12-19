@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
+import illiad
 from illiad.config import resolve_config
 from illiad.flux import calculator, interpolator
 from illiad.manifest import read_manifest, start_stage
@@ -155,11 +156,12 @@ def test_interpolation_debug_saves_without_showing(parent, tmp_path, monkeypatch
     assert "Interpolation DEBUG: selected source profile diagnostic saved" in log
 
 
-def test_installed_reconstruction_and_rerun(parent, tmp_path):
+def test_installed_reconstruction_and_rerun(parent, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     cfg = profile(tmp_path, product="reconstruction")
-    def cli(*args):
-        return subprocess.run(["illiad-flux-profile", "--inputs", cfg.input_file, *args],
-                              cwd=tmp_path, capture_output=True, text=True, timeout=90)
+    def cli():
+        return subprocess.run(["illiad", "flux-profile", cfg.input_file],
+                              capture_output=True, text=True, timeout=90)
     run = cli()
     assert run.returncode == 0, run.stderr
     paths = cfg.paths
@@ -182,11 +184,16 @@ def test_installed_reconstruction_and_rerun(parent, tmp_path):
     assert np.isfinite(np.load(paths.data / result["POINT_MESH_FILE"])[1]).all()
     assert (paths.plots / "flux_by_surface.png").is_file()
     assert {p.name for p in paths.plots.iterdir()} == {"flux_by_surface.png"}
-    assert cli().returncode != 0
-    assert cli("--rerun").returncode == 0
+    assert cli().returncode == 1
+    subprocess.run([sys.executable, "-m", "illiad", "flux-profile", cfg.input_file, "--rerun"],
+                   check=True, timeout=90)
+    np.testing.assert_array_equal(np.load(paths.data / result["NORMALIZED_FLUX_FILE"]), raw)
     archive, = paths.output_root.glob(".illiad/torus/archive-*/torus/profiles/core/manifest.json")
     assert json.loads(archive.read_text()) == doc
     assert {p.name for p in paths.plots.iterdir()} == {"flux_by_surface.png"}
+
+    assert illiad.flux_profile(cfg.input_file, rerun=True) == result
+    np.testing.assert_array_equal(np.load(paths.data / result["NORMALIZED_FLUX_FILE"]), raw)
 
 
 def test_incomplete_selected_lcfs_fails_stage(parent, tmp_path):

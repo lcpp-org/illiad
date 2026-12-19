@@ -107,7 +107,7 @@ def _publish_basis(basis, sidecar, field, metadata, temporary_dir):
         raise
 
 
-def run_fieldsolver(input_file):
+def run_fieldsolver(input_file: str | Path) -> None:
     """Solve and publish one NPY and JSON pair per configured coil set."""
     started = perf_counter()
     config = schema.section(_read_input(Path(input_file)), _INPUT_FIELDS, "fieldsolver")

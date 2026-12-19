@@ -11,13 +11,14 @@ import numpy as np
 import pytest
 import warp as wp
 
+import illiad
 from illiad import fieldsolver
 from illiad._magnetic_basis import BASIS_LAYOUT
 from illiad.config import ConfigError, resolve_config
 from illiad.manifest import read_manifest
 from illiad.mesh import Mesh, load_magnetic_field
 from illiad.mesh.warp_mesh import upload_magnetic_grid
-from illiad.poincare import Poincare, launch_seeds
+from illiad.poincare_solver import Poincare, launch_seeds
 from illiad.poincare_io import FORWARD_COUNTS_FILENAME, load_plane, load_plane_coordinates
 from illiad.workflows import fieldsolver as workflow
 
@@ -191,7 +192,7 @@ def test_nonfinite_solver_result_is_never_published(inputs, monkeypatch):
 def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch):
     path, config = inputs
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
-    run = subprocess.run(["illiad-fieldsolver", "--inputs", str(path)], cwd=tmp_path,
+    run = subprocess.run(["illiad", "fieldsolver", str(path)], cwd=tmp_path,
                          capture_output=True, text=True, timeout=120)
     assert run.returncode == 0, run.stderr
     assert "Finished 3 basis fields" in run.stdout
@@ -204,7 +205,7 @@ def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch
     config["COIL_SETS"] = [dict(LABEL="toroidal_field", REFERENCE_CURRENT_A=current,
                                 OUTPUT_FILE=name, PHI_OFFSET_DEG=offset) for current, name, offset in variants]
     path.write_text(json.dumps(config))
-    workflow.run_fieldsolver(path)
+    assert illiad.fieldsolve(path) is None
 
     source_digest = hashlib.sha256(COIL_FILE.read_bytes()).hexdigest()
     fields = {}
@@ -255,7 +256,7 @@ def test_installed_generation_and_poincare_handoff(inputs, tmp_path, monkeypatch
         grid = upload_magnetic_grid(mesh, device="cpu")
         np.testing.assert_allclose(grid.values.numpy(), np.moveaxis(expected, 0, -1), rtol=0, atol=3e-16)
 
-    run = subprocess.run(["illiad-poincare", str(magnetic_input)], cwd=tmp_path,
+    run = subprocess.run(["illiad", "poincare", str(magnetic_input)], cwd=tmp_path,
                          capture_output=True, text=True, timeout=120)
     assert run.returncode == 0, run.stderr
     manifest = read_manifest(resolved.paths)

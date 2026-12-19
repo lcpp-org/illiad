@@ -3,6 +3,15 @@
 Notable changes to ILLIAD are recorded here. The project follows Semantic
 Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
+## [Unreleased]
+
+- Expose `illiad.fieldsolve`, `illiad.poincare`, `illiad.flux_profile` and
+  `illiad.boris` for JSON-driven workflows. Import the numerical classes
+  from `illiad.poincare_solver` and `illiad.boris_solver`.
+- Replace `illiad-fieldsolver`, `illiad-poincare`, `illiad-flux-profile` and
+  `illiad-boris` with subcommands of `illiad` or `python -m illiad`.
+- Remove the `--inputs` option. Pass the JSON path positionally.
+
 ## [2.0.0-alpha.1]
 
 First Warp-based public alpha (`2.0.0a1` in Python package metadata).

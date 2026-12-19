@@ -8,7 +8,7 @@ import shutil
 import numpy as np
 import pytest
 
-from illiad.cli._config import parse_stage_args
+from illiad.cli import main
 from illiad.config import ConfigError, resolve_config
 from illiad.manifest import start_stage
 from illiad.stages import StagePaths
@@ -488,19 +488,6 @@ def test_v2_examples_match_defaults_and_inherit_detected_lcfs(workspace):
             assert result.configuration["FLUX"]["LCFS_INDEX"] == 17
 
 
-def test_common_parser(workspace, monkeypatch, capsys):
-    path = str(write_input(workspace, "magnetic"))
-    monkeypatch.chdir(workspace)
-    result, rerun = parse_stage_args("magnetic", [path, "--rerun"])
-    assert rerun and result.input_file == workspace / path
-    assert parse_stage_args("magnetic", ["--inputs", path])[1] is False
-    for args in ([], [path, "--inputs", path], ["missing.json"]):
-        with pytest.raises(SystemExit) as exc:
-            parse_stage_args("magnetic", args)
-        assert exc.value.code == 2
-    assert "missing.json" in capsys.readouterr().err
-
-
 def test_reconstruction_only(workspace, magnetic):
     result = resolve(workspace, "flux_profile", FLUX={"PRODUCT": "reconstruction", "NPHI": 1, "FOURIER_REGULARIZATION": 0})
     cfg = result.configuration
@@ -522,10 +509,8 @@ def test_reconstruction_only(workspace, magnetic):
 
 
 def test_boris_entry_point_rejects_flat_overrides(tmp_path):
-    from illiad.cli import boris
-
     path = tmp_path / "legacy.json"
     path.write_text('{"NPHI": 71, "DT": 2e-8}')
     with pytest.raises(SystemExit) as exc:
-        boris.main(["--inputs", str(path)])
+        main(["boris", str(path)])
     assert exc.value.code == 2
