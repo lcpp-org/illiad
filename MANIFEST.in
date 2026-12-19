@@ -6,6 +6,7 @@ recursive-include docs *.md
 
 recursive-include illiad *.py
 include examples/animate_ions.py
+include tests/basis_fixture.py
 
 include input_files/*.csv
 include input_files/*.example.json

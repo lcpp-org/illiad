@@ -44,8 +44,8 @@ coil contribution. Evaluation includes the effective error vector in the
 laboratory frame. Loading and evaluation require only the resolved inputs and
 basis files and create no analysis outputs.
 
-From the project directory, after preparing the basis files named in the
-magnetic JSON:
+Run the production fieldsolver template first. From the same directory, query
+the named basis with the magnetic input.
 
 ```python
 import numpy as np
@@ -105,8 +105,12 @@ The module form accepts the same arguments, for example
 The CLI exits with 0 on success, 2 for usage or configuration errors and 1 for workflow failures.
 
 After `import illiad`, pass a string or `pathlib.Path` to any workflow.
-`fieldsolve` returns `None` and protects existing basis files. The three
-analysis stages require an `ANALYSIS` object, also accept an existing
+All four inputs require `ANALYSIS.MACHINE` and `ANALYSIS.BASIS`.
+Poincaré adds `ANALYSIS.BFIELD` to identify the magnetic configuration.
+The profile and transport inputs retain that identifier and add
+`ANALYSIS.PROFILE` and then `ANALYSIS.RUN`.
+`fieldsolve` returns `None` and protects the named basis. The three
+downstream workflows also accept an existing
 `ResolvedConfig` for the matching stage and return the results dictionary
 published in the manifest. Python callers receive exceptions directly.
 
@@ -182,7 +186,7 @@ results = illiad.boris("input_files/v2_ion_transport.example.json")
 ```
 
 `illiad boris INPUTS` uses this workflow. Both interfaces require
-completed magnetic and profile ancestors. `rerun=True` in Python corresponds
+completed fieldsolver, magnetic and profile ancestors. `rerun=True` in Python corresponds
 to `--rerun`. The return value is the published transport results dictionary.
 
 `SAMPLING.POLOIDAL_ANGLE` defaults to `"geometric"`. Use `"straight"` to space
@@ -226,7 +230,7 @@ import matplotlib.pyplot as plt
 from illiad.plotting import poincare_figure
 from illiad.poincare_io import load_plane, load_plane_coordinates
 
-data = "output/EXAMPLE_BFIELD/data"
+data = "output/HIDRA/standard/magnetic/EXAMPLE_BFIELD/data"
 index = 0
 fig = poincare_figure(load_plane(data, index), load_plane_coordinates(data)[index],
                       minor_radius=0.19)
@@ -279,7 +283,7 @@ when you supply `output`.
 from illiad.stages import StagePaths
 from illiad.visualization import animate_ions
 
-run = StagePaths("EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "typ-001")
+run = StagePaths("HIDRA", "standard", "EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "typ-001")
 animate_ions(run, particle_ids=[0, 4, 12], color="energy")
 animate_ions(run, frame=8, resolution=(1920, 1080), output="IonTracePreview.png")
 animate_ions(run, history="path", frame_stride=2, fps=60, output="IonTraceAnim.mp4")
@@ -358,7 +362,8 @@ animate_ions(run, history="path", frame_stride=2, fps=60, output="IonTraceAnim.m
 
 Use the [source-checkout script](../misc_scripts/animate_ions.py) with
 ILLIAD installed. Run it directly with Python and supply the actual
-magnetic, profile and transport identifiers. Use `--output-root` if the
+magnetic, profile and transport identifiers. Use `--basis` for a basis other
+than `standard` and `--output-root` if the
 run is outside the default `output/` directory.
 
 ```bash
@@ -411,8 +416,8 @@ imageio-ffmpeg 0.6.0 with FFmpeg 7.0.2.
 
 The [Python namespace](PUBLIC_NAMESPACE.md) lists the stage and numerical
 interfaces. Flat v1 inputs, `IOHandler`, and the v1 flux and SOL command
-interfaces are retired. `illiad fieldsolver` uses the standalone v2 JSON
-schema, which breaks compatibility with the v1 invocation and settings.
+interfaces are retired. Schema 3 requires a managed fieldsolver ancestor.
+Regenerate previous trees using the current JSON templates.
 Each v2 stage publishes its effective
 configuration and product references in `manifest.json`. The
 [I/O contract](IO_ARCHITECTURE.md) specifies the filenames, axes, units, stage
