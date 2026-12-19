@@ -10,13 +10,13 @@ import numpy as np
 from tqdm import tqdm
 
 from .._plot_style import save_figure
-from ..config import ResolvedConfig
+from ..config import ResolvedConfig, resolve_config
 from ..flux import FluxCalculator, FluxGradientor, FluxInterpolator, shape_profile
 from ..flux.interpolator import nearest_plane, source_plane_indices
 from ..flux.straight_angle_output import StraightAngleOutput
 from ..manifest import read_manifest, start_stage
 from ..plotting import profile_field_figure
-from ..poincare import launch_seeds, omitted_seed_planes
+from ..poincare_solver import launch_seeds, omitted_seed_planes
 from ..poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, load_plane, load_plane_coordinates
 from ..stages import StageType
 from ._magnetic import load_field
@@ -240,8 +240,10 @@ def _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar
                    ELECTRIC_FIELD_UNITS="V/m" if units == "volts" else "1/m")
 
 
-def run_flux_profile(resolved: ResolvedConfig, *, rerun=False):
-    """Execute a resolved profile and return its published results."""
+def run_flux_profile(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) -> dict:
+    """Reconstruct a flux profile from JSON or a resolved configuration and return the published results."""
+    if not isinstance(resolved, ResolvedConfig):
+        resolved = resolve_config(resolved, StageType.FLUX_PROFILE)
     paths = resolved.paths
     if paths.stage != StageType.FLUX_PROFILE:
         raise ValueError("run_flux_profile requires a flux-profile configuration")

@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from functools import partial
+from pathlib import Path
 from time import perf_counter
 from zipfile import BadZipFile
 
@@ -11,9 +12,9 @@ import warp as wp
 from .. import plotting
 from .._plot_style import save_figure
 from .._wall_display import scatter_wall_angles_deg
-from ..boris import Boris
+from ..boris_solver import Boris
 from ..boris_diagnostics import deposition_histogram, impact_diagnostics, residence_time
-from ..config import ResolvedConfig
+from ..config import ResolvedConfig, resolve_config
 from ..manifest import read_manifest, start_stage
 from ..mesh.warp_mesh import make_density_grid, make_grid, sample_vectors, upload_magnetic_grid
 from ..poincare_io import PHI_FILENAME, load_plane, load_plane_coordinates
@@ -208,8 +209,10 @@ def _write_products(paths, history, ids, dt, mass, field, log, launch_temperatur
             "TRACE_SAMPLING_FILE": "trace_sampling.npz"}
 
 
-def run_ion_transport(resolved: ResolvedConfig, *, rerun=False):
-    """Run a resolved ion transport configuration and return its published results."""
+def run_ion_transport(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) -> dict:
+    """Run Boris ion transport from JSON or a resolved configuration and return the published results."""
+    if not isinstance(resolved, ResolvedConfig):
+        resolved = resolve_config(resolved, StageType.ION_TRANSPORT)
     paths = resolved.paths
     if paths.stage != StageType.ION_TRANSPORT:
         raise ValueError("run_ion_transport requires an ion-transport configuration")

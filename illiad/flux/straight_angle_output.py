@@ -10,7 +10,7 @@ from scipy.optimize import minimize_scalar
 from scipy.spatial import cKDTree
 
 from .._plot_style import SCIENTIFIC_STYLE, save_figure
-from ..poincare import launch_grid_positions, launch_seeds
+from ..poincare_solver import launch_grid_positions, launch_seeds
 from ..utilities.coordtrans import RTP_to_XYZ_many
 from .straight_angle import TAU, basis, fit_xy, reconstruct
 
