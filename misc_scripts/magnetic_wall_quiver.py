@@ -31,18 +31,20 @@ from misc_scripts.magnetic_footprint import (
     build_magnetic_field,
     make_initial_conditions,
 )
+from illiad._hidra import RMAJOR_M, RMINOR_M
 from illiad.plotting import global_plotPorts
 
 
 DEFAULT_INPUTS = {
     "ANALYSIS_NAME": "IOTA3_wall_quiver_1mm",
+    "BASIS": "standard",
     "CURRENT_TOR": 0.486,  # [kA]
     "CURRENT_HEL": 0.900,  # [kA]
     "CONFIG_TOR": "default_toroidal",
     "CONFIG_HEL": "default_helical",
     "ENABLE_ERRFIELD": True,
-    "RMAJOR": 0.72,  # [m]
-    "RMINOR": 0.19,  # [m]
+    "RMAJOR": RMAJOR_M,  # [m]
+    "RMINOR": RMINOR_M,  # [m]
     "WALL_OFFSET_M": 0.001,  # [m]; zero is allowed
     "NPHI": 60,
     "NTHETA": 25,

@@ -25,7 +25,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 os.chdir(PROJECT_ROOT)
 
+from illiad.config import _basis_metadata
 from illiad.mesh import Mesh
+from illiad.stages import StagePaths
+from illiad._hidra import RMAJOR_M, RMINOR_M
 from illiad.plotting import global_plotPorts
 from illiad.poincare_solver import Poincare
 from illiad.utilities.coordtrans import XYZ_to_RTP_many
@@ -38,6 +41,7 @@ DEFAULT_INPUTS = {
     "ANALYSIS_NAME": "IOTA5_footprint_1mm",
 
     # Magnetic configuration
+    "BASIS": "standard",
     "CURRENT_TOR": 0.486,  # [kA]
     "CURRENT_HEL": 0.710,  # [kA]
     "CONFIG_TOR": "default_toroidal",
@@ -45,8 +49,8 @@ DEFAULT_INPUTS = {
     "ENABLE_ERRFIELD": True,
 
     # Launch grid and tracing
-    "RMAJOR": 0.72,  # [m]
-    "RMINOR": 0.19,  # [m]
+    "RMAJOR": RMAJOR_M,  # [m]
+    "RMINOR": RMINOR_M,  # [m]
     "WALL_OFFSET_M": 0.001,  # [m], distance inside the circular wall
     "NPHI": 120,
     "NTHETA": 120,
@@ -176,15 +180,22 @@ def make_initial_conditions(params):
 
 def build_magnetic_field(params):
     """Load the configured toroidal, helical, and optional error fields."""
-    magnetic_field = Mesh(R0=params["RMAJOR"], a=params["RMINOR"])
+    basis = StagePaths("HIDRA", params["BASIS"])
+    geometry, fields = _basis_metadata(basis)
+    for radius in ("RMAJOR", "RMINOR"):
+        if radius in params and params[radius] != geometry[f"{radius}_M"]:
+            raise ValueError(f"{radius} conflicts with the named HIDRA basis")
+    magnetic_field = Mesh(R0=geometry["RMAJOR_M"], a=geometry["RMINOR_M"])
     magnetic_field.loadCartesianField(
-        coilCurrent=params["CURRENT_TOR"],
+        basis.data / fields["FIELD_FILE_TOR"],
+        coilCurrent=params["CURRENT_TOR"] * 1000 / fields["REFERENCE_CURRENT_A_TOR"],
         errField=params["ENABLE_ERRFIELD"],
         att_mult=params["CONFIG_TOR"],
     )
     magnetic_field.set_nonPer_errField()
     magnetic_field.addFieldPerturbation(
-        coilCurrent=params["CURRENT_HEL"],
+        basis.data / fields["FIELD_FILE_HEL"],
+        coilCurrent=params["CURRENT_HEL"] * 1000 / fields["REFERENCE_CURRENT_A_HEL"],
         att_mult=params["CONFIG_HEL"],
     )
     return magnetic_field

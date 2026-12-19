@@ -10,6 +10,8 @@ from illiad.visualization import animate_ions
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--machine", default="HIDRA")
+    parser.add_argument("--basis", default="standard")
     parser.add_argument("magnetic_id", metavar="MAGNETIC_ID")
     parser.add_argument("profile_id", metavar="PROFILE_ID")
     parser.add_argument("transport_id", metavar="TRANSPORT_ID")
@@ -57,7 +59,7 @@ def main(argv=None):
     if resolution is None and suffix == ".mp4":
         resolution = (3840, 2160)
 
-    run = StagePaths(args.magnetic_id, args.profile_id, args.transport_id, output_root=args.output_root)
+    run = StagePaths(args.machine, args.basis, args.magnetic_id, args.profile_id, args.transport_id, output_root=args.output_root)
     logging.basicConfig(level=logging.INFO)
     try:
         animate_ions(

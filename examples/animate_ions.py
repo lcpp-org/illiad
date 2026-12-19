@@ -5,7 +5,7 @@ from illiad.visualization import animate_ions
 
 
 if __name__ == "__main__":
-    run = StagePaths("EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "typ-001")
+    run = StagePaths("HIDRA", "standard", "EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "typ-001")
     animate_ions(run)
     animate_ions(run, history="path", fps=60, frame_stride=2,
                  resolution=(1920, 1080), output="IonTraceAnim.mp4")
