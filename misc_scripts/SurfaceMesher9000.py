@@ -10,7 +10,7 @@ import gmsh
 ##################################################
 def main():
 
-    profile = StagePaths(ANLYS_DIR, ANLYS_SUBDIR)
+    profile = StagePaths("HIDRA", "standard", ANLYS_DIR, ANLYS_SUBDIR)
     manifest = read_manifest(profile)
     results = manifest["results"]
 

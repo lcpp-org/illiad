@@ -416,6 +416,8 @@ def view(size, radius, layers, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--machine", default="HIDRA")
+    parser.add_argument("--basis", default="standard")
     parser.add_argument("--magnetic", required=True, help="Magnetic stage ID")
     parser.add_argument("--profile", required=True, help="Flux profile stage ID")
     parser.add_argument("--output-root", type=Path, default=Path("output"))
@@ -475,7 +477,7 @@ def main():
             to_rgba(getattr(args, f"{family}_color"))
             if not 0 <= opacity <= 1 or not np.isfinite(thickness) or thickness <= 0:
                 raise ValueError(f"{family} opacity must be in [0, 1] and thickness must be positive and finite")
-        paths = StagePaths(args.magnetic, args.profile, output_root=args.output_root)
+        paths = StagePaths(args.machine, args.basis, args.magnetic, args.profile, output_root=args.output_root)
         layers, radius, angles, closed = build_layers(SavedWireframe(paths), args)
         counts = {family: sum(len(layers.get((family, kind), ())) for kind in REGION_COLORS) for family in FAMILIES}
         print(f"Cross-section planes (degrees): {', '.join(f'{a % 360:g}' for a in angles)} "

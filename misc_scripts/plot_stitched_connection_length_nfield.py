@@ -114,11 +114,13 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="Replot an existing stitched nField / connection-length field."
     )
+    parser.add_argument("--machine", default="HIDRA")
+    parser.add_argument("--basis", default="standard")
     parser.add_argument(
         "analysis_dir",
         nargs="?",
         default=ANALYSIS_DIR,
-        help=f"Directory under output/ (default: {ANALYSIS_DIR}).",
+        help=f"Magnetic analysis name (default: {ANALYSIS_DIR}).",
     )
     parser.add_argument(
         "data_subdir",
@@ -429,19 +431,13 @@ def plot_plane(
 
 def main():
     args = parse_args()
-    magnetic = StagePaths(args.analysis_dir, output_root=PROJECT_ROOT / "output")
+    magnetic = StagePaths(args.machine, args.basis, args.analysis_dir, output_root=PROJECT_ROOT / "output")
     output_subdir = (
         args.data_subdir
         if args.output_subdir is None
         else args.output_subdir
     )
-    data_dir = (
-        PROJECT_ROOT
-        / "output"
-        / args.analysis_dir
-        / "data"
-        / args.data_subdir
-    )
+    data_dir = magnetic.data / args.data_subdir
     (
         field,
         rho,

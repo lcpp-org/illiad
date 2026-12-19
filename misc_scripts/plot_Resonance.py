@@ -15,9 +15,10 @@ import matplotlib.pyplot as plt
 
 from illiad.poincare_io import load_plane, plane_index_at_angle
 from illiad.stages import StagePaths
-from illiad.mesh import Mesh
+from misc_scripts.magnetic_footprint import build_magnetic_field
 
 
+BASIS = "standard"
 CURRENT_TOR = 0.581 # [kA]
 CURRENT_HEL = 0.581 #0.790 # [kA]
 CONFIG_TOR = "ideal_toroidal" #"default_toroidal"
@@ -140,15 +141,10 @@ def plotResonance(input_params=None):
             globals()[str(key)] = value
 
     ## DATA AND PLOTS *WILL* BE OVERWRITTEN IF THE DIRECTORY ALREADY EXISTS!!
-    stage = StagePaths(ANLYS_DIR)
+    stage = StagePaths("HIDRA", BASIS, ANLYS_DIR)
+    b_hidra = build_magnetic_field(globals())
     plot_dir = stage.plots / ANLYS_SUBDIR
     plot_dir.mkdir(parents=True, exist_ok=True)
-
-    ## DEFINE MESH AND LOAD MAGNETIC FIELD
-    b_hidra = Mesh(R0=0.72, a=0.19)
-    b_hidra.loadCartesianField(coilCurrent=CURRENT_TOR, errField=ENABLE_ERRFIELD, att_mult=CONFIG_TOR)
-    b_hidra.set_nonPer_errField()
-    b_hidra.addFieldPerturbation(coilCurrent=CURRENT_HEL, att_mult=CONFIG_HEL)
 
     mesh_nr = int(b_hidra.nr // 2 + 1)
     mesh_ntheta = int(b_hidra.ntheta / 2)

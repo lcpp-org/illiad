@@ -118,11 +118,13 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="Replot an existing connection-length volume dataset."
     )
+    parser.add_argument("--machine", default="HIDRA")
+    parser.add_argument("--basis", default="standard")
     parser.add_argument(
         "analysis_dir",
         nargs="?",
         default=ANALYSIS_DIR,
-        help=f"Directory under output/ (default: {ANALYSIS_DIR}).",
+        help=f"Magnetic analysis name (default: {ANALYSIS_DIR}).",
     )
     parser.add_argument(
         "data_subdir",
@@ -502,14 +504,13 @@ def plot_plane(
 
 def main():
     args = parse_args()
-    magnetic = StagePaths(args.analysis_dir, output_root=PROJECT_ROOT / "output")
-    analysis_dir = args.analysis_dir
+    magnetic = StagePaths(args.machine, args.basis, args.analysis_dir, output_root=PROJECT_ROOT / "output")
     data_subdir = args.data_subdir
     output_subdir = (
         data_subdir if OUTPUT_SUBDIR == DATA_SUBDIR else OUTPUT_SUBDIR
     )
-    data_dir = PROJECT_ROOT / "output" / analysis_dir / "data" / data_subdir
-    output_dir = PROJECT_ROOT / "output" / analysis_dir / "plots" / output_subdir
+    data_dir = magnetic.data / data_subdir
+    output_dir = magnetic.plots / output_subdir
     source = ShardedPlaneCrossingSource(data_dir)
     saved_phi_deg = np.asarray(source.plane_phi_deg)
     plane_indices = resolve_plane_indices(saved_phi_deg, args.phi)

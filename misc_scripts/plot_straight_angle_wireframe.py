@@ -166,7 +166,7 @@ def plot_plane(paths, args):
             handles.append(Line2D([], [], color=color, lw=width, ls=style, label=label))
     ax.autoscale()
     ax.set(aspect="equal", xlabel=r"$R-R_0$ (m)", ylabel=r"$Z$ (m)",
-           title=fr"{paths.name} magnetic wireframe · $\phi={phi:g}^\circ$")
+           title=fr"{paths.bfield} magnetic wireframe · $\phi={phi:g}^\circ$")
     if handles:
         ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(.5, -.12), ncols=2)
     if not charts:
@@ -181,6 +181,8 @@ def plot_plane(paths, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--machine", default="HIDRA")
+    parser.add_argument("--basis", default="standard")
     parser.add_argument("--magnetic", required=True, help="Magnetic stage ID")
     parser.add_argument("--profile", required=True, help="Flux profile stage ID")
     parser.add_argument("--output-root", type=Path, default=Path("output"))
@@ -195,7 +197,7 @@ def main():
     if args.n_psi < 1 or args.n_theta < 1:
         parser.error("Contour counts must be positive")
     try:
-        plot_plane(StagePaths(args.magnetic, args.profile, output_root=args.output_root), args)
+        plot_plane(StagePaths(args.machine, args.basis, args.magnetic, args.profile, output_root=args.output_root), args)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
 
