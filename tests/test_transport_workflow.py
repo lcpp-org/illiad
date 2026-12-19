@@ -6,6 +6,8 @@ import subprocess
 import numpy as np
 import pytest
 
+from basis_fixture import publish_basis
+
 import illiad
 from illiad.config import resolve_config
 from illiad.manifest import read_manifest, start_stage
@@ -28,14 +30,12 @@ def magnetic(tmp_path):
     tor = np.zeros(shape)
     phi = np.arange(1, 3)*2*np.pi/10
     tor[0], tor[1] = -np.sin(phi), -np.cos(phi)
-    np.save(tmp_path / "tor.npy", tor)
-    np.save(tmp_path / "hel.npy", tor * 0.25)
-    cfg = resolve(tmp_path, "magnetic", ANALYSIS={"NAME": "torus"}, SAMPLING={"NLINES": 4, "NPLANES": 4},
-                  MAGNETIC={"FIELD_FILE_TOR": "tor.npy", "FIELD_FILE_HEL": "hel.npy",
-                            "CONFIG_HEL": "reverse_helical", "CURRENT_TOR": 1.2, "ENABLE_ERRFIELD": True})
+    publish_basis(tmp_path / "output", tor, tor * 0.25)
+    cfg = resolve(tmp_path, "magnetic", ANALYSIS={"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus"}, SAMPLING={"NLINES": 4, "NPLANES": 4},
+                  MAGNETIC={"CONFIG_HEL": "reverse_helical", "CURRENT_TOR": 1.2, "ENABLE_ERRFIELD": True})
     theta = np.arange(32)*2*np.pi/32
     angles = cfg.configuration["SAMPLING"]["PHI_DEG"]
-    with start_stage(cfg.paths, cfg.configuration) as run:
+    with start_stage(cfg.paths, cfg._snapshot) as run:
         np.save(cfg.paths.data / PHI_FILENAME, angles)
         for i in range(4):
             radii = np.array([0.15, 0.10 + i*0.002, 0.045, 0.0])[:, None] * np.ones_like(theta)
@@ -50,9 +50,9 @@ def profile(root, *, units="1/m", count=10, with_density=True, product="fields",
                          "MAX_SUBSETS": 1, "PLOT_ALL": False, "FOURIER_MAX_GAP_DEG": max_gap}}
     if product == "fields":
         settings["INTERPOLATION"] = {"NPHI": count, "MODE": "2d", "GUESS_PHI_INDEX": -1, "DEBUG": False}
-    cfg = resolve(root, "flux_profile", ANALYSIS={"NAME": "torus", "PROFILE": "core"}, **settings)
+    cfg = resolve(root, "flux_profile", ANALYSIS={"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "PROFILE": "core"}, **settings)
     results = {"SELECTED_LCFS_INDEX": 1, "PRODUCT": product}
-    with start_stage(cfg.paths, cfg.configuration) as run:
+    with start_stage(cfg.paths, cfg._snapshot) as run:
         if product == "fields":
             vector = np.zeros((3, 4, 6, count))
             vector[2] = 2
@@ -66,7 +66,7 @@ def profile(root, *, units="1/m", count=10, with_density=True, product="fields",
 
 
 def transport_input(root, **overrides):
-    base = dict(ANALYSIS={"NAME": "torus", "PROFILE": "core", "RUN": "trace-001"},
+    base = dict(ANALYSIS={"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "PROFILE": "core", "RUN": "trace-001"},
                 INTEGRATION={"DT": 1e-9, "TMAX": 3.25e-9}, PLASMA={"PLASMA_POTENTIAL": -3},
                 SAMPLING={"DELTRS": [0, 0.004], "NPHI": 2, "NTHETA": 3, "NPARTICLES_PER_EMITTER": 2},
                 TRACKING={"NPHI": 2, "NTHETA": 2, "NPARTICLES_PER_EMITTER": 1, "STRIDE": 2})
@@ -76,7 +76,7 @@ def transport_input(root, **overrides):
 def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     # Produce a genuine normalized profile electric field from a supplied scalar.
     np.save(tmp_path / "potential.npy", np.broadcast_to(np.linspace(1, 0, 4), (10, 6, 4)))
-    parent = resolve(tmp_path, "flux_profile", ANALYSIS={"NAME": "torus", "PROFILE": "core"},
+    parent = resolve(tmp_path, "flux_profile", ANALYSIS={"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "PROFILE": "core"},
                      FLUX={"LCFS_INDEX": 1, "NPHI": 2, "NTHETA": 12, "MAX_SUBSETS": 1, "PLOT_ALL": False, "FOURIER_MODES": 5},
                      INTERPOLATION={"NPHI": 10}, GRADIENT={"INPUT_FIELD_FILE": "potential.npy", "FILTER_OUTSIDE_LCFS": False})
     flux.run_flux_profile(parent)
@@ -90,7 +90,7 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     doc = read_manifest(paths)
     result = doc["results"]
     assert "PLANE_CROSSINGS_FILE" not in result
-    assert doc["configuration"] == cfg.configuration
+    assert doc["configuration"] == cfg._snapshot
     assert paths.directory == parent.paths.directory / "transport/trace-001"
     assert result["N_EMITTERS"] == 12 and result["N_PARTICLES"] == 24 and result["N_TRACKED"] == 4
     assert result["SELECTED_LCFS_INDEX"] == 1 and result["INTEGRATION_UPDATES"] == 3
@@ -126,7 +126,7 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     assert read_manifest(paths) == doc
     replaced = cli(cfg, "--rerun")
     assert replaced.returncode == 0, replaced.stderr
-    old, = paths.output_root.glob(".illiad/torus/archive-*/torus/profiles/core/transport/trace-001/manifest.json")
+    old, = paths.output_root.glob(".illiad/HIDRA/standard/archive-*/HIDRA/standard/magnetic/torus/profiles/core/transport/trace-001/manifest.json")
     assert json.loads(old.read_text()) == doc
     archived_plots = old.parent / "plots"
     assert {p.relative_to(archived_plots).as_posix() for p in archived_plots.rglob("*.png")} == expected_figures
@@ -174,7 +174,7 @@ def test_effective_fields_and_collision_parameters(magnetic, tmp_path, monkeypat
                           PLASMA=plasma, COLLISIONS={"ION_NEUTRAL": "langevin", "ION_ION": "fokker_planck"})
     expected_v = -2.5 if direct else 1.5*np.log(3.1 * KG_PER_AMU / (np.pi * ELECTRON_MASS_KG))
     settings = cfg.configuration
-    field = transport.load_field(settings, cfg.paths.directory)
+    field = transport.load_field(settings)
     grid = upload_magnetic_grid(field, device="cpu")
     xyz = np.array([[0, 0.8, 0.02]])
     np.testing.assert_allclose(sample_vectors(grid, xyz)[0], field.interpField(xyz[0])[0])
@@ -236,7 +236,7 @@ def test_preflight_preserves_stage(magnetic, tmp_path, problem):
         return
     cfg = transport_input(tmp_path)
     if problem == "missing_chart":
-        with start_stage(cfg.paths, cfg.configuration) as run:
+        with start_stage(cfg.paths, cfg._snapshot) as run:
             run.mark_complete({"old": True})
         cfg = transport_input(tmp_path, SAMPLING={"NPHI": 2, "NTHETA": 3, "NPARTICLES_PER_EMITTER": 2,
                                                  "POLOIDAL_ANGLE": "straight"})
@@ -251,7 +251,7 @@ def test_preflight_preserves_stage(magnetic, tmp_path, problem):
     elif problem == "missing_plane":
         plane_path(magnetic.data, 1).unlink()
     elif problem == "stage_local":
-        with start_stage(cfg.paths, cfg.configuration) as run:
+        with start_stage(cfg.paths, cfg._snapshot) as run:
             np.save(cfg.paths.data / "old.npy", np.zeros((3, 4, 6, 10)))
             run.mark_complete({"old": True})
         cfg = transport_input(tmp_path, PLASMA={"FIELD_FILE_ELECTRIC": str(cfg.paths.data/"old.npy")})
@@ -265,7 +265,7 @@ def test_preflight_preserves_stage(magnetic, tmp_path, problem):
         assert read_manifest(cfg.paths)["results"] == {"old": True}
     else:
         assert not cfg.paths.directory.parent.exists()
-    assert not list(cfg.paths.output_root.glob(".illiad/torus/archive-*"))
+    assert not list(cfg.paths.output_root.glob(".illiad/HIDRA/standard/archive-*"))
 
 
 def test_straight_launch_from_plotless_profile(magnetic, tmp_path, monkeypatch):
@@ -277,7 +277,7 @@ def test_straight_launch_from_plotless_profile(magnetic, tmp_path, monkeypatch):
         r = np.array([.15, .10, .045, 0.0])[:, None] * np.ones_like(phase)
         np.save(plane_path(magnetic.data, index), np.stack((np.broadcast_to(phase % (2*np.pi), r.shape), r), axis=1))
     np.save(tmp_path/"potential.npy", np.broadcast_to(np.linspace(1, 0, 4), (10, 6, 4)))
-    parent = resolve(tmp_path, "flux_profile", ANALYSIS={"NAME": "torus", "PROFILE": "core"},
+    parent = resolve(tmp_path, "flux_profile", ANALYSIS={"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "PROFILE": "core"},
                      FLUX={"LCFS_INDEX": 1, "NPHI": 2, "PLOT_ALL": False, "STRAIGHT_ANGLE": True},
                      INTERPOLATION={"NPHI": 10}, GRADIENT={"INPUT_FIELD_FILE": "potential.npy", "FILTER_OUTSIDE_LCFS": False})
     results = flux.run_flux_profile(parent)
