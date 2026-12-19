@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from illiad.boris import Boris
+from illiad.boris_solver import Boris
 from illiad.particle import Ion
 from illiad.plane_crossing_plots import histogram_values, load_histogram
 from illiad.utilities.physical_constants import JOULES_PER_EV

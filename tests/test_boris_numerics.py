@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import warp as wp
 
-from illiad.boris import Boris, _collision_config
+from illiad.boris_solver import Boris, _collision_config
 from illiad.collisions import CollisionConfig, collide
 from illiad.mesh.warp_mesh import make_density_grid, make_grid, sample_vectors
 from illiad.utilities.coordtrans import RTP_to_XYZ, XYZ_to_RTP_many
