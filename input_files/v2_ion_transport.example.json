@@ -1,6 +1,8 @@
 {
   "ANALYSIS": {
-    "NAME": "EXAMPLE_BFIELD",
+    "MACHINE": "HIDRA",
+    "BASIS": "standard",
+    "BFIELD": "EXAMPLE_BFIELD",
     "PROFILE": "EXAMPLE_PROFILE",
     "RUN": "typ-001"
   },
