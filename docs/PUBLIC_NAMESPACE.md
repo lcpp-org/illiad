@@ -38,7 +38,8 @@ Pass `load_magnetic_field` a mesh initialized with the resolved major and minor
 radii, the resolved `MAGNETIC` section, and `periodicity` from
 `GEOMETRY.MAGNETIC_PERIODICITY`. It loads the normalized coil contributions
 and sets the effective laboratory Cartesian error vector. Direct mesh calls
-to `setErrorField(xyz_t)` take `[Bx, By, Bz]` in tesla.
+to `setErrorField(xyz_t)` take `[Bx, By, Bz]` in tesla. Pass an explicit
+array or filename to `Mesh.loadCartesianField` and `Mesh.addFieldPerturbation`.
 [Magnetic assembly contract](IO_ARCHITECTURE.md#magnetic-analysis)
 
 ## Poincare and Flux Analyses
@@ -65,9 +66,9 @@ major and minor radii in metres, and a mapping of coil types to currents in ampe
 It returns the Cartesian field in tesla with axes `(component, r, theta, phi)`.
 It sums the file's filaments at the supplied currents. Coil parsing validates
 finite vertices, consistent signed turns, and tagged closing markers.
-Use `illiad fieldsolver` for per-set bases, clockwise offsets and sidecars.
-Its [configuration](IO_ARCHITECTURE.md#magnetic-basis-generation) is independent
-of `resolve_config` and `StagePaths`.
+Use `illiad fieldsolver` to generate a [named basis](IO_ARCHITECTURE.md#magnetic-basis-generation)
+with per-set clockwise offsets, signed reference currents and one stage
+manifest. The workflow uses `resolve_config` and `StagePaths`.
 
 `illiad.sol.build_sol_magnetic_field` takes resolved `MAGNETIC` and `GEOMETRY`
 sections and a device. `load_lcfs_boundary(magnetic_data, phi_deg, lcfs_index)`

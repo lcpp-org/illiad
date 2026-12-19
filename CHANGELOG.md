@@ -5,6 +5,15 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ## [Unreleased]
 
+- **Breaking change (manifest schema 3)** — Add `ANALYSIS.MACHINE` and
+  `ANALYSIS.BASIS` to each workflow. Use `ANALYSIS.BFIELD` for the magnetic
+  configuration in all downstream inputs. Generate an immutable named basis using
+  `FIELDSOLVER` settings. One manifest records HIDRA geometry, coil inputs,
+  reference currents and array metadata. Magnetic configurations inherit
+  that basis under `output/HIDRA/<BASIS>/magnetic/<BFIELD>/`. External magnetic
+  paths, individual sidecars and historical manifests are no longer accepted.
+  Start a fresh tree with the [current examples](README.md#analysis-workflow).
+
 - Expose `illiad.fieldsolve`, `illiad.poincare`, `illiad.flux_profile` and
   `illiad.boris` for JSON-driven workflows. Import the numerical classes
   from `illiad.poincare_solver` and `illiad.boris_solver`.

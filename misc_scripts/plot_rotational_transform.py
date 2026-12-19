@@ -28,7 +28,9 @@ def parse_args():
             "an existing Poincare analysis."
         )
     )
-    parser.add_argument("analysis_dir", help="Existing directory under output/.")
+    parser.add_argument("--machine", default="HIDRA")
+    parser.add_argument("--basis", default="standard")
+    parser.add_argument("analysis_dir", help="Magnetic analysis name.")
     parser.add_argument("--phi-deg", type=float, default=None,
         help="Toroidal plane in degrees (default: the Poincare initial plane).",
     )
@@ -125,7 +127,7 @@ def plot_rotational_transform(initial_radii, iota, lcfs_index, phi_deg, analysis
 
 def main():
     args = parse_args()
-    paths = StagePaths(args.analysis_dir, output_root=PROJECT_ROOT / "output")
+    paths = StagePaths(args.machine, args.basis, args.analysis_dir, output_root=PROJECT_ROOT / "output")
     document = read_manifest(paths)
     if document["configuration"]["INTEGRATION"]["DOUBLE_LINE"]:
         raise ValueError("Rotational transform requires forward-only crossings.")

@@ -1,6 +1,8 @@
 {
   "ANALYSIS": {
-    "NAME": "DEFAULT",
+    "MACHINE": "HIDRA",
+    "BASIS": "standard",
+    "BFIELD": "DEFAULT",
     "OUTPUT_ROOT": "output"
   },
   "MAGNETIC": {

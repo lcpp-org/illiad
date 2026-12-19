@@ -8,6 +8,8 @@ import shutil
 import numpy as np
 import pytest
 
+from basis_fixture import publish_basis
+
 from illiad.cli import main
 from illiad.config import ConfigError, resolve_config
 from illiad.manifest import start_stage
@@ -15,9 +17,9 @@ from illiad.stages import StagePaths
 
 
 IDENTITY = {
-    "magnetic": {"NAME": "IOTA3"},
-    "flux_profile": {"NAME": "IOTA3", "PROFILE": "LCFS20"},
-    "ion_transport": {"NAME": "IOTA3", "PROFILE": "LCFS20", "RUN": "trace-001"},
+    "magnetic": {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "IOTA3"},
+    "flux_profile": {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "IOTA3", "PROFILE": "LCFS20"},
+    "ion_transport": {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "IOTA3", "PROFILE": "LCFS20", "RUN": "trace-001"},
 }
 EXAMPLES = Path(__file__).resolve().parents[1] / "input_files"
 
@@ -37,13 +39,13 @@ def resolve(base, stage, **sections):
 def workspace(tmp_path):
     directory = tmp_path / "input_files"
     directory.mkdir()
-    for basis in ("It1000_Ih000", "It000_Ih1000"):
-        np.save(directory / f"{basis}_Iv000_1p000_1p000_64bit.npy", np.zeros((3, 2, 3, 3)))
+    arr = np.zeros((3, 3, 3, 3))
+    publish_basis(tmp_path / "output", arr, arr)
     return tmp_path
 
 
 def publish(resolved, results, files=()):
-    with start_stage(resolved.paths, resolved.configuration) as run:
+    with start_stage(resolved.paths, resolved._snapshot) as run:
         for filename in files:
             (resolved.paths.data / filename).touch()
         run.mark_complete(results)
@@ -73,7 +75,7 @@ def test_magnetic_defaults_and_no_writes(workspace, monkeypatch):
     monkeypatch.chdir(workspace / "inputs")
     result = resolve_config(input_file, "magnetic", workspace)
     assert result.input_file == workspace / input_file
-    assert result.paths == StagePaths("IOTA3", output_root=workspace / "output")
+    assert result.paths == StagePaths("HIDRA", "standard", "IOTA3", output_root=workspace / "output")
     assert result.configuration["MAGNETIC"]["CONFIG_TOR"] == 0.9448
     assert result.configuration["MAGNETIC"]["CONFIG_HEL"] == 0.902284
     assert result.configuration["MAGNETIC"]["POLARITY_HEL"] == "default"
@@ -96,7 +98,7 @@ def snapshot(base):
 
 @pytest.mark.parametrize("contents,key", [
     ("{broken", "Expecting"), ("[]", "JSON object"),
-    ('{"ANALYSIS":{"NAME":"a","NAME":"b"}}', "Duplicate key ANALYSIS.NAME"),
+    ('{"ANALYSIS":{"BFIELD":"a","BFIELD":"b"}}', "Duplicate key ANALYSIS.BFIELD"),
     ('{"ANALYSIS": {}, "ANALYSIS": {}}', "Duplicate key ANALYSIS"),
     ('{"MAGNETIC":{"CURRENT_HEL":1e500}}', "MAGNETIC.CURRENT_HEL"),
     ('{"SAMPLING":{"START_RADIUS":NaN}}', "SAMPLING.START_RADIUS"),
@@ -109,6 +111,8 @@ def test_bad_json(tmp_path, contents, key):
 
 
 @pytest.mark.parametrize("stage,section,key,value", [
+    ("magnetic", "ANALYSIS", "MACHINE", "unknown"),
+    ("magnetic", "ANALYSIS", "BASIS", "../other"),
     ("magnetic", "SAMPLING", "NLINES", True),
     ("magnetic", "SAMPLING", "NLINES", 5.1),
     ("magnetic", "SAMPLING", "NPLANES", 0),
@@ -129,7 +133,8 @@ def test_bad_json(tmp_path, contents, key):
     ("magnetic", "MAGNETIC", "ERROR_FIELD_XYZ_T", [1.0, True, 0.0]),
     ("magnetic", "MAGNETIC", "CURRENT_HEL", 10**500),
     ("magnetic", "SAMPLING", "START_RADIUS", 0.01),
-    ("magnetic", "ANALYSIS", "NAME", "../escape"),
+    ("magnetic", "ANALYSIS", "BFIELD", "../escape"),
+    ("magnetic", "ANALYSIS", "NAME", "obsolete"),
     ("magnetic", "ANALYSIS", "RUN", "surplus"),
     ("flux_profile", "MAGNETIC", "CURRENT_TOR", 0.5),
     ("flux_profile", "FLUX", "ISLAND_ALGORITHM", "histogram"),
@@ -154,12 +159,16 @@ def test_bad_json(tmp_path, contents, key):
 ])
 def test_rejects_bad_keys_and_values(workspace, stage, section, key, value):
     with pytest.raises(ConfigError, match=f"{section}.{key}"):
-        resolve(workspace, stage, **{section: {key: value}})
+        values = dict(IDENTITY[stage]) if section == "ANALYSIS" else {}
+        resolve(workspace, stage, **{section: {**values, key: value}})
 
 
 @pytest.mark.parametrize("stage,analysis,missing", [
-    ("magnetic", {}, "NAME"), ("flux_profile", {"NAME": "a"}, "PROFILE"),
-    ("ion_transport", {"NAME": "a", "PROFILE": "p"}, "RUN"),
+    ("magnetic", {"BASIS": "standard", "BFIELD": "a"}, "MACHINE"),
+    ("magnetic", {"MACHINE": "HIDRA", "BFIELD": "a"}, "BASIS"),
+    ("magnetic", {"MACHINE": "HIDRA", "BASIS": "standard"}, "BFIELD"),
+    ("flux_profile", {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "a"}, "PROFILE"),
+    ("ion_transport", {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "a", "PROFILE": "p"}, "RUN"),
 ])
 def test_required_identity(workspace, stage, analysis, missing):
     with pytest.raises(ConfigError, match=f"ANALYSIS.{missing}"):
@@ -176,15 +185,13 @@ def test_magnetic_override_loads_requested_basis_in_ka(workspace, monkeypatch, t
     hel_basis = np.zeros_like(tor_basis)
     tor_basis[0] = 1.0
     hel_basis[1] = 2.0
-    np.save(workspace / "base.npy", tor_basis)
-    np.save(workspace / "add.npy", hel_basis)
-    resolved = resolve(workspace, "magnetic", MAGNETIC={
-        "FIELD_FILE_TOR": "base.npy", "FIELD_FILE_HEL": "add.npy",
+    paths = publish_basis(workspace / "output", tor_basis, hel_basis, name="alternate")
+    resolved = resolve(workspace, "magnetic", ANALYSIS={**IDENTITY["magnetic"], "BASIS": "alternate"}, MAGNETIC={
         "CURRENT_TOR": 0.486, "CURRENT_HEL": 0.790, "ENABLE_ERRFIELD": False,
         "CONFIG_TOR": tor, "CONFIG_HEL": hel,
     })
     config = resolved.configuration["MAGNETIC"]
-    assert Path(config["FIELD_FILE_TOR"]) == workspace / "base.npy"
+    assert Path(config["FIELD_FILE_TOR"]) == paths.data / "tor.npy"
     mesh = Mesh(R0=0.72, a=0.19)
     load_magnetic_field(mesh, config)
     assert not mesh.errField
@@ -192,7 +199,7 @@ def test_magnetic_override_loads_requested_basis_in_ka(workspace, monkeypatch, t
     np.testing.assert_allclose(mesh.By, hel_sign * 2 * 0.790 * 0.955 * 0.9448)
 
 
-def test_dangling_field_path(workspace):
+def test_external_field_path_rejected(workspace):
     with pytest.raises(ConfigError, match="MAGNETIC.FIELD_FILE_TOR"):
         resolve(workspace, "magnetic", MAGNETIC={"FIELD_FILE_TOR": "absent.npy"})
 
@@ -406,19 +413,44 @@ def test_override_and_disabled_density(workspace, profile):
         resolve(workspace, "ion_transport", COLLISIONS={"ION_ION": "fokker_planck"})
 
 
-def test_missing_parents(workspace, magnetic):
-    with pytest.raises(ConfigError, match="manifest.json"):
+def test_magnetic_siblings_share_one_basis(workspace, magnetic):
+    before = snapshot(magnetic.paths.directory)
+    sibling = resolve(workspace, "magnetic", ANALYSIS={**IDENTITY["magnetic"], "BFIELD": "IOTA4"},
+                      MAGNETIC={"CURRENT_TOR": 0.51})
+    publish(sibling, {"DETECTED_LCFS_INDEX": 1, "AVAILABLE_SURFACE_INDICES": [1]})
+    assert magnetic.paths.ancestors == sibling.paths.ancestors
+    first, second = (cfg.configuration["MAGNETIC"] for cfg in (magnetic, sibling))
+    assert first["FIELD_FILE_TOR"] == second["FIELD_FILE_TOR"]
+    assert first["MULTIPLIER_TOR"] != second["MULTIPLIER_TOR"]
+    assert snapshot(magnetic.paths.directory) == before
+
+
+@pytest.mark.parametrize("index,command", [(0, "fieldsolver"), (1, "poincare"), (2, "flux-profile")])
+def test_missing_parent_identifies_stage_path_and_command(workspace, profile, index, command):
+    missing = (*profile.paths.ancestors, profile.paths)[index]
+    missing.manifest.unlink()
+    with pytest.raises(ConfigError) as error:
         resolve(workspace, "ion_transport")
-    magnetic.paths.manifest.unlink()
-    with pytest.raises(ConfigError, match="manifest.json"):
-        resolve(workspace, "flux_profile")
+    message = str(error.value)
+    assert missing.stage.value in message
+    assert str(missing.manifest) in message
+    assert f"Run illiad {command} " in message
 
 
 @pytest.mark.parametrize("ancestor,keys,value,match", [
+    (2, ["schema_version"], 2, "Regenerate the hierarchy"),
+    (2, ["configuration", "ANALYSIS", "BASIS"], "other", "ANALYSIS.BASIS"),
+    (2, ["configuration", "GEOMETRY", "RMAJOR_M"], 0.73, "HIDRA geometry"),
+    (2, ["configuration", "FIELDSOLVER", "COIL_SETS", 0, "REFERENCE_CURRENT_A"], -500, "conflicts"),
+    (2, ["results", "FIELD_FILE_TOR"], "elsewhere.npy", "FIELD_FILE_TOR"),
+    (2, ["results", "STORED_MESH_COUNTS"], [3, 3, 2], "mesh counts"),
+    (2, ["results", "LAYOUT", "UNITS"], "mT", "layout"),
     (0, ["complete"], False, "incomplete"), (1, ["complete"], False, "incomplete"),
     (0, ["stage"], "ion_transport", "Expected stage"),
     (1, ["schema_version"], 1, "schema_version"),
+    (0, ["configuration", "ANALYSIS", "BFIELD"], "other", "ANALYSIS.BFIELD"),
     (1, ["configuration", "ANALYSIS", "PROFILE"], "other", "ANALYSIS.PROFILE"),
+    (1, ["configuration", "GEOMETRY", "RMAJOR_M"], 0.73, "HIDRA geometry"),
     (0, ["results", "AVAILABLE_SURFACE_INDICES"], [True], "SAMPLING.LAUNCH_SURFACE_INDEX.*AVAILABLE_SURFACE_INDICES"),
     (0, ["results", "DETECTED_LCFS_INDEX"], 99, "DETECTED_LCFS_INDEX"),
     (0, ["configuration", "MAGNETIC", "FIELD_FILE_HEL"], "relative.npy", "MAGNETIC.FIELD_FILE_HEL"),
@@ -429,7 +461,7 @@ def test_missing_parents(workspace, magnetic):
     (1, ["results", "FIELD_FILE_ELECTRIC"], "../escape.npy", "FIELD_FILE_ELECTRIC"),
 ])
 def test_rejects_bad_ancestor(workspace, magnetic, profile, ancestor, keys, value, match):
-    path = (magnetic, profile)[ancestor].paths.manifest
+    path = (magnetic.paths, profile.paths, magnetic.paths.ancestors[0])[ancestor].manifest
     doc = json.loads(path.read_text())
     obj = doc
     for key in keys[:-1]:
@@ -455,26 +487,17 @@ def test_relocated_tree(workspace, profile, tmp_path_factory):
     result = resolve(dest, "ion_transport", ANALYSIS=analysis)
     assert result.paths.output_root == dest / "moved"
     cfg = result.configuration
-    assert Path(cfg["MAGNETIC"]["FIELD_FILE_HEL"]).is_relative_to(workspace)
-    assert (result.paths.ancestors[1].data / cfg["PLASMA"]["FIELD_FILE_ELECTRIC"]).is_file()
+    assert Path(cfg["MAGNETIC"]["FIELD_FILE_HEL"]).is_relative_to(dest / "moved")
+    assert (result.paths.ancestors[-1].data / cfg["PLASMA"]["FIELD_FILE_ELECTRIC"]).is_file()
     assert str(workspace / "output") not in json.dumps(cfg)
 
 
 def test_v2_examples_match_defaults_and_inherit_detected_lcfs(workspace):
-    generation = json.loads((EXAMPLES / "v2_fieldsolver.example.json").read_text())
-    output = Path(generation["OUTPUT_DIR"])
-    (workspace / output).mkdir(parents=True)
-    basis_paths = {f"FIELD_FILE_{key}": str(output / coil["OUTPUT_FILE"])
-                   for key, coil in zip(("TOR", "HEL", "VERT"), generation["COIL_SETS"], strict=True)}
-    for filename in basis_paths.values():
-        np.save(workspace / filename, np.zeros((3, 2, 3, 3)))
-
     for stage in IDENTITY:
         example = EXAMPLES / f"v2_{stage}.example.json"
         inputs = json.loads(example.read_text())
         result = resolve_config(example, stage, workspace)
-        overrides = {"MAGNETIC": basis_paths} if stage == "magnetic" else {}
-        defaults = resolve(workspace, stage, ANALYSIS=inputs["ANALYSIS"], **overrides)
+        defaults = resolve(workspace, stage, ANALYSIS=inputs["ANALYSIS"])
         assert result.configuration == defaults.configuration
         if stage == "magnetic":
             publish(result, {"DETECTED_LCFS_INDEX": 17, "AVAILABLE_SURFACE_INDICES": [17, 20]})

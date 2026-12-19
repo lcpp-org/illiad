@@ -8,11 +8,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
+from basis_fixture import publish_basis, publish_circles
+
 import illiad
 from illiad.config import resolve_config
 from illiad.flux import calculator, interpolator
-from illiad.manifest import read_manifest, start_stage
-from illiad.poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
+from illiad.manifest import read_manifest
+from illiad.poincare_io import plane_path
 from illiad.workflows import flux
 
 
@@ -22,43 +24,22 @@ def parent(tmp_path, request):
     angles = np.arange(1, 13) * 2*np.pi / 60
     basis = np.zeros((3, 5, 8, len(angles)))
     basis[0], basis[1] = -np.sin(angles), -np.cos(angles)
-    np.save(tmp_path / "tor.npy", basis)
-    np.save(tmp_path / "hel.npy", 0*basis)
+    publish_basis(tmp_path / "output", basis, 0*basis)
     path = tmp_path / "magnetic.json"
     path.write_text(json.dumps({
-        "ANALYSIS": {"NAME": "torus"},
-        "MAGNETIC": {"FIELD_FILE_TOR": "tor.npy", "FIELD_FILE_HEL": "hel.npy", "ENABLE_ERRFIELD": False},
+        "ANALYSIS": {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus"},
+        "MAGNETIC": {"ENABLE_ERRFIELD": False},
         "SAMPLING": {"NLINES": 4, "NPLANES": 6},
         "INTEGRATION": {"DOUBLE_LINE": double},
     }))
     magnetic = resolve_config(path, "magnetic", tmp_path)
-    phi = np.array(magnetic.configuration["SAMPLING"]["PHI_DEG"])
-    with start_stage(magnetic.paths, magnetic.configuration) as run:
-        np.save(magnetic.paths.data / PHI_FILENAME, phi)
-        theta = np.arange(32)*2*np.pi/32
-        counts = np.empty((4, len(phi)), dtype=np.int64)
-        for i, angle in enumerate(phi):
-            # Concentric circles about a slightly displaced magnetic axis.
-            radii = np.array([0.16, 0.12 + i*0.002, 0.05 + i*0.002, 0.0])
-            xy = 0.015 + radii[:, None] * np.exp(1j*theta)
-            plane = np.stack((np.angle(xy) % (2*np.pi), np.abs(xy)), axis=1)
-            if double:
-                split = 10 + i
-                counts[:, i] = len(theta) - split
-                plane = np.concatenate((plane[:, :, split:], plane[:, :, :split][:, :, ::-1]), axis=2)
-            np.save(plane_path(magnetic.paths.data, i), plane)
-        results = {"DETECTED_LCFS_INDEX": 0, "AVAILABLE_SURFACE_INDICES": [0, 1, 2, 3],
-                   "NPLANES": len(phi), "PHI_DEG_FILE": PHI_FILENAME}
-        if double:
-            np.save(magnetic.paths.data / FORWARD_COUNTS_FILENAME, counts)
-            results["FORWARD_COUNTS_FILE"] = FORWARD_COUNTS_FILENAME
-        run.mark_complete(results)
+    publish_circles(magnetic, double)
     return magnetic.paths
 
 
 def profile(tmp_path, name="core", *, product="fields", alpha=1, gradient=None, plot_all=False, big_mesh=True,
             target_planes=6, use_defaults=False, debug=None):
-    config = {"ANALYSIS": {"NAME": "torus", "PROFILE": name},
+    config = {"ANALYSIS": {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "PROFILE": name},
               "FLUX": {"PRODUCT": product, "NPHI": 2, "NTHETA": 24, "MAX_SUBSETS": 1,
                        "LCFS_INDEX": 1, "PLOT_ALL": plot_all, "BIG_MESH": big_mesh}}
     if not use_defaults:
@@ -83,7 +64,7 @@ def test_fitted_profile_uses_the_assembled_field_symmetry(parent, tmp_path, erro
         document = json.loads(parent.manifest.read_text())
         document["configuration"]["MAGNETIC"].update(ENABLE_ERRFIELD=True, ERROR_FIELD_XYZ_T=error)
         parent.manifest.write_text(json.dumps(document))
-    config = profile(tmp_path, target_planes=30).configuration
+    config = profile(tmp_path, target_planes=30)._snapshot
     # Twelve degrees is absent in the saved 60-degree grid and shares a
     # magnetic period image with 300. The actual 60-degree plane is preferred.
     if error and error[0]:
@@ -166,7 +147,7 @@ def test_installed_reconstruction_and_rerun(parent, tmp_path, monkeypatch):
     assert run.returncode == 0, run.stderr
     paths = cfg.paths
     doc = read_manifest(paths)
-    assert doc["configuration"] == cfg.configuration
+    assert doc["configuration"] == cfg._snapshot
     result = doc["results"]
     assert result["PRODUCT"] == "reconstruction" and result["SELECTED_LCFS_INDEX"] == 1
     assert "FIELD_FILE_ELECTRIC" not in result and result["ALPHA"] is None
@@ -188,7 +169,7 @@ def test_installed_reconstruction_and_rerun(parent, tmp_path, monkeypatch):
     subprocess.run([sys.executable, "-m", "illiad", "flux-profile", cfg.input_file, "--rerun"],
                    check=True, timeout=90)
     np.testing.assert_array_equal(np.load(paths.data / result["NORMALIZED_FLUX_FILE"]), raw)
-    archive, = paths.output_root.glob(".illiad/torus/archive-*/torus/profiles/core/manifest.json")
+    archive, = paths.output_root.glob(".illiad/HIDRA/standard/archive-*/HIDRA/standard/magnetic/torus/profiles/core/manifest.json")
     assert json.loads(archive.read_text()) == doc
     assert {p.name for p in paths.plots.iterdir()} == {"flux_by_surface.png"}
 
@@ -302,7 +283,7 @@ def test_bad_override_leaves_previous_profile_intact(parent, tmp_path):
     with pytest.raises(ValueError, match="shape"):
         flux.run_flux_profile(override, rerun=True)
     assert read_manifest(cfg.paths)["results"] == result
-    assert not list(cfg.paths.output_root.glob(".illiad/torus/archive-*"))
+    assert not list(cfg.paths.output_root.glob(".illiad/HIDRA/standard/archive-*"))
 
 
 @pytest.mark.parametrize("failure", ["numerics", "write"])

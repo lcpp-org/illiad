@@ -10,6 +10,8 @@ from matplotlib import colormaps, colors, patches
 from matplotlib.ticker import MaxNLocator
 import numpy as np
 
+from ._hidra import RMAJOR_M
+
 from ._plot_style import SCIENTIFIC_STYLE, save_figure
 from ._wall_display import (
     HIDRA_OPPOSITE_SPLIT_OFFSET_DEG, HIDRA_SPLIT_OFFSET_DEG,
@@ -143,7 +145,7 @@ def boris_plotInitEnergies(init_file, mass, *, plot_dir=None, logger=None, launc
 
 
 @mpl.rc_context(SCIENTIFIC_STYLE)
-def boris_plotInitVelocities(init_conds, initial_normals, Rmajor=0.72, *, plot_dir=None, logger=None):
+def boris_plotInitVelocities(init_conds, initial_normals, Rmajor=RMAJOR_M, *, plot_dir=None, logger=None):
     """Draw local toroidal velocity components and angle from the launch normal."""
     init_conds, initial_normals = np.asarray(init_conds), np.asarray(initial_normals)
     velocities, positions = init_conds[:, :3], init_conds[:, 3:6]

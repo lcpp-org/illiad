@@ -15,6 +15,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from basis_fixture import publish_basis
+
 import illiad
 from illiad import manifest
 from illiad.config import resolve_config
@@ -35,12 +37,11 @@ def magnetic_input(tmp_path):
     basis[0] = -np.sin(angular_grid)
     basis[1] = -np.cos(angular_grid)
     basis[2] = 0.03
-    np.save(tmp_path / "tor.npy", basis)
-    np.save(tmp_path / "hel.npy", np.zeros_like(basis))
+    publish_basis(tmp_path / "runs", basis, np.zeros_like(basis))
     path = tmp_path / "magnetic.json"
     config = {
-        "ANALYSIS": {"NAME": "torus", "OUTPUT_ROOT": "runs"},
-        "MAGNETIC": {"FIELD_FILE_TOR": "tor.npy", "FIELD_FILE_HEL": "hel.npy", "ENABLE_ERRFIELD": False},
+        "ANALYSIS": {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "OUTPUT_ROOT": "runs"},
+        "MAGNETIC": {"ENABLE_ERRFIELD": False},
         "SAMPLING": {"IC_PHI_DEG": 9, "NLINES": 4, "NPLANES": 7,
                      "START_RADIUS": 0.18, "END_RADIUS": 0.08},
         "INTEGRATION": {"SPINS": 1, "NTHREADS": 1, "SOLVER": "RK45", "RTOL": 1e-7},
@@ -73,6 +74,19 @@ def assert_failure_log(paths, error):
     return log
 
 
+def test_changed_basis_stops_resolved_launch(magnetic_input, tmp_path):
+    resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
+    basis, = resolved.paths.ancestors
+    document = read_manifest(basis)
+    document["configuration"]["FIELDSOLVER"]["COIL_SETS"][0]["REFERENCE_CURRENT_A"] = -1000.
+    replacement = tmp_path / "changed.json"
+    replacement.write_text(json.dumps(document))
+    replacement.replace(basis.manifest)
+    with pytest.raises(ManifestError, match="Ancestor manifest changed"):
+        illiad.poincare(resolved)
+    assert not resolved.paths.directory.exists()
+
+
 def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     cfg = json.loads(magnetic_input.read_text())
     del cfg["INTEGRATION"]["SOLVER"]  # Exercise the installed LSODA default.
@@ -89,10 +103,10 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
                       run.stdout, re.MULTILINE) == [
         ("1/4", "25%"), ("2/4", "50%"), ("3/4", "75%"), ("4/4", "100%"),
     ]
-    assert paths.directory == tmp_path / "runs/torus"
+    assert paths.directory == tmp_path / "runs/HIDRA/standard/magnetic/torus"
     assert {p.name for p in paths.directory.iterdir()} == {"manifest.json", "data", "plots", "logs"}
     manifest = read_manifest(paths)
-    assert manifest["configuration"] == resolved.configuration
+    assert manifest["configuration"] == resolved._snapshot
     assert manifest["results"] == {
         "DETECTED_LCFS_INDEX": 2, "AVAILABLE_SURFACE_INDICES": [2, 3],
         "NPLANES": 7, "PHI_DEG_FILE": PHI_FILENAME, "TRACE_WORKERS": 1, "OUTPUT_WORKERS": 1,
@@ -115,7 +129,7 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     log = (paths.logs / "poincare.log").read_text()
     for entry in (
         "Magnetic analysis: torus", f"Input: {magnetic_input}", f"Stage directory: {paths.directory}",
-        f"Toroidal basis: {tmp_path / 'tor.npy'}", f"Helical basis: {tmp_path / 'hel.npy'}",
+        f"Toroidal basis: {paths.ancestors[0].data / 'tor.npy'}", f"Helical basis: {paths.ancestors[0].data / 'hel.npy'}",
         "Toroidal current: 0.486 kA, reference 1000 A, gain 1, polarity default (basis multiplier 0.486)",
         "Helical current: 0.9 kA, reference 1000 A, gain 1, polarity default (basis multiplier -0.9)",
         "Error field enabled: False", "major radius 0.72 m, minor radius 0.19 m",
@@ -133,7 +147,7 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     assert not (tmp_path / "output").exists()
 
     profile = tmp_path / "profile.json"
-    profile.write_text(json.dumps({"ANALYSIS": {"NAME": "torus", "PROFILE": "core", "OUTPUT_ROOT": "runs"},
+    profile.write_text(json.dumps({"ANALYSIS": {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "PROFILE": "core", "OUTPUT_ROOT": "runs"},
                                    "FLUX": {"PRODUCT": "reconstruction", "NPHI": 1}}))
     assert resolve_config(profile, "flux_profile", tmp_path).configuration["FLUX"]["LCFS_INDEX"] == 2
 
@@ -148,8 +162,8 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     (["missing.json"], None, "missing.json"),
     (["bad.json"], "{", "bad.json"),
     (["bad.json"], '{"OUTPUT_DIR":"old"}', "OUTPUT_DIR"),
-    (["bad.json"], '{"ANALYSIS":{"NAME":"bad"},"SAMPLING":{"NLINES":1}}', "SAMPLING.NLINES"),
-    (["bad.json"], '{"ANALYSIS":{"NAME":"bad"}}', "MAGNETIC.FIELD_FILE_TOR"),
+    (["bad.json"], '{"ANALYSIS":{"MACHINE":"HIDRA","BASIS":"standard","BFIELD":"bad"},"SAMPLING":{"NLINES":1}}', "SAMPLING.NLINES"),
+    (["bad.json"], '{"ANALYSIS":{"MACHINE":"HIDRA","BASIS":"standard","BFIELD":"bad"}}', "Ancestor manifest"),
 ])
 def test_cli_preflight(tmp_path, args, contents, error):
     if contents:
@@ -163,16 +177,16 @@ def test_cli_preflight(tmp_path, args, contents, error):
 @pytest.mark.parametrize("problem", ["mismatch", "nonfinite", "not-npy"])
 def test_unusable_basis_rejected_before_rerun(magnetic_input, tmp_path, problem):
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
-    with start_stage(resolved.paths, resolved.configuration) as run:
+    with start_stage(resolved.paths, resolved._snapshot) as run:
         (resolved.paths.data / "prior").touch()
         run.mark_complete({"prior": True})
-    before = snapshot(resolved.paths.output_root)
-    path = tmp_path / "hel.npy"
+    path = resolved.paths.ancestors[0].data / "hel.npy"
     if problem == "not-npy":
         path.write_bytes(b"invalid")
     else:
         shape = (3, 4, 2, 12) if problem == "mismatch" else (3, 4, 8, 12)
         np.save(path, np.full(shape, np.nan if problem == "nonfinite" else 0))
+    before = snapshot(resolved.paths.output_root)
     with pytest.raises(ValueError, match="MAGNETIC.FIELD_FILE_HEL"):
         workflow.run_poincare(resolved, rerun=True)
     assert snapshot(resolved.paths.output_root) == before
@@ -190,7 +204,7 @@ def test_solver_failure_prevents_completion(magnetic_input, tmp_path, monkeypatc
 
 
 def test_null_field_fails_the_installed_run(magnetic_input, tmp_path):
-    np.save(tmp_path / "tor.npy", np.zeros((3, 4, 8, 12)))
+    np.save(tmp_path / "runs/HIDRA/standard/data/tor.npy", np.zeros((3, 4, 8, 12)))
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
     run = cli(tmp_path, magnetic_input.name)
     assert run.returncode != 0 and "Field-line integration failed" in run.stderr
@@ -222,7 +236,7 @@ def test_parallel_tracing_workers_map_the_field_without_torch(magnetic_input, tm
 
         if __name__ == '__main__':
             resolved = resolve_config(sys.argv[1], 'magnetic', os.getcwd())
-            field = poincare.load_field(resolved.configuration, resolved.paths.directory)
+            field = poincare.load_field(resolved.configuration)
             assert 'torch' not in sys.modules
             tracer = AuditedPoincare(field, workers=2)
             tracer.parent_pid = os.getpid()
@@ -239,7 +253,7 @@ def test_parallel_tracing_workers_map_the_field_without_torch(magnetic_input, tm
 
 def test_mapped_traces_match_serial_after_field_change(magnetic_input, tmp_path, monkeypatch):
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
-    field = workflow.load_field(resolved.configuration, resolved.paths.directory)
+    field = workflow.load_field(resolved.configuration)
     seeds = workflow.launch_seeds(resolved.configuration["SAMPLING"])
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     serial = workflow.Poincare(field, solver="RK45", workers=1)
@@ -284,7 +298,7 @@ def test_mapped_traces_match_serial_after_field_change(magnetic_input, tmp_path,
 @pytest.mark.parametrize("worker_failure", [True, False])
 def test_mapped_field_cleanup_after_trace_failure(magnetic_input, tmp_path, monkeypatch, worker_failure):
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
-    field = workflow.load_field(resolved.configuration, resolved.paths.directory)
+    field = workflow.load_field(resolved.configuration)
     seeds = workflow.launch_seeds(resolved.configuration["SAMPLING"])
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
@@ -411,7 +425,7 @@ def test_failed_manifest_publication_is_logged(magnetic_input, tmp_path, monkeyp
 def test_all_wall_terminations_prevent_completion(magnetic_input, tmp_path):
     basis = np.zeros((3, 4, 8, 12))
     basis[2] = 1.0
-    np.save(tmp_path / "tor.npy", basis)
+    np.save(tmp_path / "runs/HIDRA/standard/data/tor.npy", basis)
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
     with pytest.raises(ValueError, match="No launch surface"):
         workflow.run_poincare(resolved)
@@ -447,7 +461,7 @@ def test_output_process_failure_cannot_reuse_archived_plane(magnetic_input, tmp_
         workflow.run_poincare(resolved, rerun=True)
     assert_incomplete(paths)
     assert_failure_log(paths, f"{type(error.value).__name__}:")
-    archive, = paths.output_root.glob(".illiad/torus/archive-*/torus")
+    archive, = paths.output_root.glob(".illiad/HIDRA/standard/archive-*/HIDRA/standard/magnetic/torus")
     assert snapshot(archive) == before
 
 

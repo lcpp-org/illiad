@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from illiad.stages import StagePaths
 from illiad.poincare_io import plane_index_at_angle, plane_path
 
 import matplotlib.pyplot as plt
@@ -114,8 +115,9 @@ def load_poincare_points(poincare_path):
 
 
 def main():
-    data_path = ( PROJECT_ROOT / "output" / ANALYSIS_DIR / "data" / ANALYSIS_SUBDIR / INPUT_FILENAME)
-    output_path = ( PROJECT_ROOT / "output" / ANALYSIS_DIR / "plots" / ANALYSIS_SUBDIR / OUTPUT_FILENAME)
+    magnetic = StagePaths("HIDRA", "standard", ANALYSIS_DIR, output_root=PROJECT_ROOT / "output")
+    data_path = magnetic.data / ANALYSIS_SUBDIR / INPUT_FILENAME
+    output_path = magnetic.plots / ANALYSIS_SUBDIR / OUTPUT_FILENAME
 
     if not data_path.is_file():
         raise FileNotFoundError(f"Connection-length data not found: {data_path}")
@@ -150,7 +152,7 @@ def main():
     )
 
     if SHOW_POINCARE:
-        magnetic_data = PROJECT_ROOT / "output" / ANALYSIS_DIR / "data"
+        magnetic_data = magnetic.data
         poincare_path = plane_path(magnetic_data, plane_index_at_angle(magnetic_data, saved_phi_deg))
         poincare_theta, poincare_rho = load_poincare_points(poincare_path)
         ax.scatter(

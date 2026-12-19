@@ -100,7 +100,7 @@ def test_cli_usage_errors(args):
 
 
 @pytest.mark.parametrize("command, error", [
-    ("fieldsolver", "Unknown key fieldsolver.ANLYS_DIR"),
+    ("fieldsolver", "ANLYS_DIR is not a writable section or key for fieldsolver"),
     ("poincare", "ANLYS_DIR is not a writable section or key for magnetic"),
     ("flux-profile", "ANLYS_DIR is not a writable section or key for flux_profile"),
     ("boris", "ANLYS_DIR is not a writable section or key for ion_transport"),

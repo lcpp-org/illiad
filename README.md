@@ -245,12 +245,12 @@ then run the same `illiad fieldsolver` command.
 CUDA_VISIBLE_DEVICES=-1 illiad fieldsolver input_files/v2_fieldsolver_smoke.example.json
 ```
 
-The smoke input generates three small NPY basis arrays and matching provenance
-sidecars under `basis/hidra_smoke/`. The solver protects existing files.
+The smoke input generates three small NPY arrays under `output/HIDRA/smoke/data/`
+and one `manifest.json` in the `smoke` directory.
 
 The following four commands run the configured HIDRA example from coil
 geometry through ion transport. The first command generates the production
-bases in `basis/hidra/` used by the subsequent commands. These inputs can
+basis in `output/HIDRA/standard/` used by the subsequent commands. These inputs can
 require substantial compute time and memory, particularly on CPU.
 
 ```bash
@@ -295,7 +295,7 @@ if __name__ == "__main__":
 ```
 
 Both interfaces resolve relative paths from the working directory. Run the
-example once in a fresh workspace. Basis generation protects existing files.
+example once in a fresh workspace. Each basis name is immutable.
 The three analysis stages return their published results dictionaries and
 reject existing targets by default. To archive and replace a leaf stage,
 use `--rerun` or pass `rerun=True` in Python.
@@ -315,28 +315,34 @@ analysis, see the [field interrogation example](docs/PUBLIC_API.md#magnetic-fiel
 
 <summary><strong>Analysis workflow</strong></summary>
 
-### Prepare magnetic basis fields
+### 1. Generate a named magnetic basis
 
-`illiad fieldsolver` generates separate toroidal, helical, and vertical HIDRA
-reference fields at +1000 A from `input_files/coils.wega_with_VFCoils`. The
-production template writes three NPY arrays and their matching JSON sidecars
-to `basis/hidra/`. Run it once and reuse those files across analyses.
-Keep both files immutable once an analysis uses them. See the
-[field generation contract](docs/IO_ARCHITECTURE.md#magnetic-basis-generation)
-for signed currents, clockwise coil offsets, mesh conventions and provenance.
+**Schema 3 is a breaking change.** Use the current JSON templates and a
+fresh output root. Existing trees stay in place. Generate the basis from
+coils before running its descendants.
 
-### 1. Trace Poincaré surfaces
+Each input names `ANALYSIS.MACHINE` (`HIDRA`) and `ANALYSIS.BASIS`
+(`standard` in the production example). The machine groups named bases.
+`illiad fieldsolver` records the fixed geometry, mesh and coil provenance
+in one manifest and writes `tor.npy`, `hel.npy` and `vert.npy` under
+`output/HIDRA/standard/data/` at +1000 A in this example.
 
-The example uses the three production references in `basis/hidra/`, with zero
-vertical operating current. Copy the example before changing run-specific
-values.
+Keep the same basis for scans of operating currents. Give each magnetic
+configuration a distinct `ANALYSIS.BFIELD`. For a new mesh, coil alignment
+or reference current, generate a new basis with a different name.
+Fieldsolver has no rerun option. See the [hierarchy and mesh study example](docs/IO_ARCHITECTURE.md#stage-directories).
+
+### 2. Trace Poincaré surfaces
+
+The example uses the `standard` basis with zero vertical operating current.
+Copy the example before changing run-specific values.
 
 ```bash
 illiad poincare input_files/v2_magnetic.example.json
 ```
 
 The v2 command writes indexed NumPy planes, plots, a log and a manifest to
-`output/<ANALYSIS.NAME>/` by default. The manifest records the available
+`output/<MACHINE>/<BASIS>/magnetic/<BFIELD>/` by default. The manifest records the available
 launch surfaces and detected LCFS. See the
 [magnetic stage contract](docs/IO_ARCHITECTURE.md#running-and-reading-a-magnetic-stage).
 
@@ -348,37 +354,43 @@ assembled field to the system temporary directory (`TMPDIR` can override it
 on Linux).
 
 Set operating currents in kA and choose each coil's unsigned gain and polarity
-independently. The vertical basis is optional at zero vertical current. Bare
-NPY bases use the positive 1000 A reference convention. A JSON sidecar can
-declare a different signed reference current in amperes. Enabling
+independently. The vertical basis is optional at zero vertical current.
+The solver manifest supplies each signed reference current in amperes. Enabling
 `ENABLE_ERRFIELD` supplies the measured HIDRA gains and the uniform
 laboratory-frame Cartesian error vector as defaults. A horizontal error
 component breaks the physical field's sector symmetry. The coil bases still
 use the stored sector. [Magnetic inputs and basis metadata](docs/IO_ARCHITECTURE.md#magnetic-analysis)
 
-### 2. Reconstruct a profile and generate fields
+### 3. Reconstruct a profile and generate fields
 
-Use the same `ANALYSIS.NAME` as the completed magnetic stage. Give the profile
-its own `ANALYSIS.PROFILE`, for example `LCFS32`.
+Use the same `ANALYSIS.BFIELD` as the completed magnetic stage. Give the profile
+its own `ANALYSIS.PROFILE`, for example `LCFS32_alpha1` for surface 32 with
+`INTERPOLATION.ALPHA=1`.
 
 ```bash
 illiad flux-profile input_files/v2_flux_profile.example.json
 ```
 
 The default `FLUX.PRODUCT="fields"` saves the reconstructed surface flux,
-interpolated normalized flux, shaped scalar, and Cartesian negative gradient.
+interpolated normalized flux, dimensionless profile shape ψ and Cartesian
+field −∇ψ in m⁻¹. Supplying a potential in volts with
+`GRADIENT.INPUT_FIELD_UNITS="volts"` produces a physical field in V/m.
+Boris requires a separate normalized field in that case.
 Set `FLUX.PRODUCT="reconstruction"` and omit `INTERPOLATION` and `GRADIENT`
 to save just the surface products. Set `FLUX.LCFS_INDEX` to any available
 launch index, or use `null` to accept the detected LCFS.
 
-Results, figures, and logs appear under `output/<NAME>/profiles/<PROFILE>/`.
+Results, figures, and logs appear under `profiles/<PROFILE>/`
+inside the magnetic stage.
 Use the completed manifest to locate the arrays. See the [profile contract](docs/IO_ARCHITECTURE.md#flux-profile)
 for array layouts, alpha scans, voltage scaling, and supplied potentials.
 
-### 3. Run ion transport
+### 4. Run ion transport
 
-Use the same `ANALYSIS.NAME` and `ANALYSIS.PROFILE` as the completed magnetic and
-flux-profile stages. Choose `ANALYSIS.RUN` for this transport run.
+Use the same `ANALYSIS.BFIELD` and `ANALYSIS.PROFILE` as the completed magnetic and
+flux-profile stages. For a voltage scan, reuse one normalized profile and
+give each `PLASMA.PLASMA_POTENTIAL` value a distinct `ANALYSIS.RUN`,
+such as `Li_Vp40` or `Li_Vp80`.
 
 ```bash
 illiad boris input_files/v2_ion_transport.example.json
@@ -391,7 +403,7 @@ different launch surfaces can reuse the same flux profile and electric field.
 Particles have Maxwellian speeds and cosine-weighted directions about
 the local physical electric field, with the geometric normal as fallback.
 The Cartesian input is **−∇ψ in 1/m**, including for external overrides.
-The signed plasma potential in volts multiplies this field once. Supply the
+Boris multiplies this field once by the signed plasma potential in volts. Supply the
 potential directly or let the resolver calculate it from electron temperature
 and background properties.
 
@@ -425,7 +437,7 @@ definitions, tracking times and output arrays.
 from illiad.stages import StagePaths
 from illiad.visualization import animate_ions
 
-run = StagePaths("EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "typ-001")
+run = StagePaths("HIDRA", "standard", "EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "typ-001")
 animate_ions(run)
 animate_ions(run, history="path", frame_stride=2, fps=60,
              resolution=(1920, 1080), output="IonTraceAnim.mp4")
@@ -474,7 +486,7 @@ to build figures from numerical products and export PNG, PDF or SVG with
 [historical UIUC palette and colormap](docs/PUBLIC_API.md#uiuc-colors-for-matplotlib).
 New magnetic runs save the plotted field-line lengths in
 `data/connection_lengths.npy`, in metres and launch-surface order.
-Transport publishes under `output/<NAME>/profiles/<PROFILE>/transport/<RUN>/`.
+Transport publishes under `transport/<RUN>/` inside the profile stage.
 Read the completed manifest for effective settings, impact counts and product
 filenames. Use `--rerun` to archive and replace an existing leaf stage.
 Retain the input JSON, package version, dependency environment and provenance

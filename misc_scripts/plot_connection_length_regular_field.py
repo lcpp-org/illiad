@@ -96,11 +96,13 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="Replot a completed regular connection-length field."
     )
+    parser.add_argument("--machine", default="HIDRA")
+    parser.add_argument("--basis", default="standard")
     parser.add_argument(
         "analysis_dir",
         nargs="?",
         default=ANALYSIS_DIR,
-        help=f"Directory under output/ (default: {ANALYSIS_DIR}).",
+        help=f"Magnetic analysis name (default: {ANALYSIS_DIR}).",
     )
     parser.add_argument(
         "data_subdir",
@@ -345,16 +347,12 @@ def plot_plane(plane, rho, theta, phi_deg, boundary, levels, norm, extend,
 
 def main():
     args = parse_args()
-    magnetic = StagePaths(args.analysis_dir, output_root=PROJECT_ROOT / "output")
-    data_dir = (
-        PROJECT_ROOT / "output" / args.analysis_dir / "data" / args.data_subdir
-    )
+    magnetic = StagePaths(args.machine, args.basis, args.analysis_dir, output_root=PROJECT_ROOT / "output")
+    data_dir = magnetic.data / args.data_subdir
     output_subdir = (
         args.data_subdir if args.output_subdir is None else args.output_subdir
     )
-    output_dir = (
-        PROJECT_ROOT / "output" / args.analysis_dir / "plots" / output_subdir
-    )
+    output_dir = magnetic.plots / output_subdir
 
     field, rho, theta, saved_phi_deg = load_regular_field(data_dir)
     plane_indices = resolve_plane_indices(saved_phi_deg, args.phi)

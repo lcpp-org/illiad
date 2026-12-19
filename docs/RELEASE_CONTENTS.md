@@ -32,9 +32,7 @@ The source archive includes:
 
 - `README.md`, `CHANGELOG.md`, `LICENSE`, `pyproject.toml`, `MANIFEST.in`, and
   Markdown files under `docs/`.
-- The three stage inputs, production and smoke `v2_fieldsolver*.example.json`
-  inputs, the alternate nested magnetic
-  input `poincare_inputs.example.json`.
+- The four stage templates.
 - Python sources under `illiad/` and the playback and movie example
   `examples/animate_ions.py`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
@@ -47,7 +45,7 @@ The wheel also contains the Biot–Savart solver and SOL numerical utilities.
 - Retired `fastplotlib_tests` prototypes and their JSON and argument files.
 - Local working JSON files under `input_files/`; only `*.example.json`
   templates are included.
-- Generated analysis products under `output/` and basis pairs under `basis/`.
+- Generated basis and downstream products under `output/`.
 - Python/test caches, virtual environments, editor state, installers, object
   files, and cluster job/output files.
 - Large generated scientific arrays such as `.npy`, `.npz`, `.h5`, and

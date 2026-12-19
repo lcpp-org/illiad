@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path, PureWindowsPath
 
-from . import _config_schema as schema
+from . import _config_schema as schema, _hidra
 from ._config_schema import ConfigError
 from ._hidra_calibration import DEFAULT_COIL_SIGNS, FITTED_COIL_GAINS, FITTED_ERROR_XYZ_T
 from ._magnetic_basis import BASIS_LAYOUT, read_basis
@@ -26,8 +26,21 @@ class ResolvedConfig:
     ancestor_revisions: tuple = field(default=(), repr=False)
 
     @property
-    def configuration(self) -> dict:
+    def _snapshot(self) -> dict:
+        """Persist product names relative to the named basis data directory."""
         return json.loads(self._json)
+
+    @property
+    def configuration(self) -> dict:
+        """Resolve basis filenames for numerical callers at the current output root."""
+        config = self._snapshot
+        if "MAGNETIC" in config:
+            data = self.paths.ancestors[0].data
+            for role in _hidra.COIL_ROLES.values():
+                key = f"FIELD_FILE_{role}"
+                if key in config["MAGNETIC"]:
+                    config["MAGNETIC"][key] = str(data / config["MAGNETIC"][key])
+        return config
 
 
 class _Pairs(list):
@@ -59,8 +72,10 @@ def _read_input(path):
 
 
 def _identity(stage):
-    names = ["NAME"]
-    if stage != StageType.MAGNETIC:
+    names = ["MACHINE", "BASIS"]
+    if stage != StageType.FIELDSOLVER:
+        names.append("BFIELD")
+    if stage in (StageType.FLUX_PROFILE, StageType.ION_TRANSPORT):
         names.append("PROFILE")
     if stage == StageType.ION_TRANSPORT:
         names.append("RUN")
@@ -81,11 +96,10 @@ def _stage_paths(analysis, base):
             _validate_name(value)
         except ValueError as exc:
             raise ConfigError(f"ANALYSIS.{key}: {exc}") from exc
-    try:
-        return StagePaths(analysis["NAME"], analysis.get("PROFILE"), analysis.get("RUN"),
-                          output_root=root)
-    except ValueError as exc:
-        raise ConfigError(f"ANALYSIS.NAME: {exc}") from exc
+    if analysis["MACHINE"] != "HIDRA":
+        raise ConfigError("ANALYSIS.MACHINE must be HIDRA")
+    return StagePaths(analysis["MACHINE"], analysis["BASIS"], analysis.get("BFIELD"),
+                      analysis.get("PROFILE"), analysis.get("RUN"), output_root=root)
 
 
 def _readable_file(path, key):
@@ -99,53 +113,72 @@ def _readable_file(path, key):
 
 
 def _external_file(value, base, key):
-    path = Path(value)
-    if base is None and not path.is_absolute():
-        raise ConfigError(f"{key} must record the resolved absolute external path")
-    path = _resolve_path(base / path if base is not None else path, key)
+    path = _resolve_path(base / value, key)
     _readable_file(path, key)
     return str(path)
 
 
-def _magnetic_files(magnetic, base):
-    if "FIELD_FILE_VERT" not in magnetic and magnetic["CURRENT_VERT"] != 0.0:
-        raise ConfigError("MAGNETIC.FIELD_FILE_VERT is required when MAGNETIC.CURRENT_VERT is nonzero")
-    for coil in DEFAULT_COIL_SIGNS:
-        key = f"FIELD_FILE_{coil}"
-        if key in magnetic:
-            magnetic[key] = _external_file(magnetic[key], base, f"MAGNETIC.{key}")
+def _stored_counts(mesh_size, geometry):
+    nr, ntheta, nphi = mesh_size
+    _, poloidal, toroidal = geometry["MAGNETIC_PERIODICITY"]
+    if nr < 2 or ntheta % poloidal or nphi % toroidal:
+        raise ConfigError("MESH_SIZE requires at least two radial nodes and angular counts divisible by their periods")
+    return [nr, ntheta // poloidal, nphi // toroidal]
 
 
-def _basis_reference_current(path, geometry, counts):
-    sidecar = path.with_suffix(".json")
-    try:
-        sidecar.lstat()
-    except FileNotFoundError:
-        return 1000.0
-    except OSError as exc:
-        raise ConfigError(f"{sidecar}: {exc}") from exc
-    metadata = _read_input(sidecar)
-    try:
-        reference = schema.reference_current(_member(metadata, "REFERENCE_CURRENT_A", "basis"),
-                                             "REFERENCE_CURRENT_A")
-        expected = {
-            **geometry, **BASIS_LAYOUT, "STORED_MESH_COUNTS": counts,
-            "FULL_MESH_COUNTS": [count * max(1, period) for count, period in
-                                 zip(counts, geometry["MAGNETIC_PERIODICITY"])],
-        }
-        for key, value in expected.items():
-            actual = _member(metadata, key, "basis")
-            if key.endswith("MESH_COUNTS"):
-                actual = schema.triple(schema.count)(actual, key)
-            elif key == "MAGNETIC_PERIODICITY":
-                actual = schema.triple(schema.index)(actual, key)
-            elif key in ("RMAJOR_M", "RMINOR_M"):
-                actual = schema.positive(actual, key)
-            if actual != value:
-                raise ConfigError(f"{key} must match {value!r}")
-    except ConfigError as exc:
-        raise ConfigError(f"{sidecar}: {exc}") from exc
-    return reference
+def _coil_roles(coils):
+    roles = {}
+    for coil in coils:
+        label = coil["LABEL"]
+        if label not in _hidra.COIL_ROLES:
+            raise ConfigError(f"Unknown coil set {label!r}")
+        role = _hidra.COIL_ROLES[label]
+        if role in roles:
+            raise ConfigError(f"Duplicate coil set {label!r}")
+        roles[role] = coil
+    if not roles:
+        raise ConfigError("COIL_SETS requires at least one entry")
+    return roles
+
+
+def _effective_offset(degrees):
+    offset = math.remainder(degrees, 360.0)
+    return -180.0 if offset == 180.0 else offset or 0.0
+
+
+def _fieldsolver(config, base):
+    settings = config["FIELDSOLVER"]
+    config["GEOMETRY"] = _hidra.geometry()
+    _stored_counts(settings["MESH_SIZE"], config["GEOMETRY"])
+    settings["COIL_FILE"] = _external_file(settings["COIL_FILE"], base, "FIELDSOLVER.COIL_FILE")
+    for coil in _coil_roles(settings["COIL_SETS"]).values():
+        coil["PHI_OFFSET_DEG"] = _effective_offset(coil["PHI_OFFSET_DEG"])
+
+
+def _basis_metadata(paths):
+    parent, results = _ancestor(paths)
+    geometry = _read_geometry(parent)
+    settings = schema.section(parent.get("FIELDSOLVER"), schema.FIELDSOLVER, "FIELDSOLVER", effective=True)
+    counts = _stored_counts(settings["MESH_SIZE"], geometry)
+    if results.get("STORED_MESH_COUNTS") != counts or results.get("LAYOUT") != BASIS_LAYOUT:
+        raise ConfigError(f"{paths.manifest}: incompatible basis mesh counts or layout")
+    magnetic = {"STORED_MESH_COUNTS": counts}
+    for role, coil in _coil_roles(settings["COIL_SETS"]).items():
+        key = f"FIELD_FILE_{role}"
+        filename = results.get(key)
+        if filename != _hidra.BASIS_FILENAMES[role]:
+            raise ConfigError(f"{paths.manifest}: invalid results.{key}")
+        try:
+            shape = read_basis(paths.data / filename, key).shape
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+        if list(shape[1:]) != counts:
+            raise ConfigError(f"MAGNETIC.{key}: basis shape {shape} conflicts with {paths.manifest}")
+        magnetic[key] = filename
+        magnetic[f"REFERENCE_CURRENT_A_{role}"] = coil["REFERENCE_CURRENT_A"]
+    if "FIELD_FILE_TOR" not in magnetic or "FIELD_FILE_HEL" not in magnetic:
+        raise ConfigError(f"{paths.manifest}: magnetic analyses require toroidal_field and Helix")
+    return geometry, magnetic
 
 
 def _basis_multiplier(magnetic, coil):
@@ -161,17 +194,13 @@ def _basis_multiplier(magnetic, coil):
     return schema.number(sign * gain * normalized_current, f"MAGNETIC.MULTIPLIER_{coil}")
 
 
-def _geometry():
-    return {"RMAJOR_M": 0.72, "RMINOR_M": 0.19, "MAGNETIC_PERIODICITY": [0, 1, 5]}
-
-
 def _phi_grid(count):
     return [360.0 * i / count for i in range(1, count + 1)]
 
 
-def _magnetic(config, base):
+def _magnetic(config, basis):
     sampling = config["SAMPLING"]
-    geometry = _geometry()
+    geometry = config["GEOMETRY"]
     if not sampling["END_RADIUS"] < sampling["START_RADIUS"] <= geometry["RMINOR_M"]:
         raise ConfigError("SAMPLING.START_RADIUS must exceed SAMPLING.END_RADIUS and fit inside the vessel")
     magnetic = config["MAGNETIC"]
@@ -182,7 +211,9 @@ def _magnetic(config, base):
         if "ERROR_FIELD_XYZ_T" in magnetic:
             raise ConfigError("MAGNETIC.ERROR_FIELD_XYZ_T is unused when ENABLE_ERRFIELD is false")
         magnetic["ERROR_FIELD_XYZ_T"] = [0.0, 0.0, 0.0]
-    _magnetic_files(magnetic, base)
+    magnetic.update(basis)
+    if magnetic["CURRENT_VERT"] and "FIELD_FILE_VERT" not in basis:
+        raise ConfigError("MAGNETIC.CURRENT_VERT requires a basis with Vertical_Field_Coil")
     for coil, fitted in FITTED_COIL_GAINS.items():
         gain = magnetic.get(f"CONFIG_{coil}", fitted if enabled else 1.0)
         polarity = "default"
@@ -191,19 +222,7 @@ def _magnetic(config, base):
             gain = fitted
         magnetic[f"CONFIG_{coil}"] = gain
         magnetic.setdefault(f"POLARITY_{coil}", polarity)
-        key = f"FIELD_FILE_{coil}"
-        if key in magnetic:
-            path = Path(magnetic[key])
-            try:
-                counts = list(read_basis(path, key).shape[1:])
-            except ValueError as exc:
-                raise ConfigError(str(exc)) from exc
-            toroidal_counts = magnetic.setdefault("STORED_MESH_COUNTS", counts)
-            if toroidal_counts != counts:
-                raise ConfigError(f"MAGNETIC.{key}: basis shape {counts} differs from toroidal basis {toroidal_counts}")
-            magnetic[f"REFERENCE_CURRENT_A_{coil}"] = _basis_reference_current(path, geometry, counts)
         magnetic[f"MULTIPLIER_{coil}"] = _basis_multiplier(magnetic, coil)
-    config["GEOMETRY"] = geometry
     sampling["PHI_DEG"] = _phi_grid(sampling["NPLANES"])
 
 
@@ -228,7 +247,7 @@ def _member(obj, name, key):
 
 def _read_geometry(parent):
     geometry = parent.get("GEOMETRY")
-    expected = _geometry()
+    expected = _hidra.geometry()
     if not isinstance(geometry, dict) or geometry.keys() != expected.keys():
         raise ConfigError("configuration.GEOMETRY requires RMAJOR_M, RMINOR_M and MAGNETIC_PERIODICITY")
     for key in ("RMAJOR_M", "RMINOR_M"):
@@ -247,11 +266,16 @@ def _saved_grid(section, name, count_key, validate_count):
     return count
 
 
-def _read_magnetic_metadata(config, paths, selection_key):
+def _read_magnetic_metadata(config, paths, selection_key, basis):
     parent, results = _ancestor(paths)
     try:
         magnetic = schema.section(parent.get("MAGNETIC"), schema.EFFECTIVE_MAGNETIC, "MAGNETIC", effective=True)
-        _magnetic_files(magnetic, None)
+        for key, value in basis.items():
+            if magnetic.get(key) != value:
+                raise ConfigError(f"MAGNETIC.{key} conflicts with the named basis")
+        if ("FIELD_FILE_VERT" in magnetic) != ("FIELD_FILE_VERT" in basis) or (
+                magnetic["CURRENT_VERT"] and "FIELD_FILE_VERT" not in basis):
+            raise ConfigError("Vertical coil settings conflict with the named basis")
         if not magnetic["ENABLE_ERRFIELD"] and any(magnetic["ERROR_FIELD_XYZ_T"]):
             raise ConfigError("MAGNETIC.ERROR_FIELD_XYZ_T must be zero when ENABLE_ERRFIELD is false")
         if ("FIELD_FILE_VERT" in magnetic) != ("REFERENCE_CURRENT_A_VERT" in magnetic):
@@ -262,7 +286,7 @@ def _read_magnetic_metadata(config, paths, selection_key):
     except ConfigError as exc:
         raise ConfigError(f"Regenerate the upstream magnetic analysis at {paths.directory}: {exc}") from exc
     config["MAGNETIC"] = magnetic
-    config["GEOMETRY"] = _read_geometry(parent)
+    _read_geometry(parent)
     sampling = parent.get("SAMPLING")
     nlines = schema.seed_lines(_member(sampling, "NLINES", "SAMPLING"), "SAMPLING.NLINES")
     nplanes = _saved_grid(sampling, "SAMPLING", "NPLANES", schema.count)
@@ -356,8 +380,9 @@ def _transport_parent(config, paths, base, available):
         magnetic = schema.section(parent.get("MAGNETIC"), schema.EFFECTIVE_MAGNETIC, "MAGNETIC", effective=True)
     except ConfigError as exc:
         raise ConfigError(f"Regenerate the upstream flux profile at {paths.directory}: {exc}") from exc
-    if magnetic != config["MAGNETIC"] or _read_geometry(parent) != config["GEOMETRY"]:
-        raise ConfigError(f"{paths.manifest}: profile MAGNETIC or GEOMETRY conflicts with magnetic ancestor")
+    if magnetic != config["MAGNETIC"]:
+        raise ConfigError(f"{paths.manifest}: profile MAGNETIC conflicts with magnetic ancestor")
+    _read_geometry(parent)
     product = schema.flux_product(
         _member(parent.get("FLUX"), "PRODUCT", "configuration.FLUX"), "configuration.FLUX.PRODUCT"
     )
@@ -466,8 +491,7 @@ def resolve_config(
 ) -> ResolvedConfig:
     """Resolve nested JSON against the invocation directory and completed ancestors.
 
-    No stage is created or claimed. The caller can pass the returned
-    `configuration` dictionary directly to `manifest.start_stage`.
+    No stage is created or claimed.
     """
     try:
         stage = StageType(stage)
@@ -489,20 +513,30 @@ def resolve_config(
     paths = _stage_paths(config["ANALYSIS"], base)
     if path.is_relative_to(paths.output_root):
         raise ConfigError("Input JSON must be outside ANALYSIS.OUTPUT_ROOT")
-    revisions = ()
-    if stage == StageType.ION_TRANSPORT:
-        try:
-            revisions = tuple(map(manifest_revision, paths.ancestors))
-        except OSError as exc:
-            raise ConfigError(f"Ancestor manifest: {exc}") from exc
-    if stage == StageType.MAGNETIC:
-        _magnetic(config, base)
+    revisions = []
+    if stage == StageType.FIELDSOLVER:
+        _fieldsolver(config, base)
     else:
-        selection_key = "FLUX.LCFS_INDEX" if stage == StageType.FLUX_PROFILE else "SAMPLING.LAUNCH_SURFACE_INDEX"
-        available, detected, nplanes = _read_magnetic_metadata(config, paths.ancestors[0], selection_key)
-        if stage == StageType.FLUX_PROFILE:
-            _flux(config, raw, base, available, detected, nplanes)
+        ancestors = paths.ancestors
+        for ancestor in ancestors:
+            try:
+                revisions.append(manifest_revision(ancestor))
+            except FileNotFoundError as exc:
+                command = {StageType.FIELDSOLVER: "fieldsolver", StageType.MAGNETIC: "poincare",
+                           StageType.FLUX_PROFILE: "flux-profile"}[ancestor.stage]
+                raise ConfigError(f"Ancestor manifest missing for {ancestor.stage.value} at {ancestor.manifest}. "
+                                  f"Run illiad {command} to create it.") from exc
+            except OSError as exc:
+                raise ConfigError(f"Ancestor manifest: {exc}") from exc
+        config["GEOMETRY"], basis = _basis_metadata(ancestors[0])
+        if stage == StageType.MAGNETIC:
+            _magnetic(config, basis)
         else:
-            _transport_parent(config, paths.ancestors[1], base, available)
-            _transport(config, raw, nplanes)
-    return ResolvedConfig(paths, path, json.dumps(config, allow_nan=False, separators=(",", ":")), revisions)
+            selection_key = "FLUX.LCFS_INDEX" if stage == StageType.FLUX_PROFILE else "SAMPLING.LAUNCH_SURFACE_INDEX"
+            available, detected, nplanes = _read_magnetic_metadata(config, ancestors[1], selection_key, basis)
+            if stage == StageType.FLUX_PROFILE:
+                _flux(config, raw, base, available, detected, nplanes)
+            else:
+                _transport_parent(config, ancestors[2], base, available)
+                _transport(config, raw, nplanes)
+    return ResolvedConfig(paths, path, json.dumps(config, allow_nan=False, separators=(",", ":")), tuple(revisions))

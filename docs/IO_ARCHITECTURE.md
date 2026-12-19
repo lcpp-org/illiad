@@ -1,26 +1,27 @@
 # v2.0 analysis I/O contract
 
-Each analysis workflow resolves its nested JSON input with `illiad.config.resolve_config`.
-The workflows use `StagePaths` and `illiad.manifest` to publish products and
-pass stage loggers, indexed plane readers, and output directories to the
-numerical routines. Completed v2 stages retain their filenames and schema.
-The resolver rejects flat v1 inputs.
+All four workflows resolve nested JSON with `illiad.config.resolve_config`
+and publish through `StagePaths` and `illiad.manifest`. **Schema 3 breaks
+compatibility with previous inputs and output trees.** Start in a fresh root
+with the [current templates](../input_files). 
 
 ## Magnetic basis generation
 
-Run `illiad fieldsolver input_files/v2_fieldsolver.example.json`
-from a directory containing the source distribution's `input_files/` resources.
-The command produces reusable external inputs for the magnetic stage.
-Generation runs only on explicit invocation and has no stage directory or
-manifest.
+Run `illiad fieldsolver input_files/v2_fieldsolver.example.json` from a
+directory containing the source distribution's `input_files/` resources.
+[HIDRA](../illiad/_hidra.py) defines major radius 0.72 m, minor radius 0.19 m
+and magnetic periodicity `[0, 1, 5]`. The solver records this `GEOMETRY` in
+the basis manifest. Choose numerical settings independently.
 
-| Key | Contract |
+| `FIELDSOLVER` key | Contract |
 | --- | --- |
-| `GEOMETRY` | `RMAJOR_M > RMINOR_M > 0`, with radii in metres. `MAGNETIC_PERIODICITY` is `[0, poloidal_periods, toroidal_periods]` with positive integer angular periods. Choose periods consistent with the geometry. Downstream analysis still requires the HIDRA geometry and `[0, 1, 5]`. |
-| `MESH_SIZE` | Positive integers in radial, poloidal, toroidal order. Use at least two radial nodes and full-turn angular counts divisible by the respective periods. |
-| `COIL_FILE` | Path to a single WEGA-format file. Relative paths resolve from the invocation directory. |
-| `OUTPUT_DIR` | Directory for basis arrays and sidecars, resolved from the invocation directory. |
-| `COIL_SETS` | Nonempty list. Each entry supplies the exact coil `LABEL`, signed finite nonzero `REFERENCE_CURRENT_A` in amperes, and a unique `.npy` basename as `OUTPUT_FILE`. Optional `PHI_OFFSET_DEG` defaults to `0.0`. |
+| `MESH_SIZE` | Positive integer radial, poloidal and toroidal counts. Use at least two radial nodes and full-turn angular counts divisible by their periods. |
+| `COIL_FILE` | WEGA-format file relative to the invocation directory or an absolute path. |
+| `COIL_SETS` | Nonempty list of distinct sets. Each entry has an exact `LABEL`, finite nonzero signed `REFERENCE_CURRENT_A` in amperes and optional `PHI_OFFSET_DEG` (default 0). |
+
+`toroidal_field`, `Helix` and `Vertical_Field_Coil` produce `tor.npy`,
+`hel.npy` and `vert.npy` respectively. Magnetic analyses require the first
+two families. A nonzero vertical current also requires the third.
 
 The supported geometry has `periods N`, `begin filament`, and `mirror NIL`
 headers and a final `end`. Each retained vertex is ASCII text with Cartesian
@@ -51,88 +52,68 @@ or CUDA. Mesh coordinates use float32, with float64 filament coordinates and flo
 The production mesh `[191, 180, 360]` stores a field of shape
 `(3, 191, 180, 72)` in `(component, r, theta, phi)` order, with `Bx, By, Bz`
 in tesla. Nodes run from 0 through 0.19 m radially, 2° through 360° poloidally,
-and 1° through 72° toroidally. The smoke template
-`input_files/v2_fieldsolver_smoke.example.json` uses `[5, 12, 60]` and a
-separate `basis/hidra_smoke/` directory.
-
-Every generated NPY has a [matching JSON sidecar](#basis-metadata). Additional
-provenance includes `COIL_FILE`, `COIL_FILE_SHA256`, `LABEL`, effective
-`PHI_OFFSET_DEG`, `TURN_WEIGHT_CONVENTION`, `FILAMENT_COUNT`,
-`RETAINED_VERTEX_COUNT` (total for the set), `ILLIAD_VERSION`, `SOLVER_METHOD`,
-`ARRAY_DTYPE`, `MESH_COORDINATE_DTYPE`, and `NPY_SHA256`. All output names are
-checked before solving. The solver verifies shape and finiteness, then
-publishes complete files using hard links within `OUTPUT_DIR`. Use a
-filesystem that supports hard links. Existing files are protected and
-completed pairs can remain if a later set fails.
-
-Treat the NPY and sidecar as immutable inputs to completed analyses. Use new
-filenames or an output directory when regenerating bases. If you intentionally
-replace a basis, regenerate the affected magnetic analyses and their downstream
-products. The digests record file content for verification. The magnetic
-resolver validates the sidecar layout and normalization. An opt-in digest
-check could be added separately.
+and 1° through 72° toroidally.
 
 ## Stage Directories
 
-Construct `StagePaths(name, profile=None, run=None, *, output_root=Path("output"))`
-at invocation time. A relative output root is anchored to the current working
-directory at construction. Path construction performs no searches or writes.
-The configuration resolver passes `ANALYSIS.OUTPUT_ROOT` to this API
-and resolves relative external inputs against the invocation directory.
-
-With the default root, the layout is
+`StagePaths(machine, basis, bfield=None, profile=None, run=None, *, output_root=Path("output"))`
+anchors a relative root to the current directory without searching or writing.
+The machine is an organizational directory. Each named computational stage
+has `manifest.json`, `data/`, `plots/` and `logs/`. The plots directory can be empty.
 
 ```text
-inputs/
-  poincare_IOTA3.json
-  flux_LCFS32.json
-  boris_trace001.json
-output/
-  IOTA3/
+output/HIDRA/
+  standard/
     manifest.json
-    data/
-    plots/
-    logs/
-    profiles/
-      LCFS32/
+    data/{tor,hel,vert}.npy
+    logs/fieldsolver.log
+    magnetic/
+      iota_1_3/
         manifest.json
-        data/
-        plots/
-        logs/
-        transport/
-          trace-001/
+        profiles/
+          LCFS32_alpha1/
             manifest.json
-            data/
-            plots/
-            logs/
+            transport/
+              Li_Vp40/
+                manifest.json
+              Li_Vp80/
+                manifest.json
+              Li_Vp120/
+                manifest.json
+      iota_1_4/
+        manifest.json
+  fine_mesh/
+    manifest.json
 ```
 
-Each stage writes its own manifest, data, plots and logs. The resolver
-supplies `ANALYSIS.NAME`, `ANALYSIS.PROFILE` and `ANALYSIS.RUN` to the path
-constructor as applicable. Each identifier must be a single nonempty
-directory name. Accept names such as `IOTA3`, `LCFS32` and `trace-001`. Reject
-`.`, `..`, absolute or drive-qualified paths, and names containing a slash or
-backslash, including `../other-analysis`. Validate the supplied names before
-joining them to the root. Names must also be safe directory components on
-Windows. The magnetic analysis name `.illiad` is reserved for claims and archives.
+The three lithium runs share a dimensionless profile and its normalized
+electric field. Each Boris input sets its own signed `PLASMA.PLASMA_POTENTIAL`
+in volts. The directory names are labels and do not set physical parameters.
 
-A profile reads its containing magnetic/Poincaré
-analysis. Transport reads its containing profile and can read magnetic fields
-and Poincaré surfaces from that profile's magnetic ancestor. These fixed paths
-determine parentage without directory searches or a dependency graph. Each
-`StagePaths` value exposes `directory`, `data`, `plots`, `logs`, `manifest` and
-an ordered tuple of `ancestors` (magnetic first). After moving a tree, construct
-the same identities with the new output root. External paths stored by a caller
-in configuration retain their recorded values.
+Each identifier must be a single safe directory name on both Linux and
+Windows. `paths.ancestors` lists stages from the basis to the immediate
+parent. To relocate a hierarchy, move the complete tree, update
+`ANALYSIS.OUTPUT_ROOT` and resolve again with the same identifiers.
 
 ## Nested stage inputs
 
-The v2 resolver accepts three stage labels. Each input requires an `ANALYSIS`
-object with `NAME` for `magnetic`, `NAME` and `PROFILE` for `flux_profile`, and
-all three identifiers (`NAME`, `PROFILE`, `RUN`) for `ion_transport`.
-The other input fields are optional. The three stage templates in
-[input_files](../input_files) illustrate the stage defaults. The magnetic
-example runs with the installed command once the basis fields are available.
+Each `ANALYSIS` repeats its parent identifiers and adds its own.
+
+| Command | Resolver stage | Required `ANALYSIS` keys |
+| --- | --- | --- |
+| `fieldsolver` | `fieldsolver` | `MACHINE` (`"HIDRA"`), `BASIS` |
+| `poincare` | `magnetic` | Above plus `BFIELD` |
+| `flux-profile` | `flux_profile` | Above plus `PROFILE` |
+| `boris` | `ion_transport` | Above plus `RUN` |
+
+For a current scan, copy the magnetic input, keep `BASIS="standard"` and
+give each set of operating currents a distinct `BFIELD`, such as `iota_1_3`
+and `iota_1_4`. For a mesh study, copy the solver input, change `BASIS`
+to `fine_mesh` and refine `MESH_SIZE` from `[191,180,360]` to `[381,360,720]`.
+Repeat the same physical case under that basis. Magnetic `SAMPLING.NPLANES`
+and reconstruction `FLUX.NPHI` remain separate choices. Set `SAMPLING.NPLANES`
+to 720 for direct LCFS matches on every fine target plane. For Boris, match
+`INTERPOLATION.NPHI` to the full toroidal mesh count (720 on this fine mesh).
 
 ```python
 from illiad.config import resolve_config
@@ -146,20 +127,18 @@ configuration = resolved.configuration
 Resolution reads the JSON, validates its contents and reads the required
 completed manifests. It does not create output, open logs, run solvers or
 publish a manifest. Each access to `resolved.configuration` returns a detached,
-JSON-native dictionary suitable for `start_stage`. The input path is available
+JSON-native dictionary for numerical use. The input path is available
 as `resolved.input_file`. The optional `ANALYSIS.OUTPUT_ROOT` defaults to
 `output`. It locates the tree at invocation time and lives in `resolved.paths`.
 The saved `ANALYSIS` section contains only the stage identifiers.
 
-Relative input JSON paths, output roots and user-supplied external filenames
-are anchored to `invocation_dir` (default current working directory). Keep the
-input JSON outside the output root. Magnetic basis files, gradient scalar
-inputs and plasma field overrides must be readable. The magnetic resolver reads
-basis headers and sidecars. Workflow preflight checks all basis values. The
-resolver records absolute external paths. A relative plasma field reference
-in an effective transport configuration is relative to the profile's `data/`
-directory. Consequently `resolved.paths.ancestors[1].data / field_reference`
-locates either a profile field or an absolute external override after relocation.
+Relative input JSON paths, output roots and external inputs resolve from
+`invocation_dir` (default current working directory). Keep JSON outside the
+output tree. Only generation needs the source coil file. Saved magnetic
+references are filenames under the basis `data/` directory. The resolver
+checks their headers and expands their paths in `resolved.configuration`.
+Plasma fields resolve under the profile's `data/` directory or to absolute
+external overrides. External gradient and plasma inputs must remain readable.
 
 ### Magnetic analysis
 
@@ -168,7 +147,6 @@ locates either a profile field or an absolute external override after relocation
 | `MAGNETIC` currents | Signed `CURRENT_TOR=0.486`, `CURRENT_HEL=0.900`, and `CURRENT_VERT=0.0`, in kA. |
 | `MAGNETIC` gains and polarity | `CONFIG_TOR`, `CONFIG_HEL`, and `CONFIG_VERT` accept finite nonnegative gains. `POLARITY_TOR`, `POLARITY_HEL`, and `POLARITY_VERT` accept `"default"` or `"reversed"` independently. |
 | `MAGNETIC` error field | `ENABLE_ERRFIELD=true`. Optional `ERROR_FIELD_XYZ_T` supplies a finite uniform laboratory-frame Cartesian vector in tesla when enabled. |
-| `MAGNETIC` files | `FIELD_FILE_TOR` and `FIELD_FILE_HEL` default to `input_files/It1000_Ih000_Iv000_1p000_1p000_64bit.npy` and `input_files/It000_Ih1000_Iv000_1p000_1p000_64bit.npy`. `FIELD_FILE_VERT` is required for nonzero `CURRENT_VERT` and checked whenever supplied. |
 | `INTEGRATION` | `SOLVER="LSODA"`, `RTOL=2.49e-12`, `ATOL=1e-8`, `SPINS=600`, `NTHREADS=-1`, `DOUBLE_LINE=false`. The supported solve_ivp methods are LSODA, RK45, RK23, DOP853, Radau and BDF. |
 | `SAMPLING` | `IC_PHI_DEG=306`, `IC_THETA_DEG=180`, `START_RADIUS=0.150`, `END_RADIUS=0.020` in metres, `NLINES=53`, `NPLANES=360`. |
 
@@ -182,9 +160,6 @@ Double lines integrate the full length in each direction and sum the two
 connection lengths for each seed. Computed toroidal planes in `SAMPLING.PHI_DEG`
 span one spacing through 360° inclusive, in computational coordinates.
 Index-based filenames also support subdegree magnetic sampling.
-
-The fixed HIDRA `GEOMETRY` records `RMAJOR_M=0.72`, `RMINOR_M=0.19` and
-magnetic periodicity `[0,1,5]` in radial, poloidal and toroidal order.
 
 | Coil | Fitted gain | `default` sign | `reversed` sign | Named presets |
 | --- | --- | --- | --- | --- |
@@ -205,8 +180,7 @@ Replace a negative gain with its magnitude and the appropriate polarity.
 
 Each basis is scaled by `polarity_sign × gain × (1000 × CURRENT / REFERENCE_CURRENT_A)`.
 The sign of the operating current and the sign of the reference current both
-enter this ratio. Bare NPY bases assume a reference current of positive 1000 A
-in the original coil-file convention. Both mesh backends add the effective
+enter this ratio. Both mesh backends add the effective
 error vector once, after rotating the interpolated coil field into the lab
 frame. The vector is independent of coil scaling and the stored sector.
 Error vectors with zero horizontal components preserve the declared physical
@@ -214,48 +188,24 @@ symmetry. A nonzero horizontal component requires actual Poincaré planes for
 plane matches. Boris continues to use the stored sector count to index
 full-turn electric and density arrays.
 
-The effective `MAGNETIC` section records the absolute basis paths, currents,
+The effective `MAGNETIC` section records the basis filenames, currents,
 numeric unsigned gains, polarities, `REFERENCE_CURRENT_A_{TOR,HEL,VERT}` for
 the supplied bases, signed `MULTIPLIER_{TOR,HEL,VERT}`, the effective
 `ERROR_FIELD_XYZ_T`, and `STORED_MESH_COUNTS` in `(r, theta, phi)` order.
-Subsequent stages use these recorded values. Regenerate magnetic and profile
-stages made with the earlier manifest contract before starting downstream runs.
+Subsequent stages check this snapshot against the named basis.
 
 #### Basis metadata
 
-The fieldsolver always generates a JSON sidecar next to its NPY file with the
-same stem, such as `tor.npy` and `tor.json`. Existing bare positive-1000-A
-bases are also accepted. This example shows the metadata fields checked by
-the magnetic resolver for the production mesh.
-
-```json
-{
-  "REFERENCE_CURRENT_A": 1000.0,
-  "RMAJOR_M": 0.72,
-  "RMINOR_M": 0.19,
-  "MAGNETIC_PERIODICITY": [0, 1, 5],
-  "FULL_MESH_COUNTS": [191, 180, 360],
-  "STORED_MESH_COUNTS": [191, 180, 72],
-  "ANGULAR_GRID": {
-    "UNITS": "rad",
-    "THETA": "outboard_toward_positive_z",
-    "PHI": "clockwise_from_positive_x",
-    "SAMPLING": "positive_step_to_sector_end"
-  },
-  "COMPONENT_ORDER": ["x", "y", "z"],
-  "AXIS_ORDER": ["component", "r", "theta", "phi"],
-  "UNITS": "T"
-}
-```
-
-The reference current is finite and nonzero. The radial grid spans zero
-through the minor radius with uniform spacing. Each
-angular dimension starts at one spacing and includes the sector endpoint.
-Full mesh counts equal the stored counts times the corresponding periodicity
-where periodic. Metadata must match the array and HIDRA grid conventions.
-Resolution rejects a present malformed or incompatible sidecar. Producers may
-include additional top-level provenance fields. The Biot–Savart fieldsolver
-takes its input coil currents in amperes.
+The fieldsolver manifest records identifiers, effective geometry, full mesh,
+coil source, signed currents and effective offsets in `configuration`.
+`results` records `STORED_MESH_COUNTS`, `LAYOUT` (axes, components, angular
+sampling and units), relative `FIELD_FILE_*` names, `SOLVER_METHOD`,
+`TURN_WEIGHT_CONVENTION`, `MESH_COORDINATE_DTYPE`, `ILLIAD_VERSION` and
+`COIL_FILE_SHA256`. Each entry in `results.COILS` records `FILAMENT_COUNT`,
+`RETAINED_VERTEX_COUNT`, `ARRAY_DTYPE` and `NPY_SHA256`. Digests document
+provenance. Consumers check the layout, shape and normalization without
+rehashing the arrays. Only successful generation of every requested family
+publishes a complete basis.
 
 #### Querying the assembled field
 
@@ -267,7 +217,7 @@ creating a stage directory, manifest, or Poincaré products. See the
 
 #### Running and reading a magnetic stage
 
-After generating production references in `basis/hidra/` from the invocation
+After generating production references in `output/HIDRA/standard/` from the invocation
 directory, run
 
 ```bash
@@ -285,7 +235,7 @@ number of unconsumed traces. A bidirectional run counts two traces per launch
 surface. Batch and redirected runs print a line with the count and elapsed time
 at roughly 10% completion intervals and at 100%.
 
-For the example, the stage is `output/EXAMPLE_BFIELD/`. Its products are
+For the example, the stage is `output/HIDRA/standard/magnetic/EXAMPLE_BFIELD/`. Its products are
 
 | Path inside the magnetic stage | Contents |
 | --- | --- |
@@ -313,8 +263,7 @@ is 360°. Each array has shape `(NLINES, 2, max_hits_on_this_plane)`. Channel
 indices follow launch order from `START_RADIUS` inward to `END_RADIUS`.
 The connection-length vector uses the same launch order. Reconstruct the
 launch radii exactly with `illiad.poincare_solver.launch_seeds(manifest["configuration"]["SAMPLING"])[:, 0]`.
-New manifests reference the vector under `results.CONNECTION_LENGTHS_FILE`.
-Completed older magnetic stages can be used when that reference is absent.
+The manifest references the vector under `results.CONNECTION_LENGTHS_FILE`.
 Each row starts with chronological forward hits, followed by chronological
 reverse hits when enabled. Both channels use trailing NaNs up to the largest
 row count on that plane. A surface with zero hits has an empty or all-NaN row.
@@ -448,7 +397,7 @@ stitching, and straight-field-line angles are outside this representation.
 #### Profile products
 
 Run `illiad flux-profile input_files/v2_flux_profile.example.json`.
-Products live in `output/<NAME>/profiles/<PROFILE>/data/`. The stage writes
+Products live in `output/<MACHINE>/<BASIS>/magnetic/<BFIELD>/profiles/<PROFILE>/data/`. The stage writes
 figures in `plots/`, run details in `logs/flux_profile.log`, and publishes one
 completed manifest after all requested calculations and writes succeed.
 When stdout and stderr are terminals, sequential progress bars count
@@ -790,6 +739,7 @@ exports are separate from the stage publication.
 
 | Producer | Contract for consumers |
 | --- | --- |
+| Completed fieldsolver | Supply HIDRA geometry, mesh, named coil products and signed reference currents as described in [basis metadata](#basis-metadata). |
 | Completed magnetic stage | Supply the effective `ANALYSIS`, `MAGNETIC`, `GEOMETRY` and `SAMPLING` metadata. Publish `results.DETECTED_LCFS_INDEX` and `results.AVAILABLE_SURFACE_INDICES` as zero-based integer indices into the saved surfaces. The list contains distinct candidates below `NLINES` and includes the detection. |
 | Completed profile | Record the effective `FLUX.LCFS_INDEX` and publish the same index as `results.SELECTED_LCFS_INDEX`. For a field-producing profile, record `INTERPOLATION.NPHI` and its `PHI_DEG` coordinates. Publish the available `results.FIELD_FILE_ELECTRIC` and `results.FIELD_FILE_DENSITY` as filenames relative to the profile's `data/`. |
 
@@ -810,8 +760,8 @@ Counts require JSON integers. Inheritance checks stage and schema version,
 completion, identity, metadata consistency, surface membership, plane
 coordinates and file readability. The magnetic stage publishes completion after all
 output workers finish and the workflow saves the coordinate array and
-connection-length plot. Transport checks its fields before stage creation and verifies the ancestor
-manifest revisions under the stage setup lock. A failed integration or product
+connection-length plot. All dependent workflows recheck ancestor manifest
+revisions under the setup claim. A failed integration or product
 write leaves an incomplete manifest and records the exception in the run log.
 
 To extend the interface, add a field and validator to its consuming stage in
@@ -823,13 +773,13 @@ same [Python workflows](PUBLIC_API.md#installed-commands).
 
 ## Manifests and Completion
 
-Each stage owns one compact `manifest.json`. The stage labels are `magnetic`,
+Each stage owns one compact `manifest.json`. The stage labels are `fieldsolver`, `magnetic`,
 `flux_profile` and `ion_transport`. An initial flux-profile manifest with empty
 metadata looks like this.
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "stage": "flux_profile",
   "complete": false,
   "configuration": {},
@@ -870,8 +820,10 @@ inspect an incomplete manifest.
 ### Reruns and writer claims
 
 An existing target, including an interrupted run, raises `FileExistsError` by
-default. With `start_stage(..., rerun=True)`, an existing leaf directory is
-renamed into a unique archive under `<output_root>/.illiad/<name>/archive-*/`
+default. A named basis is immutable and fieldsolver has no rerun option.
+Use a new `BASIS` for changes to the mesh, coil representation, alignment or
+reference currents. For downstream stages, `--rerun` or `rerun=True` moves
+an existing leaf directory to a unique archive under `<output_root>/.illiad/<machine>/<basis>/archive-*/`
 before creating the replacement. The archive preserves the stage's relative
 path and every old file. `attempt.archived_directory` gives its location.
 A stage with downstream analyses requires a new stage identifier or output root
@@ -879,7 +831,7 @@ so that existing descendants keep their original parent.
 
 Writers use two empty directories as exclusive claims.
 
-- `<output_root>/.illiad/<name>/setup` protects the magnetic analysis tree during
+- `<output_root>/.illiad/<machine>/<basis>/setup` protects the basis tree during
   ancestor revalidation, archiving, directory creation and initial publication.
   The writer releases it before computation, allowing siblings to run concurrently.
 - `<stage>/.writer` protects one stage from reruns through computation and final
@@ -892,15 +844,20 @@ same-filesystem rename.
 ### Recovery after interruption
 
 An abrupt exit can leave either or both claims behind. Pause new launches for
-the affected analysis. Check the job scheduler or process lists on the hosts
+the affected basis tree. Check the job scheduler or process lists on the hosts
 sharing the output root and confirm that no active process owns each claim you
 intend to remove. Once confirmed, use `rmdir` on each orphaned claim directory.
 Keep the surrounding stage and administration directories, which hold products
 and archives.
 
+For a failed fieldsolver calculation, prefer a new basis name. To retry the
+same name, first stop writers as above, confirm that the basis is incomplete
+or lacks a manifest, and move its entire directory aside outside the managed
+tree. Never replace a completed basis or reuse individual partial arrays.
+
 If initial publication failed after archiving, the previous manifest and products
-are together under `<output_root>/.illiad/<name>/archive-*/<stage-relative-path>/`.
-For example, a profile's relative path is `IOTA3/profiles/LCFS32/`. This location
+are together under `<output_root>/.illiad/<machine>/<basis>/archive-*/<stage-relative-path>/`.
+For example, a profile's relative path is `HIDRA/standard/magnetic/IOTA3/profiles/LCFS32/`. This location
 also works when setup failed before returning an `attempt`. Identify the intended
 archive by its manifest configuration, results and products. To retry the analysis,
 leave the archive in place and start the stage with `rerun=True`. To restore the

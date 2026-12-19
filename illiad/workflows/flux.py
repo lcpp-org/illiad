@@ -15,11 +15,11 @@ from ..flux import FluxCalculator, FluxGradientor, FluxInterpolator, shape_profi
 from ..flux.interpolator import nearest_plane, source_plane_indices
 from ..flux.straight_angle_output import StraightAngleOutput
 from ..manifest import read_manifest, start_stage
+from ..mesh import load_field
 from ..plotting import profile_field_figure
 from ..poincare_solver import launch_seeds, omitted_seed_planes
 from ..poincare_io import FORWARD_COUNTS_FILENAME, PHI_FILENAME, load_plane, load_plane_coordinates
 from ..stages import StageType
-from ._magnetic import load_field
 from ._logging import stage_log, status as _status
 
 
@@ -249,11 +249,11 @@ def run_flux_profile(resolved: str | Path | ResolvedConfig, *, rerun: bool = Fal
         raise ValueError("run_flux_profile requires a flux-profile configuration")
     started = perf_counter()
     config = resolved.configuration
-    parent, = paths.ancestors
+    snapshot = resolved._snapshot
+    parent = paths.ancestors[-1]
     print(f"Loading Poincaré planes from {parent.data}", flush=True)
-    parent_manifest = parent.manifest.stat()
-    source, indices, read_plane, lcfs_indices, crossing_info = _plane_inputs(config, parent)
-    field = load_field(config, paths.directory)
+    source, indices, read_plane, lcfs_indices, crossing_info = _plane_inputs(snapshot, parent)
+    field = load_field(config)
     fields = config["FLUX"]["PRODUCT"] == "fields"
     scalar = None
     if fields:
@@ -261,12 +261,9 @@ def run_flux_profile(resolved: str | Path | ResolvedConfig, *, rerun: bool = Fal
             raise ValueError("Gradient differences require at least three radial and poloidal grid points")
         scalar = _external_scalar(config["GRADIENT"], paths,
                                   (config["INTERPOLATION"]["NPHI"], field.ntheta, field.nr))
-    with ExitStack() as logs, start_stage(paths, config, rerun=rerun) as attempt:
+    with ExitStack() as logs, start_stage(paths, snapshot, rerun=rerun,
+                                          ancestor_revisions=resolved.ancestor_revisions) as attempt:
         log = logs.enter_context(stage_log(resolved, "flux_profile"))
-        # A parent rerun could have completed during preflight. Once the new
-        # child exists, the stage lifecycle prevents replacement of its parent.
-        if parent.manifest.stat().st_ino != parent_manifest.st_ino:
-            raise ValueError(f"Magnetic parent changed during profile preflight: {parent.manifest}")
         log.info("Parent %s (%d magnetic planes)", parent.directory, len(source))
         for section in ("FLUX", "INTERPOLATION", "GRADIENT"):
             if section in config:

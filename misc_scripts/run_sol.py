@@ -45,7 +45,13 @@ def main(input_file):
     resolved = resolve_config(p["MAGNETIC_INPUT"], "magnetic")
     manifest = read_manifest(resolved.paths)
 
+    # Retain the saved operating point, even if the input currents have changed.
     magnetic = manifest["configuration"]["MAGNETIC"]
+    resolved_magnetic = resolved.configuration["MAGNETIC"]
+    for role in ("TOR", "HEL", "VERT"):
+        key = f"FIELD_FILE_{role}"
+        if key in magnetic:
+            magnetic[key] = resolved_magnetic[key]
     geometry = manifest["configuration"]["GEOMETRY"]
     magnetic_data = resolved.paths.data
 
@@ -185,13 +191,14 @@ def replot(run_dir, max_samples, phi):
         "plane_phi_deg": angles,
         "fieldline_connection_length": np.load(data_dir / "fieldline_connection_length_m.npy"),
     }
-    magnetic = resolve_config(params["MAGNETIC_INPUT"], "magnetic")
+    # main() saves each run in <magnetic stage>/sol/<SOL_RUN>.
+    magnetic_data = run_dir.resolve().parents[1] / "data"
     plot_dir = run_dir / "plots_replot"
     plot_dir.mkdir(exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(message)s")
     log = logging.getLogger("SOL")
     tracer.plot_all_planes(
-        magnetic.paths.data, params["LCFS_INDEX"], trace_data, plot_dir, log,
+        magnetic_data, params["LCFS_INDEX"], trace_data, plot_dir, log,
         params, plane_indices=indices,
     )
     log.info("SOL replots: %s", plot_dir)
