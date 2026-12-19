@@ -124,13 +124,24 @@ MAGNETIC = {
     "POLARITY_VERT": (coil_polarity, OMIT),
     "ENABLE_ERRFIELD": (boolean, True),
     "ERROR_FIELD_XYZ_T": (triple(number), OMIT),
-    "FIELD_FILE_TOR": (string, "input_files/It1000_Ih000_Iv000_1p000_1p000_64bit.npy"),
-    "FIELD_FILE_HEL": (string, "input_files/It000_Ih1000_Iv000_1p000_1p000_64bit.npy"),
-    "FIELD_FILE_VERT": (string, OMIT),
+}
+
+COIL_SET = {
+    "LABEL": (string, REQUIRED),
+    "REFERENCE_CURRENT_A": (reference_current, REQUIRED),
+    "PHI_OFFSET_DEG": (number, 0.0),
+}
+FIELDSOLVER = {
+    "MESH_SIZE": (triple(count), REQUIRED),
+    "COIL_FILE": (string, REQUIRED),
+    "COIL_SETS": (array(lambda value, key: section(value, COIL_SET, key)), REQUIRED),
 }
 
 EFFECTIVE_MAGNETIC = {
     **MAGNETIC,
+    "FIELD_FILE_TOR": (string, REQUIRED),
+    "FIELD_FILE_HEL": (string, REQUIRED),
+    "FIELD_FILE_VERT": (string, OMIT),
     "ERROR_FIELD_XYZ_T": (triple(number), REQUIRED),
     "STORED_MESH_COUNTS": (triple(count), REQUIRED),
     **{f"CONFIG_{coil}": (nonnegative, REQUIRED) for coil in ("TOR", "HEL", "VERT")},
@@ -230,6 +241,7 @@ TRANSPORT = {
 }
 
 STAGES = {
+    StageType.FIELDSOLVER: {"FIELDSOLVER": FIELDSOLVER},
     StageType.MAGNETIC: POINCARE,
     StageType.FLUX_PROFILE: PROFILE,
     StageType.ION_TRANSPORT: TRANSPORT,

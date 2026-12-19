@@ -14,6 +14,7 @@ except ImportError:  # Python 3.11 and 3.12
 
 
 class StageType(StrEnum):
+    FIELDSOLVER = "fieldsolver"
     MAGNETIC = "magnetic"
     FLUX_PROFILE = "flux_profile"
     ION_TRANSPORT = "ion_transport"
@@ -34,16 +35,23 @@ def _validate_name(value):
 class StagePaths:
     """A stage under one output root, anchored to cwd at construction."""
 
-    name: str
+    machine: str
+    basis: str
+    bfield: str | None = None
     profile: str | None = None
     run: str | None = None
     output_root: Path = field(default=Path("output"), kw_only=True)
 
     def __post_init__(self):
-        _validate_name(self.name)
-        if self.name.casefold() == ".illiad":
+        _validate_name(self.machine)
+        _validate_name(self.basis)
+        if self.machine.casefold() == ".illiad":
             raise ValueError("The .illiad name is reserved for stage administration")
+        if self.bfield is not None:
+            _validate_name(self.bfield)
         if self.profile is not None:
+            if self.bfield is None:
+                raise ValueError("A profile requires a magnetic analysis")
             _validate_name(self.profile)
         if self.run is not None:
             _validate_name(self.run)
@@ -57,21 +65,22 @@ class StagePaths:
             return StageType.ION_TRANSPORT
         if self.profile is not None:
             return StageType.FLUX_PROFILE
-        return StageType.MAGNETIC
+        if self.bfield is not None:
+            return StageType.MAGNETIC
+        return StageType.FIELDSOLVER
 
     @property
     def ancestors(self) -> tuple["StagePaths", ...]:
-        """Required upstream stages, ordered from magnetic analysis to profile."""
-        if self.profile is None:
-            return ()
-        magnetic = StagePaths(self.name, output_root=self.output_root)
-        if self.run is None:
-            return (magnetic,)
-        return (magnetic, StagePaths(self.name, self.profile, output_root=self.output_root))
+        """Required upstream stages in order from basis to immediate parent."""
+        ids = (self.machine, self.basis, self.bfield, self.profile, self.run)
+        return tuple(StagePaths(*ids[:i], output_root=self.output_root)
+                     for i in range(2, len(ids)) if ids[i] is not None)
 
     @property
     def directory(self) -> Path:
-        directory = self.output_root / self.name
+        directory = self.output_root / self.machine / self.basis
+        if self.bfield is not None:
+            directory = directory / "magnetic" / self.bfield
         if self.profile is not None:
             directory = directory / "profiles" / self.profile
         if self.run is not None:
@@ -98,9 +107,9 @@ class StagePaths:
 @contextmanager
 def _claim_tree(paths):
     """Serialize changes to the directory hierarchy during stage setup."""
-    state = paths.output_root / ".illiad" / paths.name
+    state = paths.output_root / ".illiad" / paths.machine / paths.basis
     paths.output_root.mkdir(parents=True, exist_ok=True)
-    for directory in (state.parent, state):
+    for directory in (state.parent.parent, state.parent, state):
         if directory.is_symlink():
             raise ValueError(f"Stage administration directory is a symlink: {directory}")
         directory.mkdir(exist_ok=True)
@@ -123,7 +132,10 @@ def _check_stage_directory(paths, rerun):
         if directory.is_symlink():
             raise ValueError(f"Stage directory is a symlink: {directory}")
     target = paths.directory
-    if not target.exists():
+    exists = target.exists()
+    if paths.stage == StageType.FIELDSOLVER and (rerun or exists):
+        raise FileExistsError(f"Fieldsolver bases cannot be replaced at {target}. Choose a new ANALYSIS.BASIS.")
+    if not exists:
         return
     if not rerun or not target.is_dir():
         raise FileExistsError(f"Stage target already exists: {target}")
