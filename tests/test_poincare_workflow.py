@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+import illiad
 from illiad import manifest
 from illiad.config import resolve_config
 from illiad.manifest import ManifestError, read_manifest, start_stage
@@ -49,7 +50,7 @@ def magnetic_input(tmp_path):
 
 
 def cli(cwd, *args):
-    return subprocess.run(["illiad-poincare", *args], cwd=cwd, capture_output=True, text=True, timeout=120)
+    return subprocess.run(["illiad", "poincare", *args], cwd=cwd, capture_output=True, text=True, timeout=120)
 
 
 def snapshot(directory):
@@ -137,15 +138,15 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     assert resolve_config(profile, "flux_profile", tmp_path).configuration["FLUX"]["LCFS_INDEX"] == 2
 
     original = snapshot(paths.directory)
-    rejected = cli(tmp_path, "--inputs", magnetic_input.name)
-    assert rejected.returncode != 0 and "already exists" in rejected.stderr
+    rejected = cli(tmp_path, magnetic_input.name)
+    assert rejected.returncode == 1 and "already exists" in rejected.stderr
     assert snapshot(paths.directory) == original
 
 
 @pytest.mark.parametrize("args,contents,error", [
     ([], None, "required"),
     (["missing.json"], None, "missing.json"),
-    (["--inputs", "bad.json"], "{", "bad.json"),
+    (["bad.json"], "{", "bad.json"),
     (["bad.json"], '{"OUTPUT_DIR":"old"}', "OUTPUT_DIR"),
     (["bad.json"], '{"ANALYSIS":{"NAME":"bad"},"SAMPLING":{"NLINES":1}}', "SAMPLING.NLINES"),
     (["bad.json"], '{"ANALYSIS":{"NAME":"bad"}}', "MAGNETIC.FIELD_FILE_TOR"),
@@ -155,7 +156,7 @@ def test_cli_preflight(tmp_path, args, contents, error):
         (tmp_path / "bad.json").write_text(contents)
     before = set(tmp_path.iterdir())
     failure = cli(tmp_path, *args)
-    assert failure.returncode != 0 and error in failure.stderr
+    assert failure.returncode == 2 and error in failure.stderr
     assert set(tmp_path.iterdir()) == before
 
 
@@ -179,7 +180,7 @@ def test_unusable_basis_rejected_before_rerun(magnetic_input, tmp_path, problem)
 
 def test_solver_failure_prevents_completion(magnetic_input, tmp_path, monkeypatch):
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
-    monkeypatch.setattr("illiad.poincare.solve_ivp", lambda *args, **kwargs:
+    monkeypatch.setattr("illiad.poincare_solver.solve_ivp", lambda *args, **kwargs:
                         SimpleNamespace(status=-1, message="step size too small"))
     with pytest.raises(RuntimeError, match="step size too small"):
         workflow.run_poincare(resolved)
@@ -298,9 +299,10 @@ def test_mapped_field_cleanup_after_trace_failure(magnetic_input, tmp_path, monk
     assert not list(tmp_path.glob("illiad-poincare-*"))
 
 
-def test_bidirectional_saved_counts_match_forward_run(magnetic_input, tmp_path, capsys):
+def test_bidirectional_saved_counts_match_forward_run(magnetic_input, tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     parent = resolve_config(magnetic_input, "magnetic", tmp_path)
-    workflow.run_poincare(parent)
+    illiad.poincare(magnetic_input.name)
     expected = np.column_stack([np.isfinite(load_plane(parent.paths.data, i)[:, 0]).sum(axis=1)
                                 for i in range(7)])
     cfg = json.loads(magnetic_input.read_text())
@@ -308,11 +310,12 @@ def test_bidirectional_saved_counts_match_forward_run(magnetic_input, tmp_path, 
     cfg["INTEGRATION"]["NTHREADS"] = 2
     magnetic_input.write_text(json.dumps(cfg))
     parent = resolve_config(magnetic_input, "magnetic", tmp_path)
-    workflow.run_poincare(parent, rerun=True)
+    published = illiad.poincare(magnetic_input, rerun=True)
     output = capsys.readouterr()
     assert "Tracing: 8/8 traces (100%), elapsed " in output.out
     assert "\r" not in output.out
     result = read_manifest(parent.paths)["results"]
+    assert published == result
     assert result["FORWARD_COUNTS_FILE"] == FORWARD_COUNTS_FILENAME
     saved = np.load(parent.paths.data / result["FORWARD_COUNTS_FILE"])
     assert saved.dtype == np.int64
@@ -424,7 +427,7 @@ def test_output_process_failure_cannot_reuse_archived_plane(magnetic_input, tmp_
     magnetic_input.write_text(json.dumps(cfg))
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
     paths = resolved.paths
-    success = cli(tmp_path, "--inputs", magnetic_input.name)
+    success = cli(tmp_path, magnetic_input.name)
     assert success.returncode == 0, success.stderr
     assert "Output workers: 2" in success.stdout
     assert {p.relative_to(paths.plots).as_posix() for p in paths.plots.rglob("*.png")} == {

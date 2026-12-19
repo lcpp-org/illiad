@@ -6,11 +6,12 @@ import subprocess
 import numpy as np
 import pytest
 
+import illiad
 from illiad.config import resolve_config
 from illiad.manifest import read_manifest, start_stage
 from illiad.mesh.warp_mesh import sample_vectors, upload_magnetic_grid
 from illiad.poincare_io import PHI_FILENAME, plane_path
-from illiad import boris
+from illiad import boris_solver as boris
 from illiad.workflows import flux, transport
 from illiad.utilities.physical_constants import ELEMENTARY_CHARGE, JOULES_PER_EV, KG_PER_AMU, ELECTRON_MASS_KG
 
@@ -81,7 +82,7 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     flux.run_flux_profile(parent)
     cfg = transport_input(tmp_path)
     def cli(config, *extra):
-        return subprocess.run(["illiad-boris", "--inputs", config.input_file, *extra], cwd=tmp_path,
+        return subprocess.run(["illiad", "boris", config.input_file, *extra], cwd=tmp_path,
                               capture_output=True, text=True, timeout=90)
     completed = cli(cfg)
     assert completed.returncode == 0, completed.stderr
@@ -267,7 +268,8 @@ def test_preflight_preserves_stage(magnetic, tmp_path, problem):
     assert not list(cfg.paths.output_root.glob(".illiad/torus/archive-*"))
 
 
-def test_straight_launch_from_plotless_profile(magnetic, tmp_path):
+def test_straight_launch_from_plotless_profile(magnetic, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     frequency = .3123456
     angles = [180, 360]
     for phi, index in zip(angles, [1, 3], strict=True):
@@ -290,7 +292,8 @@ def test_straight_launch_from_plotless_profile(magnetic, tmp_path):
 
     cfg = transport_input(tmp_path, SAMPLING={"NPHI": 2, "NTHETA": 3, "NPARTICLES_PER_EMITTER": 2,
                                              "DELTRS": [0., .004], "POLOIDAL_ANGLE": "straight"})
-    results = transport.run_ion_transport(cfg)
+    results = illiad.boris(cfg.input_file)
+    assert results == read_manifest(cfg.paths)["results"]
     assert (results["N_EMITTERS"], results["N_PARTICLES"], results["N_TRACKED"]) == (12, 24, 4)
     positions = np.load(cfg.paths.data/results["INITIAL_CONDITIONS_FILE"])[:, 3:].reshape(2, 2, 3, 2, 3)
     np.testing.assert_array_equal(positions[..., 0, :], positions[..., 1, :])
