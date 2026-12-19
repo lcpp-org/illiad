@@ -16,12 +16,12 @@ from ..boris_solver import Boris
 from ..boris_diagnostics import deposition_histogram, impact_diagnostics, residence_time
 from ..config import ResolvedConfig, resolve_config
 from ..manifest import read_manifest, start_stage
+from ..mesh import load_field
 from ..mesh.warp_mesh import make_density_grid, make_grid, sample_vectors, upload_magnetic_grid
 from ..poincare_io import PHI_FILENAME, load_plane, load_plane_coordinates
 from ..stages import StageType, _check_stage_directory
 from ..utilities.point_generators import ionInitializer
 from ._logging import stage_log, status
-from ._magnetic import load_field
 
 
 def _launch_surfaces(parent, angles, launch_index):
@@ -94,7 +94,7 @@ def _launch_charts(profile, angles, launch_index):
 
 def _plasma_fields(paths, config, magnetic, *, device):
     plasma = config["PLASMA"]
-    profile = paths.ancestors[1]
+    profile = paths.ancestors[-1]
     parent = read_manifest(profile)
     results = parent["results"]
     count = magnetic.nphi * magnetic.periodicity[2]
@@ -221,7 +221,7 @@ def run_ion_transport(resolved: str | Path | ResolvedConfig, *, rerun: bool = Fa
     collisions = config["COLLISIONS"]
     collision_options = dict(ion_neutral_collisions=collisions["ION_NEUTRAL"],
                              ion_ion_collisions=collisions["ION_ION"])
-    magnetic, profile = paths.ancestors
+    _, magnetic, profile = paths.ancestors
     started = perf_counter()
     sampling, tracking = config["SAMPLING"], config["TRACKING"]
     launch_index = sampling["LAUNCH_SURFACE_INDEX"]
@@ -229,7 +229,7 @@ def run_ion_transport(resolved: str | Path | ResolvedConfig, *, rerun: bool = Fa
     charts = _launch_charts(profile, sampling["PHI_DEG"], launch_index) if angle == "straight" else None
     print(f"Loading magnetic and plasma fields for {paths.directory}", flush=True)
     device = wp.get_device()
-    mesh = load_field(config, paths.directory)
+    mesh = load_field(config)
     electric, density = _plasma_fields(paths, config, mesh, device=device)
     magnetic_grid = upload_magnetic_grid(mesh, device=device)
     del mesh
@@ -241,7 +241,7 @@ def run_ion_transport(resolved: str | Path | ResolvedConfig, *, rerun: bool = Fa
     lcfs = config["FLUX"]["LCFS_INDEX"]
     ids = tracked_indices(sampling, tracking)
 
-    with ExitStack() as logs, start_stage(paths, config, rerun=rerun,
+    with ExitStack() as logs, start_stage(paths, resolved._snapshot, rerun=rerun,
                                           ancestor_revisions=resolved.ancestor_revisions) as attempt:
         log = logs.enter_context(stage_log(resolved, "boris"))
         log.info("Magnetic parent %s\nProfile parent %s\nProfile LCFS index: %d\nIon launch surface index: %d",

@@ -15,7 +15,7 @@ from tqdm import tqdm
 from .._plot_style import save_figure
 from ..config import ResolvedConfig, resolve_config
 from ..manifest import start_stage
-from ._magnetic import load_field
+from ..mesh import load_field
 from ..plotting import connection_length_figure, poincare_figure
 from ..poincare_solver import Poincare, launch_seeds, pack_plane
 from ..poincare_io import CONNECTION_LENGTHS_FILENAME, FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
@@ -53,7 +53,7 @@ def _write_products(paths, result, field, radii, launch_phi_deg, phi_deg, output
 def _run_log(resolved, started_at, started):
     paths = resolved.paths
     with (paths.logs / "poincare.log").open("w", encoding="utf-8", buffering=1) as log:
-        print(f"Magnetic analysis: {paths.name}\nStarted: {started_at.isoformat()}\n"
+        print(f"Magnetic analysis: {paths.bfield}\nStarted: {started_at.isoformat()}\n"
               f"Input: {resolved.input_file}\nStage directory: {paths.directory}", file=log)
         try:
             yield log
@@ -152,7 +152,7 @@ def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) 
     started_at = datetime.now(UTC)
     started = perf_counter()
     config = resolved.configuration
-    field = load_field(config, paths.directory)
+    field = load_field(config)
     sampling = config["SAMPLING"]
     integration = config["INTEGRATION"]
     phi_deg = np.asarray(sampling["PHI_DEG"])
@@ -166,11 +166,12 @@ def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) 
     output_workers = min(tracer.workers, 9, len(phi_deg))
 
     # Open the log only after setup, but keep it through final manifest publication.
-    with ExitStack() as logs, start_stage(paths, config, rerun=rerun) as attempt:
+    with ExitStack() as logs, start_stage(paths, resolved._snapshot, rerun=rerun,
+                                          ancestor_revisions=resolved.ancestor_revisions) as attempt:
         log = logs.enter_context(_run_log(resolved, started_at, started))
         _log_settings(log, config, radii)
         directions = "forward and reverse" if double else "forward only"
-        status = (f"{paths.name}: tracing {len(seeds)} launch surfaces ({directions}). "
+        status = (f"{paths.bfield}: tracing {len(seeds)} launch surfaces ({directions}). "
                   f"Solver workers: {trace_workers}.")
         print(status, file=log)
         print(status, flush=True)

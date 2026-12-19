@@ -1,13 +1,15 @@
 """NumPy/SciPy-backed field mesh."""
 
-import numpy as np
-import os as os
-from illiad.utilities.coordtrans import XYZ_to_RTP, XYZ_to_RTP_many
+import os
 
+import numpy as np
+
+from .._hidra import MAGNETIC_PERIODICITY, RMAJOR_M, RMINOR_M
 from .._hidra_calibration import (
     FITTED_ERROR_DIRECTION_DEG, FITTED_ERROR_MAGNITUDE_T, FITTED_ERROR_XYZ_T, horizontal_error_xyz,
 )
 from .._magnetic_basis import mesh_multiplier
+from ..utilities.coordtrans import XYZ_to_RTP, XYZ_to_RTP_many
 
 
 class Mesh:
@@ -27,7 +29,7 @@ class Mesh:
     dtheta: grid spacing in the theta direction
     dphi: grid spacing in the phi direction
     """
-    def __init__(self, R0=0.72, a=0.19):
+    def __init__(self, R0=RMAJOR_M, a=RMINOR_M):
         """Initializes the Mesh object.
 
         Args:
@@ -62,14 +64,14 @@ class Mesh:
 
         self.att_mult = 1.0
 
-    def loadCartesianField(self, file_path='input_files/It1000_Ih000_Iv000_1p000_1p000_64bit.npy', period = np.array([0, 1, 5], dtype=np.int32), coilCurrent=1.0, errField=False, att_mult='default_toroidal'):
+    def loadCartesianField(self, file_path, period = np.array(MAGNETIC_PERIODICITY, dtype=np.int32), coilCurrent=1.0, errField=False, att_mult='default_toroidal'):
         """Loads a vector field from a file and sets mesh properties.
 
         The function loads a 3D vector field from a .npy file and initializes the mesh grid properties
         based on the input array dimensions. The field arrays are assumed to be in Cartesian coordinates.
 
         Args:
-            file_path (str, optional): Path to the .npy file containing the field arrays. Defaults to 'input_files/It1000_Ih000_Iv000_1p000_1p000_64bit.npy'.
+            file_path: Cartesian field array or path to its .npy file.
             period (np.ndarray, optional): Array specifying periodicity in [r, theta, phi] directions. Defaults to np.array([0, 1, 5], dtype=np.int32).
             coilCurrent (float, optional): Scaling factor for the coil current. Defaults to 1.0.
             errField (bool, optional): If True, enables error field addition. Defaults to False.
@@ -122,15 +124,14 @@ class Mesh:
                 self.dphi = self.phi_max / (self.nphi-1)
                 self.phi_min = 0.
 
-    def addFieldPerturbation(self, file_path='input_files/It000_Ih1000_Iv000_1p000_1p000_64bit.npy', coilCurrent=1.0, att_mult='default_helical'):
+    def addFieldPerturbation(self, file_path, coilCurrent=1.0, att_mult='default_helical'):
         """Adds a vector field perturbation from a file to the existing mesh field.
 
         The perturbation field is loaded from a file and added to the current mesh field.
         Array sizes must match the existing mesh dimensions, and periodicity is assumed to be the same.
 
         Args:
-            file_path (str, optional): Path to the .npy file containing the perturbation field arrays.
-                Defaults to 'input_files/It000_Ih1000_Iv000_1p000_1p000_64bit.npy'.
+            file_path: Cartesian perturbation array or path to its .npy file.
             coilCurrent (float, optional): Scaling factor for the coil current. Defaults to 1.0.
             att_mult (str or float, optional): Attenuation multiplier. Can be a float or one of
                 ['default_toroidal', 'default_helical', 'default_helical_rev']. Defaults to 'default_helical'.
@@ -378,7 +379,7 @@ class Mesh:
 
         return vecXYZ, ph_localN
 
-    def loadScalarField(self, file_path, period = np.array([0, 1, 5], dtype=np.int32), errField=False, att_mult=1.0):
+    def loadScalarField(self, file_path, period = np.array(MAGNETIC_PERIODICITY, dtype=np.int32), errField=False, att_mult=1.0):
         """
         This function loads a vector field as a 3-dimensional scalar array for each cartesian vector.
         The grid properties are assumed from the dimensions of the input arrays

@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from .._hidra import MAGNETIC_PERIODICITY
 from .._magnetic_basis import read_basis
 from .numpy_mesh import Mesh
 
@@ -16,7 +17,7 @@ def load_field(configuration) -> Mesh:
     return mesh
 
 
-def load_magnetic_field(mesh, magnetic, *, periodicity=(0, 1, 5)):
+def load_magnetic_field(mesh, magnetic, *, periodicity=MAGNETIC_PERIODICITY):
     """Load the bases and effective Cartesian error from a resolved MAGNETIC section."""
     bases = {}
     counts = tuple(magnetic["STORED_MESH_COUNTS"])

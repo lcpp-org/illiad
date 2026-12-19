@@ -6,8 +6,10 @@
 
 import numpy as np
 
+from .._hidra import RMAJOR_M
 
-def RTP_to_XYZ(p_RTP, Rmajor=0.72):
+
+def RTP_to_XYZ(p_RTP, Rmajor=RMAJOR_M):
     """Converts r-theta-phi coordinates to Cartesian coordinates.
 
     Args:
@@ -30,7 +32,7 @@ def RTP_to_XYZ(p_RTP, Rmajor=0.72):
 
     return p_XYZ
 
-def XYZ_to_RTP(p_XYZ, Rmajor=0.72):
+def XYZ_to_RTP(p_XYZ, Rmajor=RMAJOR_M):
     """Converts Cartesian coordinates to r-theta-phi coordinates.
 
     Args:
@@ -65,7 +67,7 @@ def XYZ_to_RTP(p_XYZ, Rmajor=0.72):
 
     return p_RTP
 
-def RTP_to_XYZ_many(p_RTP, Rmajor=0.72):
+def RTP_to_XYZ_many(p_RTP, Rmajor=RMAJOR_M):
     """Vectorized RTP -> XYZ transform for arrays shaped (..., 3)."""
     p_RTP = np.asarray(p_RTP, dtype=np.float64)
     r = p_RTP[..., 0]
@@ -79,7 +81,7 @@ def RTP_to_XYZ_many(p_RTP, Rmajor=0.72):
 
     return np.stack([x, y, z], axis=-1)
 
-def XYZ_to_RTP_many(p_XYZ, Rmajor=0.72):
+def XYZ_to_RTP_many(p_XYZ, Rmajor=RMAJOR_M):
     """Vectorized XYZ -> RTP transform with the conventions of XYZ_to_RTP."""
     p_XYZ = np.asarray(p_XYZ, dtype=np.float64)
     x = p_XYZ[..., 0]

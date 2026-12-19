@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 from .stages import StagePaths, _check_stage_directory, _claim_tree, _create_stage_directory
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class ManifestError(ValueError):
@@ -59,7 +59,8 @@ def read_manifest(paths: StagePaths, *, require_complete: bool = True) -> dict:
             raise ManifestError("Expected a manifest object")
         version = document.get("schema_version")
         if type(version) is not int or version != SCHEMA_VERSION:
-            raise ManifestError(f"Expected schema_version {SCHEMA_VERSION}, got {version!r}")
+            raise ManifestError(f"Expected schema_version {SCHEMA_VERSION}, got {version!r}. "
+                                "Regenerate the hierarchy starting with illiad fieldsolver in a new tree.")
         if document.get("stage") != paths.stage:
             raise ManifestError(f"Expected stage {paths.stage.value!r}, got {document.get('stage')!r}")
         if type(document.get("complete")) is not bool:
