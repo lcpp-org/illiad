@@ -17,12 +17,37 @@ from illiad.stages import StagePaths
 
 @pytest.fixture
 def field(tmp_path):
-    return StagePaths("IOTA3", output_root=tmp_path / "output")
+    paths = StagePaths("HIDRA", "standard", "IOTA3", output_root=tmp_path / "output")
+    finish(paths.ancestors[0])
+    return paths
 
 
 def finish(paths, results=None):
     with start_stage(paths, {}) as run:
         run.mark_complete(results or {})
+
+
+def test_active_basis_blocks_consumers_but_allows_sibling(tmp_path):
+    magnetic = StagePaths("HIDRA", "standard", "IOTA3", output_root=tmp_path)
+    basis, = magnetic.ancestors
+    other = StagePaths("HIDRA", "fine", output_root=tmp_path)
+    with start_stage(basis, {}) as owner:
+        with pytest.raises(FileExistsError, match="cannot be replaced"):
+            finish(basis)
+        with pytest.raises(ManifestError, match="incomplete"):
+            finish(magnetic)
+        assert not magnetic.directory.exists()
+        finish(other)
+        owner.mark_complete({})
+    finish(magnetic)
+    assert read_manifest(other)["complete"]
+
+
+def test_missing_basis_creates_no_output_root(tmp_path):
+    magnetic = StagePaths("HIDRA", "missing", "IOTA3", output_root=tmp_path / "output")
+    with pytest.raises(FileNotFoundError):
+        finish(magnetic)
+    assert not magnetic.output_root.exists()
 
 
 def test_atomic_manifest_lifecycle(field, monkeypatch):
@@ -42,7 +67,7 @@ def test_atomic_manifest_lifecycle(field, monkeypatch):
         assert all(p.is_dir() for p in (field.data, field.plots, field.logs))
         assert run.archived_directory is None
         initial = read_manifest(field, require_complete=False)
-        assert initial == dict(schema_version=2, stage="magnetic", complete=False,
+        assert initial == dict(schema_version=3, stage="magnetic", complete=False,
                                configuration=configuration, results={})
         configuration.clear()
         results = {"last_surface": 32}
@@ -58,22 +83,22 @@ def test_atomic_manifest_lifecycle(field, monkeypatch):
 
 
 @pytest.mark.parametrize("patch, error", [
-    ({"schema_version": 1}, "schema_version"), ({"schema_version": 2.0}, "schema_version"),
+    ({"schema_version": 2}, "Regenerate"), ({"schema_version": 1}, "schema_version"), ({"schema_version": 2.0}, "schema_version"),
     ({"stage": "ion_transport"}, "stage"), ({"complete": 1}, "boolean"),
     ({"configuration": []}, "configuration"), ({"results": None}, "results"),
     ({"complete": False}, "incomplete"),
 ])
 def test_reject_bad_parent_envelope(field, patch, error):
     field.directory.mkdir(parents=True)
-    contents = dict(schema_version=2, stage="magnetic", complete=True,
+    contents = dict(schema_version=3, stage="magnetic", complete=True,
                     configuration={}, results={})
     contents.update(patch)
     original = json.dumps(contents).encode()
     field.manifest.write_bytes(original)
-    profile = StagePaths(field.name, "LCFS32", output_root=field.output_root)
+    profile = StagePaths("HIDRA", "standard", field.bfield, "LCFS32", output_root=field.output_root)
     with pytest.raises(ManifestError, match=error):
         finish(profile)
-    assert set(field.output_root.rglob("*")) == {field.directory, field.manifest}
+    assert set(field.directory.iterdir()) == {field.manifest}
     assert field.manifest.read_bytes() == original
 
 
@@ -85,13 +110,13 @@ def test_reject_invalid_manifest(field, invalid):
         read_manifest(field)
 
 
-def test_transport_requires_both_ancestors_before_touching_target(field):
-    run = StagePaths(field.name, "profile", "run", output_root=field.output_root)
-    magnetic, profile = run.ancestors
+def test_transport_requires_magnetic_and_profile_before_touching_target(field):
+    run = StagePaths("HIDRA", "standard", field.bfield, "profile", "run", output_root=field.output_root)
+    _, magnetic, profile = run.ancestors
     with pytest.raises(FileNotFoundError) as error:
         finish(run)
     assert error.value.filename == str(magnetic.manifest)
-    assert not field.output_root.exists()
+    assert not field.directory.exists()
     finish(magnetic)
     with pytest.raises(FileNotFoundError) as error:
         finish(run)
@@ -109,13 +134,13 @@ def test_existing_stage_rejected_before_claim(field):
     product.write_bytes(b"old")
     with pytest.raises(FileExistsError):
         finish(field)
-    assert set(field.output_root.rglob("*")) == {field.directory, field.data, product}
+    assert set(field.directory.rglob("*")) == {field.data, product}
     assert product.read_bytes() == b"old"
 
 
 def test_parent_revalidated_under_setup_claim(field, monkeypatch):
     finish(field)
-    profile = StagePaths(field.name, "profile", output_root=field.output_root)
+    profile = StagePaths("HIDRA", "standard", field.bfield, "profile", output_root=field.output_root)
     claim_tree = manifest._claim_tree
 
     @contextmanager
@@ -141,7 +166,7 @@ def test_json_native_configuration_and_results(field, invalid):
     with pytest.raises(ManifestError):
         with start_stage(field, invalid):
             pytest.fail("invalid configuration accepted")
-    assert not field.output_root.exists()
+    assert not field.directory.exists()
     with pytest.raises(ManifestError):
         with start_stage(field, {}) as run:
             run.mark_complete(invalid)
@@ -166,11 +191,11 @@ def test_process_exit_leaves_claim_and_incomplete_manifest(field):
 import os, sys
 from illiad.manifest import start_stage
 from illiad.stages import StagePaths
-with start_stage(StagePaths(sys.argv[1], output_root=sys.argv[2]), {}) as attempt:
+with start_stage(StagePaths("HIDRA", "standard", sys.argv[1], output_root=sys.argv[2]), {}) as attempt:
     attempt.mark_complete({"candidate": 1})
     os._exit(7)
 """
-    proc = subprocess.run([sys.executable, "-c", script, field.name, field.output_root])
+    proc = subprocess.run([sys.executable, "-c", script, field.bfield, field.output_root])
     assert proc.returncode == 7
     with pytest.raises(ManifestError, match="incomplete"):
         read_manifest(field)
@@ -238,9 +263,9 @@ def test_failed_rerun_setup_does_not_leave_old_success_at_target(field, monkeypa
             pytest.fail("writer started before initial publication")
     with pytest.raises(FileNotFoundError):
         read_manifest(field)
-    state = field.output_root / ".illiad" / field.name
+    state = field.output_root / ".illiad" / field.machine / field.basis
     archive_root, = state.glob("archive-*")
-    archived = StagePaths(field.name, output_root=archive_root)
+    archived = StagePaths("HIDRA", "standard", field.bfield, output_root=archive_root)
     assert archived.manifest.read_bytes() == old_manifest
     assert (archived.data / "verified-array").read_bytes() == b"original product"
     assert list(field.data.iterdir()) == []
@@ -271,24 +296,27 @@ def test_explicit_rerun_archives_every_old_product(field):
 
 
 def test_relocate_tree_and_preserve_descendants(field, tmp_path):
-    trace = StagePaths(field.name, "profile", "trace", output_root=field.output_root)
-    for stage in (*trace.ancestors, trace):
+    trace = StagePaths("HIDRA", "standard", field.bfield, "profile", "trace", output_root=field.output_root)
+    for stage in (*trace.ancestors[1:], trace):
         finish(stage, {"id": stage.directory.name})
     field.output_root.rename(tmp_path / "moved")
-    moved = StagePaths(field.name, "profile", "trace", output_root=tmp_path / "moved")
-    for ancestor in moved.ancestors:
+    moved = StagePaths("HIDRA", "standard", field.bfield, "profile", "trace", output_root=tmp_path / "moved")
+    with pytest.raises(FileExistsError, match="cannot be replaced"):
+        with start_stage(moved.ancestors[0], {}, rerun=True):
+            pytest.fail("basis was replaced")
+    for ancestor in moved.ancestors[1:]:
         assert read_manifest(ancestor)["results"] == {"id": ancestor.directory.name}
         with pytest.raises(FileExistsError, match="downstream"):
             with start_stage(ancestor, {}, rerun=True):
                 pytest.fail("rerun invalidates descendants")
     assert read_manifest(moved)["results"] == {"id": "trace"}
-    sibling = StagePaths(field.name, "profile", "next", output_root=moved.output_root)
+    sibling = StagePaths("HIDRA", "standard", field.bfield, "profile", "next", output_root=moved.output_root)
     finish(sibling)
 
 
 def test_concurrent_claims_protect_writer_and_allow_siblings(field):
-    profile = StagePaths(field.name, "profile", output_root=field.output_root)
-    sibling = StagePaths(field.name, "sibling", output_root=field.output_root)
+    profile = StagePaths("HIDRA", "standard", field.bfield, "profile", output_root=field.output_root)
+    sibling = StagePaths("HIDRA", "standard", field.bfield, "sibling", output_root=field.output_root)
     finish(field)
     ready = Event()
     release = Event()
@@ -318,7 +346,7 @@ def test_concurrent_claims_protect_writer_and_allow_siblings(field):
 def test_stage_directory_symlink_cannot_redirect_write(field, tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
-    field.output_root.mkdir()
+    field.directory.parent.mkdir()
     field.directory.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="symlink"):
         with start_stage(field, {}, rerun=True):
