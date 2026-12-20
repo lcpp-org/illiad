@@ -67,6 +67,17 @@ def XYZ_to_RTP(p_XYZ, Rmajor=RMAJOR_M):
 
     return p_RTP
 
+
+def vessel_boundary_event(t, p_XYZ, Mesh):
+    """Return the signed distance to the vessel wall, positive inside."""
+    p_RTP = XYZ_to_RTP(p_XYZ[:3], Mesh.R0)
+    return Mesh.a - p_RTP[0]
+
+
+vessel_boundary_event.direction = -1.0
+vessel_boundary_event.terminal = True
+
+
 def RTP_to_XYZ_many(p_RTP, Rmajor=RMAJOR_M):
     """Vectorized RTP -> XYZ transform for arrays shaped (..., 3)."""
     p_RTP = np.asarray(p_RTP, dtype=np.float64)

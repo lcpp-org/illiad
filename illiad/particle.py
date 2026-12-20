@@ -3,7 +3,6 @@
 import numpy as np
 import logging
 from .utilities.physical_constants import ELEMENTARY_CHARGE, KG_PER_AMU
-#import phi_events
 
 
 class Particle:

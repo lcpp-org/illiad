@@ -16,8 +16,7 @@ from scipy.optimize import brentq
 
 from .mesh import Mesh
 from .particle import FieldLine
-from .utilities.coordtrans import RTP_to_XYZ_many, XYZ_to_RTP_many
-from .utilities.phi_events import inVV
+from .utilities.coordtrans import RTP_to_XYZ_many, XYZ_to_RTP_many, vessel_boundary_event
 
 
 _worker_solve = None
@@ -219,18 +218,16 @@ class Poincare:
         if events is None:
             if nplanes < 1:
                 raise ValueError("nplanes must be positive for plane reconstruction")
-            solver_events = [inVV]
+            solver_events = [vessel_boundary_event]
         else:
             solver_events = []
             for event in events:
+                if event is vessel_boundary_event:
+                    solver_events.append(event)
+                    continue
                 wrapped = partial(event)
                 wrapped.terminal = getattr(event, "terminal", False)
-                if event.__name__ == "inVV":
-                    wrapped.direction = -1.0
-                elif event.__name__ == "isphi360":
-                    wrapped.direction = -particle.direction
-                else:
-                    wrapped.direction = particle.direction
+                wrapped.direction = particle.direction
                 solver_events.append(wrapped)
 
         # A null or nonfinite normalized field cannot advance a field line.

@@ -8,6 +8,7 @@ import pytest
 
 from illiad.particle import FieldLine
 from illiad.poincare_solver import Poincare, _reached_endpoint, identify_inner_lcfs, omitted_seed_planes, pack_plane
+from illiad.utilities.coordtrans import vessel_boundary_event
 
 
 class HelicalField:
@@ -118,6 +119,22 @@ def test_one_wall_terminated_direction_excludes_the_launch_surface():
     assert both.detected_lcfs_index == 1
     np.testing.assert_allclose(both.connection_lengths, [2 * np.pi * field.R0 + reverse_wall_length,
                                                         4 * np.pi * field.R0])
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_explicit_vessel_event_stops_at_wall_after_custom_crossing(direction):
+    field = HelicalField(0.1)
+    solver = Poincare(field, solver="RK45", rtol=1e-10, atol=1e-12)
+    particle = FieldLine([field.R0, 0, 0], 3.0, direction)
+
+    def halfway(t, xyz, mesh):
+        return xyz[2] - direction * mesh.a / 2
+
+    trace = solver.trace_line(particle, nplanes=0, events=[vessel_boundary_event, halfway])
+    assert not trace.reached_endpoint
+    assert trace.length == pytest.approx(field.a * np.hypot(1, field.pitch) / field.pitch, abs=1e-8)
+    np.testing.assert_allclose(trace.wall_xyz[:, 2], [direction * field.a], atol=1e-9, rtol=0)
+    np.testing.assert_allclose(trace.crossings[0][:, 2], [direction * field.a / 2], atol=1e-9, rtol=0)
 
 
 def test_inner_lcfs_inside_every_open_surface():
