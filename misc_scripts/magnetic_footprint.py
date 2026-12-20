@@ -31,8 +31,7 @@ from illiad.stages import StagePaths
 from illiad._hidra import RMAJOR_M, RMINOR_M
 from illiad.plotting import global_plotPorts
 from illiad.poincare_solver import Poincare
-from illiad.utilities.coordtrans import XYZ_to_RTP_many
-from illiad.utilities.phi_events import inVV
+from illiad.utilities.coordtrans import XYZ_to_RTP_many, vessel_boundary_event
 
 
 LOGGER_NAME = "MagneticFootprint"
@@ -254,7 +253,7 @@ def trace_field_lines(initial_conditions_rtp, params, magnetic_field):
     nlines = len(initial_conditions_rtp)
     max_length = 2.0 * np.pi * magnetic_field.R0 * params["SPINS"]
     solver_output = list(tracer.trace_lines(initial_conditions_rtp, params["SPINS"], 0,
-                                            double_line=True, events=[inVV]))
+                                            double_line=True, events=[vessel_boundary_event]))
     return _parse_solver_output(
         solver_output,
         nlines,
