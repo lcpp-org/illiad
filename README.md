@@ -255,7 +255,7 @@ require substantial compute time and memory, particularly on CPU.
 
 ```bash
 illiad fieldsolver input_files/v2_fieldsolver.example.json
-illiad poincare input_files/v2_magnetic.example.json
+illiad poincare input_files/v2_bfield.example.json
 illiad flux-profile input_files/v2_flux_profile.example.json
 illiad boris input_files/v2_ion_transport.example.json
 ```
@@ -265,7 +265,7 @@ the coil geometry and templates. Before customizing a template, copy it to the
 same directory without `.example`.
 
 ```bash
-cp input_files/v2_magnetic.example.json input_files/poincare_inputs.json
+cp input_files/v2_bfield.example.json input_files/poincare_inputs.json
 illiad poincare input_files/poincare_inputs.json
 ```
 
@@ -288,7 +288,7 @@ import illiad
 if __name__ == "__main__":
     inputs = Path("input_files")
     illiad.fieldsolve(inputs / "v2_fieldsolver.example.json")
-    magnetic = illiad.poincare(inputs / "v2_magnetic.example.json")
+    magnetic = illiad.poincare(inputs / "v2_bfield.example.json")
     profile = illiad.flux_profile(inputs / "v2_flux_profile.example.json")
     transport = illiad.boris(inputs / "v2_ion_transport.example.json")
     print(transport["N_WALL_IMPACTS"])
@@ -338,7 +338,7 @@ The example uses the `standard` basis with zero vertical operating current.
 Copy the example before changing run-specific values.
 
 ```bash
-illiad poincare input_files/v2_magnetic.example.json
+illiad poincare input_files/v2_poincare.example.json
 ```
 
 The v2 command writes indexed NumPy planes, plots, a log and a manifest to

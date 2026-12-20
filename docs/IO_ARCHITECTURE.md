@@ -221,7 +221,7 @@ After generating production references in `output/HIDRA/standard/` from the invo
 directory, run
 
 ```bash
-illiad poincare input_files/v2_magnetic.example.json
+illiad poincare input_files/v2_bfield.example.json
 ```
 
 The workflow checks that each supplied basis contains a finite real array on

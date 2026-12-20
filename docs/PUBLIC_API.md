@@ -53,7 +53,7 @@ import numpy as np
 from illiad.config import resolve_config
 from illiad.mesh import load_field
 
-resolved = resolve_config("input_files/v2_magnetic.example.json", "magnetic")
+resolved = resolve_config("input_files/v2_bfield.example.json", "magnetic")
 field = load_field(resolved.configuration)
 
 # The same position in each input system for the standard 0.72 m major radius.
@@ -93,7 +93,7 @@ is undefined at zero magnitude.
 | Command | Python call | Purpose | Configuration |
 | --- | --- | --- | --- |
 | `illiad fieldsolver INPUTS` | `illiad.fieldsolve(path)` | Generate reusable magnetic basis arrays from coil geometry. | `input_files/v2_fieldsolver.example.json` |
-| `illiad poincare INPUTS` | `illiad.poincare(path)` | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_magnetic.example.json` |
+| `illiad poincare INPUTS` | `illiad.poincare(path)` | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_bfield.example.json` |
 | `illiad flux-profile INPUTS` | `illiad.flux_profile(path)` | Reconstruct a flux profile and optionally generate scalar and electric fields. | `input_files/v2_flux_profile.example.json` |
 | `illiad boris INPUTS` | `illiad.boris(path)` | Run full-orbit test-ion transport. | `input_files/v2_ion_transport.example.json` |
 
@@ -135,7 +135,7 @@ defines the geometry, mesh counts, coil set entries, and output safety policy.
 The production template supplies all three HIDRA bases used by the magnetic
 example. Use `v2_fieldsolver_smoke.example.json` for an inexpensive check.
 
-### `v2_magnetic.example.json`
+### `v2_bfield.example.json`
 
 The magnetic input, optional `--rerun`, indexed numerical products and
 manifest results are documented in the [magnetic stage contract](IO_ARCHITECTURE.md#magnetic-analysis).

@@ -8,13 +8,19 @@
   "FLUX": {
     "PRODUCT": "fields",
     "LCFS_INDEX": null,
-    "NPHI": 20,
+    "NPHI": 12,
     "NTHETA": 180,
     "FOURIER_MODES": 24,
     "FOURIER_REGULARIZATION": 1e-6,
     "FOURIER_MAX_GAP_DEG": 90.0,
-    "STRAIGHT_ANGLE": false,
-    "PLOT_STRAIGHT_ANGLE": false
+    "INTEGRATE_EPSABS": 0.005,
+    "INTEGRATE_EPSREL": 0.005,
+    "STRAIGHT_ANGLE": true,
+    "PLOT_STRAIGHT_ANGLE": true,
+    "SL_NTHETA": 64,
+    "SL_MODES": 8,
+    "SL_REGULARIZATION": 1e-08,
+    "SL_MAX_REL_ERROR": 0.03
   },
   "INTERPOLATION": {
     "NPHI": 360,
@@ -23,10 +29,11 @@
     "GUESS_PHI_INDEX": -1,
     "DEBUG": false,
     "RBF_KERNEL": "multiquadric",
-    "RBF_NEIGHBORS": 96,
-    "RBF_SMOOTHING": 0.01,
+    "RBF_NEIGHBORS": 48,
+    "RBF_SMOOTHING": 1e-3,
     "RBF_EPSILON": 100.0,
-    "RBF_POINTS_PER_SURFACE_PER_PHI": 720
+    "RBF_PHI_SCALE": 0.72,
+    "RBF_POINTS_PER_SURFACE_PER_PHI": 180
   },
   "GRADIENT": {
     "FILTER_OUTSIDE_LCFS": true,
