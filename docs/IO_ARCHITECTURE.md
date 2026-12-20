@@ -147,17 +147,24 @@ external overrides. External gradient and plasma inputs must remain readable.
 | `MAGNETIC` currents | Signed `CURRENT_TOR=0.486`, `CURRENT_HEL=0.900`, and `CURRENT_VERT=0.0`, in kA. |
 | `MAGNETIC` gains and polarity | `CONFIG_TOR`, `CONFIG_HEL`, and `CONFIG_VERT` accept finite nonnegative gains. `POLARITY_TOR`, `POLARITY_HEL`, and `POLARITY_VERT` accept `"default"` or `"reversed"` independently. |
 | `MAGNETIC` error field | `ENABLE_ERRFIELD=true`. Optional `ERROR_FIELD_XYZ_T` supplies a finite uniform laboratory-frame Cartesian vector in tesla when enabled. |
-| `INTEGRATION` | `SOLVER="LSODA"`, `RTOL=2.49e-12`, `ATOL=1e-8`, `SPINS=600`, `NTHREADS=-1`, `DOUBLE_LINE=false`. The supported solve_ivp methods are LSODA, RK45, RK23, DOP853, Radau and BDF. |
+| `INTEGRATION` | `TRACE_METHOD="cartesian"`, `SOLVER="LSODA"`, `RTOL=2.49e-12`, `ATOL=1e-8`, `SPINS=600`, `NTHREADS=-1`, `DOUBLE_LINE=false`. The supported solve_ivp methods are LSODA, RK45, RK23, DOP853, Radau and BDF. |
 | `SAMPLING` | `IC_PHI_DEG=306`, `IC_THETA_DEG=180`, `START_RADIUS=0.150`, `END_RADIUS=0.020` in metres, `NLINES=53`, `NPLANES=360`. |
 
 The seed line samples both radius endpoints from outside inward. The current
-inner-LCFS detector needs at least two seeds. Each spin spans a path length
-of 2π times the major radius. Positive worker counts specify workers, zero requests all
+inner-LCFS detector needs at least two seeds. Cartesian tracing assigns a path
+length of 2π times the major radius to each spin. With `TRACE_METHOD="toroidal_angle"`,
+each spin is one full clockwise or counterclockwise revolution. This method
+interpolates the nodal derivatives `R B_R / B_phi` and `R B_Z / B_phi` and
+requires finite, consistently signed toroidal field away from zero.
+Only angular tracing accepts `TRACE_BLOCK_SPINS` (default 8, zero disables
+subdivision) and `MAX_STEP_RAD` (positive, unbounded when omitted).
+
+Positive worker counts specify workers, zero requests all
 CPUs and negative values subtract from the host count, with a minimum of one.
 The workflow limits solver processes to the number of directional launches
 and plane output processes to the smaller of nine or the plane count.
-Double lines integrate the full length in each direction and sum the two
-connection lengths for each seed. Computed toroidal planes in `SAMPLING.PHI_DEG`
+Double lines apply the limit in each direction and sum both lengths or
+turn counts for each seed. Computed toroidal planes in `SAMPLING.PHI_DEG`
 span one spacing through 360° inclusive, in computational coordinates.
 Index-based filenames also support subdegree magnetic sampling.
 
@@ -242,9 +249,10 @@ For the example, the stage is `output/HIDRA/standard/magnetic/EXAMPLE_BFIELD/`. 
 | `data/poincare_0000.npy`, `data/poincare_0001.npy`, … | One float64 array per computational toroidal plane. |
 | `data/poincare_phi_deg.npy` | Angle for each zero-based file index, in degrees. |
 | `data/poincare_forward_counts.npy` | Double-line runs only. An `int64` array of shape `(NLINES, NPLANES)` indexed by launch row and zero-based plane index. |
-| `data/connection_lengths.npy` | Float64 vector `(NLINES,)` in metres, in launch order. Double-line runs sum forward and reverse lengths. |
+| `data/connection_lengths.npy` | Cartesian only. Float64 vector `(NLINES,)` in metres. |
+| `data/toroidal_turns.npy` | Angular only. Float64 vector `(NLINES,)` in turns, including partial turns at the wall. |
 | `plots/poincare/poincare_0000.png`, … | Poloidal section for the corresponding data file. |
-| `plots/connectLengths.png` | Connection length in metres versus launch radius, with the detected LCFS marked. |
+| `plots/connectLengths.png` or `plots/toroidalTurns.png` | Cartesian connection length in metres or angular turns versus launch radius, with the detected LCFS marked. |
 | `logs/poincare.log` | Human-readable run record with field and solver settings, timings, integration and wall-event counts, LCFS, and output locations. Failures include a traceback. |
 | `manifest.json` | Authoritative record of the resolved configuration, completion state and published results. |
 
@@ -261,9 +269,10 @@ Index `i` represents `360 * (i + 1) / NPLANES` degrees. The last index is
 is 360°. Each array has shape `(NLINES, 2, max_hits_on_this_plane)`. Channel
 0 is poloidal angle in radians and channel 1 is minor radius in metres. Row
 indices follow launch order from `START_RADIUS` inward to `END_RADIUS`.
-The connection-length vector uses the same launch order. Reconstruct the
+The diagnostic vector uses the same launch order. Reconstruct the
 launch radii exactly with `illiad.poincare_solver.launch_seeds(manifest["configuration"]["SAMPLING"])[:, 0]`.
-The manifest references the vector under `results.CONNECTION_LENGTHS_FILE`.
+The manifest references the vector under `results.CONNECTION_LENGTHS_FILE`
+or `results.TOROIDAL_TURNS_FILE`, respectively.
 Each row starts with chronological forward hits, followed by chronological
 reverse hits when enabled. Both channels use trailing NaNs up to the largest
 row count on that plane. A surface with zero hits has an empty or all-NaN row.
@@ -283,8 +292,9 @@ theta, radius = section[results["DETECTED_LCFS_INDEX"]]
 ```
 
 `AVAILABLE_SURFACE_INDICES` lists every seed that completed the prescribed
-length in every requested direction. Each direction must finish with solver
-status 0, no wall event, and a final arc length within
+length or turn count in every requested direction. Each direction must finish
+with solver status 0 and no wall event. Cartesian tracing also checks that
+the final arc length is within
 `1e-12 m + 1e-12 * prescribed_length` of the endpoint. A terminal wall event
 takes precedence even at that endpoint. Full integration is an operational
 proxy for confinement. Independent evidence is needed to establish magnetic

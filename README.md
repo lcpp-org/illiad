@@ -488,8 +488,10 @@ Automated static figures use Matplotlib PNG output and run headlessly with
 to build figures from numerical products and export PNG, PDF or SVG with
 `Figure.savefig`. Custom Matplotlib figures can import the
 [historical UIUC palette and colormap](docs/PUBLIC_API.md#uiuc-colors-for-matplotlib).
-New magnetic runs save the plotted field-line lengths in
-`data/connection_lengths.npy`, in metres and launch-surface order.
+Cartesian Poincaré tracing (the default) saves `data/connection_lengths.npy`
+in metres. Set `INTEGRATION.TRACE_METHOD` to `"toroidal_angle"` to trace
+full toroidal turns and save `data/toroidal_turns.npy`. Both diagnostics
+follow launch-surface order. See the [magnetic stage settings](docs/IO_ARCHITECTURE.md#magnetic-analysis).
 Transport publishes under `transport/<RUN>/` inside the profile stage.
 Read the completed manifest for effective settings, impact counts and product
 filenames. Use `--rerun` to archive and replace an existing leaf stage.
