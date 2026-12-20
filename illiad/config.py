@@ -323,6 +323,8 @@ def _flux(config, raw, base, available, detected, nplanes):
     if selected not in available:
         raise ConfigError("FLUX.LCFS_INDEX is absent from results.AVAILABLE_SURFACE_INDICES")
     _use_source_planes(flux, "FLUX", nplanes)
+    if not flux["STRAIGHT_ANGLE"] and "PLOT_STRAIGHT_ANGLE" not in raw.get("FLUX", {}):
+        flux["PLOT_STRAIGHT_ANGLE"] = False
     flux["STRAIGHT_ANGLE"] = flux["STRAIGHT_ANGLE"] or flux["PLOT_STRAIGHT_ANGLE"]
     if not flux["STRAIGHT_ANGLE"]:
         _inactive(flux, raw.get("FLUX", {}), ("SL_NTHETA", "SL_MODES", "SL_REGULARIZATION", "SL_MAX_REL_ERROR"),
@@ -426,16 +428,20 @@ def _transport_parent(config, paths, base, available):
 def _plasma(config, supplied):
     plasma = config["PLASMA"]
     models = config["COLLISIONS"]
+    # A template may state the default bath parameters even for disabled collisions.
+    nondefault = {key for key in supplied if plasma[key] != schema.TRANSPORT["PLASMA"][key][1]}
     if models["ION_ION"] is None:
-        _inactive(plasma, supplied, ("ELECTRON_DENSITY", "BACKGROUND_ION_TEMP_EV"),
+        _inactive(plasma, nondefault, ("ELECTRON_DENSITY", "BACKGROUND_ION_TEMP_EV"),
                   "PLASMA", "without ion-ion collisions")
     if models["ION_NEUTRAL"] is None:
-        _inactive(plasma, supplied, ("NEUTRAL_GAS_DENSITY", "NEUTRAL_GAS_TEMP_EV"),
+        _inactive(plasma, nondefault, ("NEUTRAL_GAS_DENSITY", "NEUTRAL_GAS_TEMP_EV"),
                   "PLASMA", "without ion-neutral collisions")
     mass = plasma.setdefault("BACKGROUND_MASS_AMU",
                              constants.get_species_mass_amu(plasma["BACKGROUND_GAS_SPECIES"]))
-    if "PLASMA_POTENTIAL" in plasma:
-        _inactive(plasma, supplied, ("ELECTRON_TEMP_EV", "ION_ELECTRON_SAT_CURRENT_RATIO"),
+    calculation_inputs = ("ELECTRON_TEMP_EV", "ION_ELECTRON_SAT_CURRENT_RATIO")
+    if "PLASMA_POTENTIAL" in supplied or (plasma["BACKGROUND_ION_CHARGE_NUM"] == 1
+                                           and not any(key in supplied for key in calculation_inputs)):
+        _inactive(plasma, supplied, calculation_inputs,
                   "PLASMA", "with explicit PLASMA.PLASMA_POTENTIAL")
         plasma["POTENTIAL_SOURCE"] = "input"
     else:

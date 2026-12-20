@@ -53,7 +53,7 @@ import numpy as np
 from illiad.config import resolve_config
 from illiad.mesh import load_field
 
-resolved = resolve_config("input_files/v2_bfield.example.json", "magnetic")
+resolved = resolve_config("input_files/v2_poincare.example.json", "magnetic")
 field = load_field(resolved.configuration)
 
 # The same position in each input system for the standard 0.72 m major radius.
@@ -93,7 +93,7 @@ is undefined at zero magnitude.
 | Command | Python call | Purpose | Configuration |
 | --- | --- | --- | --- |
 | `illiad fieldsolver INPUTS` | `illiad.fieldsolve(path)` | Generate reusable magnetic basis arrays from coil geometry. | `input_files/v2_fieldsolver.example.json` |
-| `illiad poincare INPUTS` | `illiad.poincare(path)` | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_bfield.example.json` |
+| `illiad poincare INPUTS` | `illiad.poincare(path)` | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_poincare.example.json` |
 | `illiad flux-profile INPUTS` | `illiad.flux_profile(path)` | Reconstruct a flux profile and optionally generate scalar and electric fields. | `input_files/v2_flux_profile.example.json` |
 | `illiad boris INPUTS` | `illiad.boris(path)` | Run full-orbit test-ion transport. | `input_files/v2_ion_transport.example.json` |
 
@@ -135,11 +135,10 @@ defines the geometry, mesh counts, coil set entries, and output safety policy.
 The production template supplies all three HIDRA bases used by the magnetic
 example. Use `v2_fieldsolver_smoke.example.json` for an inexpensive check.
 
-### `v2_bfield.example.json`
+### `v2_poincare.example.json`
 
 The magnetic input, optional `--rerun`, indexed numerical products and
 manifest results are documented in the [magnetic stage contract](IO_ARCHITECTURE.md#magnetic-analysis).
-The longer `poincare_inputs.example.json` illustrates a 1,000-spin run using the same schema.
 
 ### `v2_flux_profile.example.json`
 
@@ -149,10 +148,12 @@ Both use the completed magnetic parent. `--rerun` (Python `rerun=True`)
 archives an existing leaf profile. A successful call returns the same results
 dictionary published in the manifest.
 
-Set `FLUX.STRAIGHT_ANGLE` to `true` to save numerical straight-angle coordinates on
-the `FLUX.NPHI` reconstruction planes. `FLUX.PLOT_STRAIGHT_ANGLE` enables both
-the coordinates and their plots. The optional controls are `SL_NTHETA`
-(16), `SL_MODES` (8), `SL_REGULARIZATION` (1e-8), and `SL_MAX_REL_ERROR` (0.03
+By default, `FLUX.STRAIGHT_ANGLE` and `FLUX.PLOT_STRAIGHT_ANGLE` save numerical
+straight-angle coordinates and their plots on the `FLUX.NPHI` reconstruction
+planes. Set `STRAIGHT_ANGLE=false` to disable both unless explicitly requesting
+straight-angle plots, or set `PLOT_STRAIGHT_ANGLE=false` to keep coordinates
+without plots. The optional controls are `SL_NTHETA`
+(64), `SL_MODES` (8), `SL_REGULARIZATION` (1e-8), and `SL_MAX_REL_ERROR` (0.03
 of cross-section diameter). The manifest points to `data/straight_angle` and
 its `diagnostics.json`. Each plane NPZ stores `(surface, multiplicity, lobe)`
 rows and Fourier coefficients for `(R−R0, Z)` in metres in the order

@@ -41,7 +41,7 @@ def profile(tmp_path, name="core", *, product="fields", alpha=1, gradient=None, 
             target_planes=6, use_defaults=False, debug=None):
     config = {"ANALYSIS": {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "PROFILE": name},
               "FLUX": {"PRODUCT": product, "NPHI": 2, "NTHETA": 24, "MAX_SUBSETS": 1,
-                       "LCFS_INDEX": 1, "PLOT_ALL": plot_all, "BIG_MESH": big_mesh}}
+                       "LCFS_INDEX": 1, "PLOT_ALL": plot_all, "BIG_MESH": big_mesh, "STRAIGHT_ANGLE": False}}
     if not use_defaults:
         config["FLUX"]["FOURIER_MODES"] = 8
     if product == "fields":
@@ -105,8 +105,8 @@ def test_fields_progress_and_defaults(parent, tmp_path, monkeypatch, capsys, int
     monkeypatch.setattr(interpolator, "RBFInterpolator", record_rbf)
     results = flux.run_flux_profile(cfg)
     assert modes == {24}
-    assert max_points == {720}
-    assert fit_options == {("multiquadric", 96, 0.01, 100.0)}
+    assert max_points == {180}
+    assert fit_options == {("multiquadric", 48, 0.001, 100.0)}
     psi_norm = np.load(cfg.paths.data / results["NORMALIZED_FLUX_FILE"])
     assert results["PROFILE_PLANE_INDEX"] == np.argmax(np.nansum(1 - psi_norm, axis=0))
 

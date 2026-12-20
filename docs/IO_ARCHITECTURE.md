@@ -221,7 +221,7 @@ After generating production references in `output/HIDRA/standard/` from the invo
 directory, run
 
 ```bash
-illiad poincare input_files/v2_bfield.example.json
+illiad poincare input_files/v2_poincare.example.json
 ```
 
 The workflow checks that each supplied basis contains a finite real array on
@@ -314,11 +314,12 @@ Readers should require the completed manifest before opening numerical files.
 
 | Section | Writable fields and defaults |
 | --- | --- |
-| `FLUX` | `PRODUCT="fields"` resolves reconstruction, the scalar grid and the electric gradient. Set `PRODUCT="reconstruction"` for integrated surfaces alone. `LCFS_INDEX=null` (the default) uses `results.DETECTED_LCFS_INDEX` from the completed magnetic manifest. An explicit integer selects an available surface. `NPHI=20`, `NTHETA=180`, `MAX_SUBSETS=4`, `FOURIER_MODES=24`, `FOURIER_REGULARIZATION=1e-6`, `FOURIER_MAX_GAP_DEG=90`, `INTEGRATE_EPSABS=0.01`, `INTEGRATE_EPSREL=0.01`, `PLOT_ALL=true`, `BIG_MESH=true`. |
+| `FLUX` | `PRODUCT="fields"` resolves reconstruction, the scalar grid and the electric gradient. Set `PRODUCT="reconstruction"` for the surface products alone. `LCFS_INDEX=null` (the default) uses `results.DETECTED_LCFS_INDEX` from the completed magnetic manifest. An explicit integer selects an available surface. `NPHI=20`, `NTHETA=180`, `MAX_SUBSETS=4`, `FOURIER_MODES=24`, `FOURIER_REGULARIZATION=1e-6`, `FOURIER_MAX_GAP_DEG=90`, `INTEGRATE_EPSABS=0.005`, `INTEGRATE_EPSREL=0.005`, `PLOT_ALL=true`, `BIG_MESH=true`. |
+| `FLUX` straight angle | `STRAIGHT_ANGLE=true`, `PLOT_STRAIGHT_ANGLE=true`, `SL_NTHETA=64`, `SL_MODES=8`, `SL_REGULARIZATION=1e-8`, `SL_MAX_REL_ERROR=0.03`. Set `STRAIGHT_ANGLE=false` and omit the plot flag (or set it to false) to disable both products. Set only `PLOT_STRAIGHT_ANGLE=false` to retain coordinates without their plots. An explicit `PLOT_STRAIGHT_ANGLE=true` enables reconstruction. |
 | `INTERPOLATION` grid | `NPHI=360` supplies the full-torus scalar and gradient grid. Radial and poloidal dimensions come from the loaded magnetic mesh. Periodic gradient differences need at least three angles. |
 | `INTERPOLATION` profile | `MODE="3d"` (also `"2d"`), `ALPHA=1.0`, `GUESS_PHI_INDEX=-1` (select the highest-ranked reconstruction plane by summed inward flux), `INV_SURF_INDICES=[]`, `DEBUG=false` (set true to log the saved profile diagnostic path). |
-| `INTERPOLATION` RBF | `RBF_KERNEL="multiquadric"`, `RBF_NEIGHBORS=96` (null uses all points), `RBF_SMOOTHING=0.01`, `RBF_EPSILON=100.0`, `RBF_QUERY_BATCH_SIZE=512`. Other supported kernels are linear, thin_plate_spline, cubic, quintic, inverse_multiquadric, inverse_quadratic and gaussian. |
-| `INTERPOLATION` 3-D fit only | `RBF_PHI_HALF_WINDOW=2`, `RBF_PHI_SCALE=0.72` m per radian, `RBF_POINTS_PER_SURFACE_PER_PHI=720`. The full window must fit the available magnetic source planes. |
+| `INTERPOLATION` RBF | `RBF_KERNEL="multiquadric"`, `RBF_NEIGHBORS=48` (null uses all points), `RBF_SMOOTHING=0.001`, `RBF_EPSILON=100.0`, `RBF_QUERY_BATCH_SIZE=512`. Other supported kernels are linear, thin_plate_spline, cubic, quintic, inverse_multiquadric, inverse_quadratic and gaussian. |
+| `INTERPOLATION` 3-D fit only | `RBF_PHI_HALF_WINDOW=2`, `RBF_PHI_SCALE=0.72` m per radian, `RBF_POINTS_PER_SURFACE_PER_PHI=180`. The full window must fit the available magnetic source planes. |
 | `GRADIENT` | `FILTER_OUTSIDE_LCFS=true`. When enabled, `FILTER_BUFFER_M` defaults to 0.005 m. Optional `INPUT_FIELD_FILE` supplies an existing scalar array for the gradient and skips the fit. Only the interpolation grid count applies in that case. `INPUT_FIELD_UNITS` accepts `"normalized"` (default) or `"volts"` for a supplied potential. |
 
 Both products record `FLUX.SURFACE_FIT="fourier"` in the effective configuration.
@@ -514,13 +515,14 @@ Fourier tangent supplies the outward unit normal in the poloidal plane.
 | --- | --- |
 | `ION` | `SPECIES="Li"`, `CHARGE_NUM=1`, `INITIAL_TEMP_EV=2.0` eV. Optional `MASS_AMU` overrides the mass table. |
 | `PLASMA` species | `BACKGROUND_GAS_SPECIES="He"`, `BACKGROUND_ION_CHARGE_NUM=1`. Optional `BACKGROUND_MASS_AMU` overrides the shared neutral and ion mass. |
-| `PLASMA` collisions | `BACKGROUND_ION_TEMP_EV=2.0` eV, `ELECTRON_DENSITY=5e18` m⁻³, `NEUTRAL_GAS_TEMP_EV=0.025` eV, `NEUTRAL_GAS_DENSITY=3e18` m⁻³. |
-| `PLASMA` potential | `ELECTRON_TEMP_EV=50.0`, `ION_ELECTRON_SAT_CURRENT_RATIO=0.5`. Alternatively, supply `PLASMA_POTENTIAL` in volts and omit both calculation inputs. |
+| `PLASMA` collisions | `BACKGROUND_ION_TEMP_EV=2.0` eV, `ELECTRON_DENSITY=3e18` m⁻³, `NEUTRAL_GAS_TEMP_EV=0.025` eV, `NEUTRAL_GAS_DENSITY=3e17` m⁻³. |
+| `PLASMA` potential | `PLASMA_POTENTIAL=25.0` V for singly charged backgrounds. To calculate the potential, omit it and supply `ELECTRON_TEMP_EV` (calculation default 50.0 eV), `ION_ELECTRON_SAT_CURRENT_RATIO` (calculation default 0.5), or both. |
 | `PLASMA` fields | Optional `FIELD_FILE_ELECTRIC` and `FIELD_FILE_DENSITY` explicitly replace the corresponding profile products. Electric input is required for the field and emitter normals. Ion-ion collisions require a density file. |
 | `COLLISIONS` | Both operators default to JSON `null` (disabled). Set `ION_NEUTRAL` to `"langevin"` and `ION_ION` to `"fokker_planck"` to enable them independently. |
 | `INTEGRATION` | `DT=1e-8` s and `TMAX=0.001` s. |
 | `SAMPLING` | `LAUNCH_SURFACE_INDEX=null`, `NPHI=120`, `NTHETA=60`, `NPARTICLES_PER_EMITTER=10`, `DELTRS=[0.0]` (signed shell offsets in metres). |
 | `TRACKING` | `NPHI=60`, `NTHETA=30`, `NPARTICLES_PER_EMITTER=1`, `STRIDE=15` integration updates. When reducing the emitter grid, select tracking counts that fit it. |
+| `PLANE_CROSSINGS` | `PHI_DEG=[]` disables the diagnostic. With angles supplied, the default histogram has `NR=191` radial bins, `NTHETA=180` poloidal bins and `TIME_BINS=100` time bins. |
 
 The run models one test species and one background species, each with a fixed
 positive integer ion charge state. The effective configuration records the
@@ -529,17 +531,19 @@ element or isotope identifiers and the resolved masses in amu. For example,
 both 4.002603 amu. The source is
 `illiad.utilities.physical_constants.SPECIES_MASS_AMU`.
 
-The calculated voltage for a singly charged background is
+When requested, the calculated voltage for a singly charged background is
 `0.5 × T_e × ln[m_gas / (2π × m_e × current_ratio)]`, with electron temperature
 in eV and both masses in kg. A background charge state above one requires
 explicit `PLASMA_POTENTIAL`, including when collisions are disabled.
-The manifest records which potential prescription was used.
+The manifest records the potential prescription as `input` for the fixed
+voltage (including the default) or `calculated` for the temperature-based formula.
 
 `INITIAL_TEMP_EV` sets the launch speed distribution.
 `BACKGROUND_ION_TEMP_EV` sets the Coulomb bath temperature.
-`NEUTRAL_GAS_TEMP_EV` sets the Langevin bath variance. Explicitly supplying
-density scales or bath temperatures for disabled collision families raises
-a configuration error.
+`NEUTRAL_GAS_TEMP_EV` sets the Langevin bath variance. Default-valued density
+scales and bath temperatures may be written explicitly for disabled collision
+families. They are omitted from the effective configuration. Nondefault values
+for disabled collision families raise a configuration error.
 
 Emitters occupy every requested toroidal launch plane, shell and poloidal
 angle. The poloidal samples are at `360*j/NTHETA` degrees starting at zero.
