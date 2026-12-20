@@ -33,8 +33,7 @@ The source archive includes:
 - `README.md`, `CHANGELOG.md`, `LICENSE`, `pyproject.toml`, `MANIFEST.in`, and
   Markdown files under `docs/`.
 - The four stage templates.
-- Python sources under `illiad/` and the playback and movie example
-  `examples/animate_ions.py`.
+- Python sources under `illiad/`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
 
 The wheel also contains the Biot–Savart solver and SOL numerical utilities.

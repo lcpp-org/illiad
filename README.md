@@ -85,7 +85,6 @@ preserves the historical PyTorch implementation.
 - `input_files/`: tracked reference inputs plus ignored local JSON overrides
   and generated scientific data.
 - `output/`: generated logs, arrays, and plots.
-- `examples/animate_ions.py`: Python example for playback and movie export.
 
 Release artifact contents are summarized in
 [`docs/RELEASE_CONTENTS.md`](docs/RELEASE_CONTENTS.md).
@@ -449,7 +448,7 @@ animate_ions(run, history="path", frame_stride=2, fps=60,
 ```
 
 Use the completed run's actual stage identifiers and, if applicable,
-`output_root`. The [runnable example](examples/animate_ions.py) is in the
+`output_root`. The [runnable example](misc_scripts/animate_ions.py) is in the
 source distribution. See the [trajectory visualization API](docs/PUBLIC_API.md#trajectory-visualization)
 for scalar colors, particle selection, and selected-frame PNG export.
 
