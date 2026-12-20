@@ -199,6 +199,13 @@ def _phi_grid(count):
 
 
 def _magnetic(config, basis):
+    integration = config["INTEGRATION"]
+    if integration["TRACE_METHOD"] == "toroidal_angle":
+        integration.setdefault("TRACE_BLOCK_SPINS", schema.DEFAULT_TRACE_BLOCK_SPINS)
+    else:
+        for key in ("TRACE_BLOCK_SPINS", "MAX_STEP_RAD"):
+            if key in integration:
+                raise ConfigError(f"INTEGRATION.{key} requires TRACE_METHOD='toroidal_angle'")
     sampling = config["SAMPLING"]
     geometry = config["GEOMETRY"]
     if not sampling["END_RADIUS"] < sampling["START_RADIUS"] <= geometry["RMINOR_M"]:

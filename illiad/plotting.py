@@ -316,15 +316,20 @@ def poincare_figure(radtheta_pts, phi_deg, minor_radius):
     return fig
 
 
-@mpl.rc_context(SCIENTIFIC_STYLE)
 def connection_length_figure(radii, lengths, detected, launch_phi_deg):
     """Mark the detected LCFS on the connection-length diagnostic."""
+    return _trace_extent_figure(radii, lengths, detected, launch_phi_deg, turns=False)
+
+
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def _trace_extent_figure(radii, values, detected, launch_phi_deg, *, turns):
     fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
-    ax.plot(radii, lengths, "-o", color=BLUE)
-    ax.plot(radii[detected], lengths[detected], "^", color=ORANGE, markersize=7,
+    ax.plot(radii, values, "-o", color=BLUE)
+    ax.plot(radii[detected], values[detected], "^", color=ORANGE, markersize=7,
             label=f"Detected LCFS index {detected}")
-    ax.set(title=f"Connection lengths · launch φ {launch_phi_deg:g}°",
-           xlabel="Launch minor radius [m]", ylabel="Connection length [m]", yscale="log")
+    title = "Toroidal turns" if turns else "Connection lengths"
+    ax.set(title=f"{title} · launch φ {launch_phi_deg:g}°", xlabel="Launch minor radius [m]",
+           ylabel="Toroidal turns" if turns else "Connection length [m]", yscale="linear" if turns else "log")
     ax.grid(True, which="both")
     ax.legend()
     return fig

@@ -7,6 +7,7 @@ import numpy as np
 
 
 CONNECTION_LENGTHS_FILENAME = "connection_lengths.npy"
+TOROIDAL_TURNS_FILENAME = "toroidal_turns.npy"
 PHI_FILENAME = "poincare_phi_deg.npy"
 FORWARD_COUNTS_FILENAME = "poincare_forward_counts.npy"
 

@@ -154,9 +154,13 @@ EFFECTIVE_MAGNETIC = {
     "MULTIPLIER_VERT": (number, REQUIRED),
 }
 
+DEFAULT_TRACE_BLOCK_SPINS = 8
 POINCARE = {
     "MAGNETIC": MAGNETIC,
     "INTEGRATION": {
+        "TRACE_METHOD": (choices("cartesian", "toroidal_angle"), "cartesian"),
+        "TRACE_BLOCK_SPINS": (index, OMIT),
+        "MAX_STEP_RAD": (positive, OMIT),
         "SOLVER": (choices("LSODA", "RK45", "RK23", "DOP853", "Radau", "BDF"), "LSODA"),
         "RTOL": (positive, 2.49e-12), "ATOL": (positive, 1e-8),
         "SPINS": (count, 600), "NTHREADS": (integer, -1), "DOUBLE_LINE": (boolean, False),
