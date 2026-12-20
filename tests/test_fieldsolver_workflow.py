@@ -306,7 +306,7 @@ def test_reference_current_invariance_through_absolute_flux(inputs):
         profile_path.write_text(json.dumps({
             "ANALYSIS": identity,
             "FLUX": {"NPHI": 2, "NTHETA": 24, "MAX_SUBSETS": 1, "FOURIER_MODES": 8,
-                     "LCFS_INDEX": 1, "PLOT_ALL": False},
+                     "LCFS_INDEX": 1, "PLOT_ALL": False, "STRAIGHT_ANGLE": False},
             "INTERPOLATION": {"NPHI": 60},
             "GRADIENT": {"INPUT_FIELD_FILE": "potential.npy", "FILTER_OUTSIDE_LCFS": False},
         }))

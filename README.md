@@ -255,7 +255,7 @@ require substantial compute time and memory, particularly on CPU.
 
 ```bash
 illiad fieldsolver input_files/v2_fieldsolver.example.json
-illiad poincare input_files/v2_magnetic.example.json
+illiad poincare input_files/v2_poincare.example.json
 illiad flux-profile input_files/v2_flux_profile.example.json
 illiad boris input_files/v2_ion_transport.example.json
 ```
@@ -265,7 +265,7 @@ the coil geometry and templates. Before customizing a template, copy it to the
 same directory without `.example`.
 
 ```bash
-cp input_files/v2_magnetic.example.json input_files/poincare_inputs.json
+cp input_files/v2_poincare.example.json input_files/poincare_inputs.json
 illiad poincare input_files/poincare_inputs.json
 ```
 
@@ -288,7 +288,7 @@ import illiad
 if __name__ == "__main__":
     inputs = Path("input_files")
     illiad.fieldsolve(inputs / "v2_fieldsolver.example.json")
-    magnetic = illiad.poincare(inputs / "v2_magnetic.example.json")
+    magnetic = illiad.poincare(inputs / "v2_poincare.example.json")
     profile = illiad.flux_profile(inputs / "v2_flux_profile.example.json")
     transport = illiad.boris(inputs / "v2_ion_transport.example.json")
     print(transport["N_WALL_IMPACTS"])
@@ -338,7 +338,7 @@ The example uses the `standard` basis with zero vertical operating current.
 Copy the example before changing run-specific values.
 
 ```bash
-illiad poincare input_files/v2_magnetic.example.json
+illiad poincare input_files/v2_poincare.example.json
 ```
 
 The v2 command writes indexed NumPy planes, plots, a log and a manifest to
@@ -377,7 +377,10 @@ field −∇ψ in m⁻¹. Supplying a potential in volts with
 `GRADIENT.INPUT_FIELD_UNITS="volts"` produces a physical field in V/m.
 Boris requires a separate normalized field in that case.
 Set `FLUX.PRODUCT="reconstruction"` and omit `INTERPOLATION` and `GRADIENT`
-to save just the surface products. Set `FLUX.LCFS_INDEX` to any available
+to save just the surface products. Straight-angle coordinates and plots are
+enabled by default. Set `FLUX.STRAIGHT_ANGLE=false` and
+`FLUX.PLOT_STRAIGHT_ANGLE=false` to disable them, or disable only the plot flag
+to save numerical coordinates without their plots. Set `FLUX.LCFS_INDEX` to any available
 launch index, or use `null` to accept the detected LCFS.
 
 Results, figures, and logs appear under `profiles/<PROFILE>/`
@@ -403,8 +406,10 @@ different launch surfaces can reuse the same flux profile and electric field.
 Particles have Maxwellian speeds and cosine-weighted directions about
 the local physical electric field, with the geometric normal as fallback.
 The Cartesian input is **−∇ψ in 1/m**, including for external overrides.
-Boris multiplies this field once by the signed plasma potential in volts. Supply the
-potential directly or let the resolver calculate it from electron temperature
+Boris multiplies this field once by the signed plasma potential in volts. The
+default for a singly charged background is 25 V. Supply another potential directly
+or omit `PLASMA.PLASMA_POTENTIAL` and specify `PLASMA.ELECTRON_TEMP_EV` or
+`PLASMA.ION_ELECTRON_SAT_CURRENT_RATIO` to calculate it from electron temperature
 and background properties.
 
 Both collision families default to disabled. To enable both in the example,

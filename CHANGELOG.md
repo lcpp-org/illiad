@@ -20,6 +20,18 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 - Replace `illiad-fieldsolver`, `illiad-poincare`, `illiad-flux-profile` and
   `illiad-boris` with subcommands of `illiad` or `python -m illiad`.
 - Remove the `--inputs` option. Pass the JSON path positionally.
+- Align production defaults with the tracked flux-profile and ion-transport
+  examples. Flux quadrature uses `INTEGRATE_EPSABS=0.005` and
+  `INTEGRATE_EPSREL=0.005`; straight-angle reconstruction and plots are enabled
+  with `SL_NTHETA=64`. RBF interpolation uses `RBF_NEIGHBORS=48`,
+  `RBF_SMOOTHING=0.001` and `RBF_POINTS_PER_SURFACE_PER_PHI=180`.
+- Default to a fixed 25 V plasma potential for singly charged backgrounds.
+  The calculated prescription remains available through explicit electron
+  temperature or saturation-current-ratio inputs. When collisions are enabled,
+  the default electron and neutral gas densities are `3e18` and `3e17` m⁻³,
+  respectively. Default-valued bath parameters may be listed in inputs with
+  collisions disabled. Optional plane-crossing histograms use 191 radial,
+  180 poloidal and 100 time bins by default.
 
 ## [2.0.0-alpha.1]
 

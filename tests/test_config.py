@@ -62,7 +62,7 @@ def magnetic(workspace):
 
 @pytest.fixture
 def profile(magnetic, workspace):
-    result = resolve(workspace, "flux_profile", FLUX={"NPHI": 12, "LCFS_INDEX": 20},
+    result = resolve(workspace, "flux_profile", FLUX={"NPHI": 12, "LCFS_INDEX": 20, "STRAIGHT_ANGLE": False},
                      INTERPOLATION={"NPHI": 90})
     publish(result, {"SELECTED_LCFS_INDEX": 20, "FIELD_FILE_DENSITY": "scalar.npy",
                      "FIELD_FILE_ELECTRIC": "electric.npy"}, ("scalar.npy", "electric.npy"))
@@ -213,17 +213,23 @@ def test_flux_defaults_and_selective_inheritance(workspace, magnetic):
     assert cfg["FLUX"]["FOURIER_MODES"] == 24
     assert cfg["FLUX"]["FOURIER_REGULARIZATION"] == 1e-6
     assert cfg["FLUX"]["FOURIER_MAX_GAP_DEG"] == 90
+    flux_defaults = {"INTEGRATE_EPSABS": 0.005, "INTEGRATE_EPSREL": 0.005,
+                     "STRAIGHT_ANGLE": True, "PLOT_STRAIGHT_ANGLE": True, "SL_NTHETA": 64,
+                     "SL_MODES": 8, "SL_REGULARIZATION": 1e-8, "SL_MAX_REL_ERROR": 0.03}
+    assert {key: cfg["FLUX"][key] for key in flux_defaults} == flux_defaults
     assert cfg["INTERPOLATION"]["NPHI"] == 360
     fit_defaults = {"GUESS_PHI_INDEX": -1, "DEBUG": False, "RBF_KERNEL": "multiquadric",
-                    "RBF_NEIGHBORS": 96, "RBF_SMOOTHING": 0.01, "RBF_EPSILON": 100.0,
-                    "RBF_POINTS_PER_SURFACE_PER_PHI": 720}
+                    "RBF_NEIGHBORS": 48, "RBF_SMOOTHING": 0.001, "RBF_EPSILON": 100.0,
+                    "RBF_POINTS_PER_SURFACE_PER_PHI": 180}
     assert {key: cfg["INTERPOLATION"][key] for key in fit_defaults} == fit_defaults
     fit_overrides = {"GUESS_PHI_INDEX": 0, "DEBUG": True, "RBF_KERNEL": "gaussian",
                      "RBF_NEIGHBORS": None, "RBF_SMOOTHING": 0.0, "RBF_EPSILON": 2.0,
                      "RBF_POINTS_PER_SURFACE_PER_PHI": 72}
-    override = resolve(workspace, "flux_profile", FLUX={"FOURIER_MODES": 8},
+    flux_overrides = {"FOURIER_MODES": 8, "INTEGRATE_EPSABS": 0.01, "INTEGRATE_EPSREL": 0.02,
+                      "SL_NTHETA": 16, "SL_MODES": 4, "SL_REGULARIZATION": 1e-7, "SL_MAX_REL_ERROR": 0.02}
+    override = resolve(workspace, "flux_profile", FLUX=flux_overrides,
                        INTERPOLATION=fit_overrides).configuration
-    assert override["FLUX"]["FOURIER_MODES"] == 8
+    assert {key: override["FLUX"][key] for key in flux_overrides} == flux_overrides
     assert {key: override["INTERPOLATION"][key] for key in fit_overrides} == fit_overrides
     assert cfg["GRADIENT"] == {"FILTER_OUTSIDE_LCFS": True, "FILTER_BUFFER_M": 0.005}
     assert cfg["GEOMETRY"] == magnetic.configuration["GEOMETRY"]
@@ -237,8 +243,23 @@ def test_flux_defaults_and_selective_inheritance(workspace, magnetic):
         resolve(workspace, "flux_profile", FLUX={"LCFS_INDEX": 19})
 
 
+@pytest.mark.parametrize("options,enabled,plots", [
+    ({}, True, True),
+    ({"STRAIGHT_ANGLE": False}, False, False),
+    ({"PLOT_STRAIGHT_ANGLE": False}, True, False),
+    ({"STRAIGHT_ANGLE": False, "PLOT_STRAIGHT_ANGLE": True}, True, True),
+    ({"STRAIGHT_ANGLE": False, "PLOT_STRAIGHT_ANGLE": False}, False, False),
+])
+def test_straight_angle_controls(workspace, magnetic, options, enabled, plots):
+    cfg = resolve(workspace, "flux_profile", FLUX=options).configuration["FLUX"]
+    assert cfg["STRAIGHT_ANGLE"] is enabled
+    assert cfg["PLOT_STRAIGHT_ANGLE"] is plots
+    assert ("SL_NTHETA" in cfg) is enabled
+
+
 @pytest.mark.parametrize("sections,key", [
     ({"FLUX": {"NPHI": 11}}, "FLUX.NPHI"),
+    ({"FLUX": {"STRAIGHT_ANGLE": False, "SL_NTHETA": 16}}, "FLUX.SL_NTHETA"),
     ({"INTERPOLATION": {"RBF_PHI_HALF_WINDOW": 180}}, "INTERPOLATION.RBF_PHI_HALF_WINDOW"),
     ({"INTERPOLATION": {"MODE": "2d", "RBF_PHI_SCALE": 2}}, "INTERPOLATION.RBF_PHI_SCALE"),
     ({"INTERPOLATION": {"INV_SURF_INDICES": [17]}}, "INTERPOLATION.INV_SURF_INDICES"),
@@ -282,7 +303,8 @@ def test_external_gradient_source(workspace, magnetic):
 def test_transport_handoff_and_time_convention(workspace, profile):
     file = write_input(workspace, "ion_transport", SAMPLING={"NPHI": 18, "NTHETA": 15, "DELTRS": [0, 0.01]},
                        TRACKING={"NPHI": 4, "NTHETA": 7, "STRIDE": 4},
-                       INTEGRATION={"DT": 0.1, "TMAX": 1.0}, COLLISIONS={"ION_ION": "fokker_planck"})
+                       INTEGRATION={"DT": 0.1, "TMAX": 1.0}, COLLISIONS={"ION_ION": "fokker_planck"},
+                       PLASMA={"ELECTRON_TEMP_EV": 50.0})
     before = snapshot(workspace)
     result = resolve_config(file, "ion_transport", workspace)
     cfg = result.configuration
@@ -300,11 +322,12 @@ def test_transport_handoff_and_time_convention(workspace, profile):
     assert cfg["TRACKING"]["MAX_SAVED_LEVELS"] == 4  # 0, 4, 8, 9
     assert cfg["PLASMA"]["FIELD_FILE_DENSITY"] == "scalar.npy"
     assert cfg["PLASMA"]["BACKGROUND_MASS_AMU"] == 4.002603
-    assert cfg["PLASMA"]["ELECTRON_DENSITY"] == 5e18
+    assert cfg["PLASMA"]["ELECTRON_DENSITY"] == 3e18
     assert cfg["PLASMA"]["BACKGROUND_ION_CHARGE_NUM"] == 1
     assert cfg["PLASMA"]["BACKGROUND_ION_TEMP_EV"] == 2.0
     assert cfg["PLASMA"]["PLASMA_POTENTIAL"] == pytest.approx(
         25 * math.log(2 * 4.002603 * 1.660539068e-27 / (2 * math.pi * 9.109383701e-31)))
+    assert cfg["PLASMA"]["POTENTIAL_SOURCE"] == "calculated"
     assert json.loads(json.dumps(cfg, allow_nan=False)) == cfg
     cfg["SAMPLING"]["DELTRS"].append(9)
     assert result.configuration["SAMPLING"]["DELTRS"] == [0, 0.01]
@@ -321,7 +344,19 @@ def test_transport_baseline(workspace, profile):
     assert "FIELD_FILE_DENSITY" not in cfg["PLASMA"]
     assert "ELECTRON_DENSITY" not in cfg["PLASMA"]
     assert "BACKGROUND_ION_TEMP_EV" not in cfg["PLASMA"]
+    assert cfg["PLASMA"]["PLASMA_POTENTIAL"] == 25.0
+    assert cfg["PLASMA"]["POTENTIAL_SOURCE"] == "input"
+    assert cfg["PLANE_CROSSINGS"] == {"PHI_DEG": [], "NR": 191, "NTHETA": 180, "TIME_BINS": 100}
     assert cfg["INTEGRATION"]["MAX_UPDATES"] == int(0.001 // 1e-8)
+
+
+def test_transport_collision_defaults_when_enabled(workspace, profile):
+    cfg = resolve(workspace, "ion_transport", COLLISIONS={"ION_NEUTRAL": "langevin", "ION_ION": "fokker_planck"}).configuration
+    plasma = cfg["PLASMA"]
+    assert plasma["ELECTRON_DENSITY"] == 3e18
+    assert plasma["NEUTRAL_GAS_DENSITY"] == 3e17
+    assert plasma["NEUTRAL_GAS_TEMP_EV"] == 0.025
+    assert plasma["PLASMA_POTENTIAL"] == 25.0
 
 
 def test_transport_species_lookup_and_overrides(workspace, profile):
@@ -494,7 +529,8 @@ def test_relocated_tree(workspace, profile, tmp_path_factory):
 
 def test_v2_examples_match_defaults_and_inherit_detected_lcfs(workspace):
     for stage in IDENTITY:
-        example = EXAMPLES / f"v2_{stage}.example.json"
+        example_name = "poincare" if stage == "magnetic" else stage
+        example = EXAMPLES / f"v2_{example_name}.example.json"
         inputs = json.loads(example.read_text())
         result = resolve_config(example, stage, workspace)
         defaults = resolve(workspace, stage, ANALYSIS=inputs["ANALYSIS"])

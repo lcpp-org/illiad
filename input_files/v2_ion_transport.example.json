@@ -11,19 +11,21 @@
     "INITIAL_TEMP_EV": 2.0,
     "CHARGE_NUM": 1
   },
+  "COLLISIONS": {
+    "ION_NEUTRAL": null,
+    "ION_ION": null
+  },
   "PLASMA": {
+    "PLASMA_POTENTIAL": 25.0,
     "BACKGROUND_GAS_SPECIES": "He",
-    "BACKGROUND_ION_CHARGE_NUM": 1
+    "BACKGROUND_ION_CHARGE_NUM": 1,
+    "ELECTRON_DENSITY": 3e+18,
+    "NEUTRAL_GAS_DENSITY": 3e+17,
+    "NEUTRAL_GAS_TEMP_EV": 0.025
   },
   "INTEGRATION": {
     "DT": 1e-8,
     "TMAX": 0.001
-  },
-  "PLANE_CROSSINGS": {
-    "PHI_DEG": [],
-    "NR": 64,
-    "NTHETA": 128,
-    "TIME_BINS": 1
   },
   "SAMPLING": {
     "LAUNCH_SURFACE_INDEX": null,
@@ -39,8 +41,10 @@
     "NPARTICLES_PER_EMITTER": 1,
     "STRIDE": 15
   },
-  "COLLISIONS": {
-    "ION_NEUTRAL": null,
-    "ION_ION": null
+  "PLANE_CROSSINGS": {
+    "PHI_DEG": [],
+    "NR": 191,
+    "NTHETA": 180,
+    "TIME_BINS": 100
   }
 }

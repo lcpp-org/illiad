@@ -47,7 +47,8 @@ def magnetic(tmp_path):
 
 def profile(root, *, units="1/m", count=10, with_density=True, product="fields", max_gap=90):
     settings = {"FLUX": {"PRODUCT": product, "LCFS_INDEX": 1, "NPHI": 2, "NTHETA": 12,
-                         "MAX_SUBSETS": 1, "PLOT_ALL": False, "FOURIER_MAX_GAP_DEG": max_gap}}
+                         "MAX_SUBSETS": 1, "PLOT_ALL": False, "FOURIER_MAX_GAP_DEG": max_gap,
+                         "STRAIGHT_ANGLE": False}}
     if product == "fields":
         settings["INTERPOLATION"] = {"NPHI": count, "MODE": "2d", "GUESS_PHI_INDEX": -1, "DEBUG": False}
     cfg = resolve(root, "flux_profile", ANALYSIS={"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "PROFILE": "core"}, **settings)
@@ -77,7 +78,8 @@ def test_installed_command_real_profile_and_rerun(magnetic, tmp_path):
     # Produce a genuine normalized profile electric field from a supplied scalar.
     np.save(tmp_path / "potential.npy", np.broadcast_to(np.linspace(1, 0, 4), (10, 6, 4)))
     parent = resolve(tmp_path, "flux_profile", ANALYSIS={"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "PROFILE": "core"},
-                     FLUX={"LCFS_INDEX": 1, "NPHI": 2, "NTHETA": 12, "MAX_SUBSETS": 1, "PLOT_ALL": False, "FOURIER_MODES": 5},
+                     FLUX={"LCFS_INDEX": 1, "NPHI": 2, "NTHETA": 12, "MAX_SUBSETS": 1, "PLOT_ALL": False,
+                           "FOURIER_MODES": 5, "STRAIGHT_ANGLE": False},
                      INTERPOLATION={"NPHI": 10}, GRADIENT={"INPUT_FIELD_FILE": "potential.npy", "FILTER_OUTSIDE_LCFS": False})
     flux.run_flux_profile(parent)
     cfg = transport_input(tmp_path)
@@ -278,7 +280,8 @@ def test_straight_launch_from_plotless_profile(magnetic, tmp_path, monkeypatch):
         np.save(plane_path(magnetic.data, index), np.stack((np.broadcast_to(phase % (2*np.pi), r.shape), r), axis=1))
     np.save(tmp_path/"potential.npy", np.broadcast_to(np.linspace(1, 0, 4), (10, 6, 4)))
     parent = resolve(tmp_path, "flux_profile", ANALYSIS={"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "PROFILE": "core"},
-                     FLUX={"LCFS_INDEX": 1, "NPHI": 2, "PLOT_ALL": False, "STRAIGHT_ANGLE": True},
+                     FLUX={"LCFS_INDEX": 1, "NPHI": 2, "PLOT_ALL": False, "STRAIGHT_ANGLE": True,
+                           "PLOT_STRAIGHT_ANGLE": False},
                      INTERPOLATION={"NPHI": 10}, GRADIENT={"INPUT_FIELD_FILE": "potential.npy", "FILTER_OUTSIDE_LCFS": False})
     results = flux.run_flux_profile(parent)
     assert (parent.paths.data/results["STRAIGHT_ANGLE_DIAGNOSTICS_FILE"]).is_file()

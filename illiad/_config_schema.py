@@ -173,14 +173,14 @@ FIT = {
     "GUESS_PHI_INDEX": (integer, -1), "INV_SURF_INDICES": (array(index), []),
     "RBF_KERNEL": (choices("linear", "thin_plate_spline", "cubic", "quintic", "multiquadric",
                            "inverse_multiquadric", "inverse_quadratic", "gaussian"), "multiquadric"),
-    "RBF_NEIGHBORS": (nullable(count), 96), "RBF_SMOOTHING": (nonnegative, 0.01),
+    "RBF_NEIGHBORS": (nullable(count), 48), "RBF_SMOOTHING": (nonnegative, 0.001),
     "RBF_EPSILON": (positive, 100.0), "RBF_QUERY_BATCH_SIZE": (count, 512),
     "DEBUG": (boolean, False),
 }
 
 FIT_3D = {
     "RBF_PHI_HALF_WINDOW": (count, 2), "RBF_PHI_SCALE": (positive, 0.72),
-    "RBF_POINTS_PER_SURFACE_PER_PHI": (count, 720),
+    "RBF_POINTS_PER_SURFACE_PER_PHI": (count, 180),
 }
 
 flux_product = choices("fields", "reconstruction")
@@ -192,9 +192,9 @@ PROFILE = {
         "MAX_SUBSETS": (count, 4), "FOURIER_MODES": (count, 24),
         "FOURIER_REGULARIZATION": (nonnegative, 1e-6),
         "FOURIER_MAX_GAP_DEG": (bounded(number, positive=True, maximum=360), 90.0),
-        "INTEGRATE_EPSABS": (positive, 1e-2), "INTEGRATE_EPSREL": (positive, 1e-2),
+        "INTEGRATE_EPSABS": (positive, 0.005), "INTEGRATE_EPSREL": (positive, 0.005),
         "PLOT_ALL": (boolean, True), "BIG_MESH": (boolean, True),
-        "STRAIGHT_ANGLE": (boolean, False), "PLOT_STRAIGHT_ANGLE": (boolean, False), "SL_NTHETA": (count, 16),
+        "STRAIGHT_ANGLE": (boolean, True), "PLOT_STRAIGHT_ANGLE": (boolean, True), "SL_NTHETA": (count, 64),
         "SL_MODES": (count, 8), "SL_REGULARIZATION": (nonnegative, 1e-8),
         "SL_MAX_REL_ERROR": (positive, 0.03),
     },
@@ -216,8 +216,8 @@ TRANSPORT = {
         "BACKGROUND_MASS_AMU": (positive, OMIT), "BACKGROUND_ION_CHARGE_NUM": (count, 1),
         "BACKGROUND_ION_TEMP_EV": (positive, 2.0),
         "ELECTRON_TEMP_EV": (positive, 50.0), "ION_ELECTRON_SAT_CURRENT_RATIO": (positive, 0.5),
-        "PLASMA_POTENTIAL": (number, OMIT), "NEUTRAL_GAS_TEMP_EV": (nonnegative, 0.025),
-        "NEUTRAL_GAS_DENSITY": (nonnegative, 3e18), "ELECTRON_DENSITY": (nonnegative, 5e18),
+        "PLASMA_POTENTIAL": (number, 25.0), "NEUTRAL_GAS_TEMP_EV": (nonnegative, 0.025),
+        "NEUTRAL_GAS_DENSITY": (nonnegative, 3e17), "ELECTRON_DENSITY": (nonnegative, 3e18),
         "FIELD_FILE_ELECTRIC": (string, OMIT), "FIELD_FILE_DENSITY": (string, OMIT),
     },
     "COLLISIONS": {
@@ -227,7 +227,7 @@ TRANSPORT = {
     "INTEGRATION": {"DT": (positive, 1e-8), "TMAX": (positive, 0.001)},
     "PLANE_CROSSINGS": {
         "PHI_DEG": (array(number), []),
-        "NR": (count, 64), "NTHETA": (count, 128), "TIME_BINS": (count, 1),
+        "NR": (count, 191), "NTHETA": (count, 180), "TIME_BINS": (count, 100),
     },
     "SAMPLING": {
         "NPHI": (planes, 120), "NTHETA": (count, 60), "NPARTICLES_PER_EMITTER": (count, 10),
