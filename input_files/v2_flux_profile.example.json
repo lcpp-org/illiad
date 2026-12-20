@@ -8,7 +8,7 @@
   "FLUX": {
     "PRODUCT": "fields",
     "LCFS_INDEX": null,
-    "NPHI": 12,
+    "NPHI": 20,
     "NTHETA": 180,
     "FOURIER_MODES": 24,
     "FOURIER_REGULARIZATION": 1e-6,
