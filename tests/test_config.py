@@ -83,12 +83,29 @@ def test_magnetic_defaults_and_no_writes(workspace, monkeypatch):
         4.097739488114457e-6, 1.5648635765167372e-4, 0.0,
     ]
     assert result.configuration["INTEGRATION"] == {
+        "TRACE_METHOD": "cartesian",
         "SOLVER": "LSODA", "ATOL": 1e-8, "RTOL": 2.49e-12,
         "NTHREADS": -1, "SPINS": 600, "DOUBLE_LINE": False,
     }
     assert result.configuration["SAMPLING"]["PHI_DEG"] == list(range(1, 361))
     assert result.configuration["SAMPLING"]["NLINES"] == 53
     assert snapshot(workspace) == before
+
+
+def test_angular_integration_settings(workspace):
+    settings = {"TRACE_METHOD": "toroidal_angle"}
+    resolved = resolve(workspace, "magnetic", INTEGRATION=settings).configuration["INTEGRATION"]
+    assert resolved["TRACE_BLOCK_SPINS"] == 8 and "MAX_STEP_RAD" not in resolved
+    settings.update(TRACE_BLOCK_SPINS=0, MAX_STEP_RAD=0.03)
+    assert resolve(workspace, "magnetic", INTEGRATION=settings).configuration["INTEGRATION"] == {
+        **resolved, **settings,
+    }
+
+
+@pytest.mark.parametrize("key,value", [("TRACE_BLOCK_SPINS", 0), ("MAX_STEP_RAD", 0.1)])
+def test_cartesian_rejects_angular_settings(workspace, key, value):
+    with pytest.raises(ConfigError, match=f"INTEGRATION.{key}"):
+        resolve(workspace, "magnetic", INTEGRATION={key: value})
 
 
 def snapshot(base):
@@ -118,6 +135,10 @@ def test_bad_json(tmp_path, contents, key):
     ("magnetic", "SAMPLING", "NPLANES", 0),
     ("magnetic", "SAMPLING", "NPLANES", 7.5),
     ("magnetic", "INTEGRATION", "ATOL", -1),
+    ("magnetic", "INTEGRATION", "TRACE_METHOD", "angular"),
+    ("magnetic", "INTEGRATION", "TRACE_BLOCK_SPINS", -1),
+    ("magnetic", "INTEGRATION", "TRACE_BLOCK_SPINS", 0.5),
+    ("magnetic", "INTEGRATION", "MAX_STEP_RAD", 0),
     ("magnetic", "INTEGRATION", "RTOL", False),
     ("magnetic", "MAGNETIC", "ENABLE_ERRFIELD", 1),
     ("magnetic", "MAGNETIC", "CONFIG_TOR", "unknown"),

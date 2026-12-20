@@ -14,9 +14,11 @@ from .._plot_style import save_figure
 from ..config import ResolvedConfig, resolve_config
 from ..manifest import start_stage
 from ..mesh import load_field
-from ..plotting import connection_length_figure, poincare_figure
+from ..plotting import _trace_extent_figure, poincare_figure
 from ..poincare_solver import Poincare, launch_seeds, pack_plane
-from ..poincare_io import CONNECTION_LENGTHS_FILENAME, FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
+from ..poincare_io import (
+    CONNECTION_LENGTHS_FILENAME, FORWARD_COUNTS_FILENAME, PHI_FILENAME, TOROIDAL_TURNS_FILENAME, plane_path,
+)
 from ..stages import StageType
 from ._logging import stage_log, status
 
@@ -42,10 +44,15 @@ def _write_products(paths, result, field, radii, launch_phi_deg, phi_deg, output
         with ProcessPoolExecutor(max_workers=output_workers) as pool:
             list(pool.map(write, indices, phi_deg, planes))
     np.save(paths.data / PHI_FILENAME, phi_deg, allow_pickle=False)
-    np.save(paths.data / CONNECTION_LENGTHS_FILENAME, result.connection_lengths, allow_pickle=False)
-    figure = connection_length_figure(radii, result.connection_lengths,
-                                      result.detected_lcfs_index, launch_phi_deg)
-    save_figure(figure, paths.plots / "connectLengths.png")
+    turns = result.toroidal_turns is not None
+    if turns:
+        values, key, filename = result.toroidal_turns, "TOROIDAL_TURNS_FILE", TOROIDAL_TURNS_FILENAME
+    else:
+        values, key, filename = result.connection_lengths, "CONNECTION_LENGTHS_FILE", CONNECTION_LENGTHS_FILENAME
+    np.save(paths.data / filename, values, allow_pickle=False)
+    figure = _trace_extent_figure(radii, values, result.detected_lcfs_index, launch_phi_deg, turns=turns)
+    save_figure(figure, paths.plots / ("toroidalTurns.png" if turns else "connectLengths.png"))
+    return {key: filename}
 
 
 def _log_settings(log, config, radii):
@@ -68,6 +75,14 @@ def _log_settings(log, config, radii):
              f"Launch angles: theta {sampling['IC_THETA_DEG']} deg, phi {sampling['IC_PHI_DEG']} deg\n"
              f"Solver: {integration['SOLVER']}, rtol {integration['RTOL']}, atol {integration['ATOL']}\n"
              f"Toroidal spins: {integration['SPINS']}, output planes: {sampling['NPLANES']}")
+    spins = integration["SPINS"]
+    log.info("Trace method: %s", integration["TRACE_METHOD"])
+    if integration["TRACE_METHOD"] == "toroidal_angle":
+        log.info("Termination: %d toroidal turns per direction or vessel wall\n"
+                 "Block size (turns): %s\nMaximum step (rad): %s", spins,
+                 integration["TRACE_BLOCK_SPINS"] or "disabled", integration.get("MAX_STEP_RAD", "unbounded"))
+    else:
+        log.info("Termination: %g m per direction or vessel wall", 2 * np.pi * geometry["RMAJOR_M"] * spins)
 
 
 class _TraceBar(tqdm):
@@ -138,7 +153,9 @@ def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) 
     seeds = launch_seeds(sampling)
     radii = seeds[:, 0]
     tracer = Poincare(field, solver=integration["SOLVER"], rtol=integration["RTOL"],
-                      atol=integration["ATOL"], workers=integration["NTHREADS"])
+                      atol=integration["ATOL"], workers=integration["NTHREADS"],
+                      trace_method=integration["TRACE_METHOD"], trace_block_spins=integration.get("TRACE_BLOCK_SPINS"),
+                      max_step_rad=integration.get("MAX_STEP_RAD"))
     double = integration["DOUBLE_LINE"]
     total = len(seeds) * (2 if double else 1)
     trace_workers = min(tracer.workers, total)
@@ -158,14 +175,14 @@ def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) 
         log.info("Surfaces meeting the full-integration criterion: %d\nSurfaces short of full integration: %d\n"
                  "Detected LCFS index: %d", full, len(seeds) - full, result.detected_lcfs_index)
         status(log, f"Writing {len(phi_deg)} planes and generating figures. Output workers: {output_workers}.")
-        _write_products(paths, result, field, radii, sampling["IC_PHI_DEG"], phi_deg, output_workers)
+        diagnostic = _write_products(paths, result, field, radii, sampling["IC_PHI_DEG"], phi_deg, output_workers)
         log.info("Wrote %d planes.\nData: %s\nPlots: %s", len(phi_deg), paths.data, paths.plots)
         results = {
             "DETECTED_LCFS_INDEX": result.detected_lcfs_index,
             "AVAILABLE_SURFACE_INDICES": result.available_surface_indices,
             "NPLANES": len(phi_deg),
             "PHI_DEG_FILE": PHI_FILENAME,
-            "CONNECTION_LENGTHS_FILE": CONNECTION_LENGTHS_FILENAME,
+            **diagnostic,
             "TRACE_WORKERS": trace_workers,
             "OUTPUT_WORKERS": output_workers,
         }

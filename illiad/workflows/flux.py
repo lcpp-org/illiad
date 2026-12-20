@@ -82,7 +82,8 @@ def _crossing_info(parent, magnetic, result, source):
     seeds = launch_seeds(magnetic["SAMPLING"])
     if counts.shape != (len(seeds), len(source)) or counts.dtype.kind not in "iu":
         raise ValueError("Forward crossing counts must be an integer (launch surface, plane) array")
-    seed_planes = omitted_seed_planes(seeds, magnetic["GEOMETRY"]["RMAJOR_M"], len(source))
+    seed_planes = omitted_seed_planes(seeds, magnetic["GEOMETRY"]["RMAJOR_M"], len(source),
+                                      angular=magnetic["INTEGRATION"]["TRACE_METHOD"] == "toroidal_angle")
     indices = {phi: i for i, phi in enumerate(source)}
 
     def lookup(surface, phi):
@@ -152,11 +153,12 @@ def _external_scalar(gradient, paths, shape):
     return np.asarray(scalar, dtype=np.float64)
 
 
-def _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info, *, sampling=None):
+def _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info, *, magnetic=None):
     phi = source[indices]
     params = {**settings, "PHI_DEG": phi}
     calc = FluxCalculator(field, params, logger=log, crossing_info=crossing_info)
-    angle_output = (StraightAngleOutput(paths, calc, settings, sampling, len(source))
+    angle_output = (StraightAngleOutput(paths, calc, settings, magnetic["SAMPLING"], len(source),
+                                        angular=magnetic["INTEGRATION"]["TRACE_METHOD"] == "toroidal_angle")
                     if settings.get("STRAIGHT_ANGLE") or settings.get("PLOT_STRAIGHT_ANGLE") else None)
     with _plane_progress(log, "Reconstructing flux", len(indices)) as advance:
         calc.process_all_phi_angles((read_plane(i) for i in indices),
@@ -265,10 +267,10 @@ def run_flux_profile(resolved: str | Path | ResolvedConfig, *, rerun: bool = Fal
                 log.info("%s %s", section, {k: v for k, v in config[section].items() if k != "PHI_DEG"})
         log.info("Mesh: %d radial and %d poloidal nodes", field.nr, field.ntheta)
         settings = config["FLUX"]
-        sampling = (read_manifest(parent)["configuration"]["SAMPLING"]
+        magnetic = (read_manifest(parent)["configuration"]
                     if settings["STRAIGHT_ANGLE"] else None)
         calc, results = _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info,
-                                     sampling=sampling)
+                                     magnetic=magnetic)
         if fields:
             _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar, results, log)
         log.info("Products in %s: %s\nFigures in %s", paths.data, results, paths.plots)

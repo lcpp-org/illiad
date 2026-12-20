@@ -193,7 +193,11 @@ def test_unusable_basis_rejected_before_rerun(magnetic_input, tmp_path, problem)
     assert snapshot(resolved.paths.output_root) == before
 
 
-def test_solver_failure_prevents_completion(magnetic_input, tmp_path, monkeypatch):
+@pytest.mark.parametrize("method", ["cartesian", "toroidal_angle"])
+def test_solver_failure_prevents_completion(magnetic_input, tmp_path, monkeypatch, method):
+    cfg = json.loads(magnetic_input.read_text())
+    cfg["INTEGRATION"]["TRACE_METHOD"] = method
+    magnetic_input.write_text(json.dumps(cfg))
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
     monkeypatch.setattr("illiad.poincare_solver.solve_ivp", lambda *args, **kwargs:
                         SimpleNamespace(status=-1, message="step size too small"))
@@ -491,3 +495,94 @@ def test_sol_boundary_reads_only_the_selected_indexed_plane(tmp_path):
     np.testing.assert_allclose(np.linalg.norm(boundary, axis=1), 0.04, atol=2e-6)
     with pytest.raises(ValueError, match="120.0 degrees"):
         load_lcfs_boundary(tmp_path, 120.0, 1)
+
+
+def test_angular_null_field_rejected_before_stage_creation(magnetic_input, tmp_path):
+    cfg = json.loads(magnetic_input.read_text())
+    cfg["MAGNETIC"]["CURRENT_TOR"] = 0.
+    cfg["INTEGRATION"]["TRACE_METHOD"] = "toroidal_angle"
+    magnetic_input.write_text(json.dumps(cfg))
+    resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
+    with pytest.raises(ValueError, match="B_phi"):
+        illiad.poincare(resolved)
+    assert not resolved.paths.directory.exists()
+
+
+def test_angular_products_and_wall_termination(magnetic_input, tmp_path, monkeypatch):
+    cfg = json.loads(magnetic_input.read_text())
+    cfg["INTEGRATION"].update(TRACE_METHOD="toroidal_angle", DOUBLE_LINE=True, MAX_STEP_RAD=0.2)
+    magnetic_input.write_text(json.dumps(cfg))
+    resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
+    paths = resolved.paths
+    save = workflow.save_figure
+
+    def check_figure(figure, path):
+        if path.name == "toroidalTurns.png":
+            assert figure.axes[0].get_ylabel() == "Toroidal turns"
+            assert "Toroidal turns" in figure.axes[0].get_title()
+        save(figure, path)
+
+    monkeypatch.setattr(workflow, "save_figure", check_figure)
+    results = illiad.poincare(resolved)
+    document = read_manifest(paths)
+    assert document["configuration"] == resolved._snapshot
+    assert document["results"] == results
+    # At the second seed, the wall is about 1.12 turns away but less than
+    # 2*pi*R0 metres away. Only the outer seed terminates within one turn.
+    assert results["DETECTED_LCFS_INDEX"] == 1 and results["AVAILABLE_SURFACE_INDICES"] == [1, 2, 3]
+    assert "CONNECTION_LENGTHS_FILE" not in results and not (paths.data / CONNECTION_LENGTHS_FILENAME).exists()
+    assert results["TOROIDAL_TURNS_FILE"] == "toroidal_turns.npy"
+    assert {p.name for p in paths.plots.iterdir()} == {"toroidalTurns.png", "poincare"}
+    turns = np.load(paths.data / results["TOROIDAL_TURNS_FILE"])
+    assert turns.dtype == np.float64 and 0 < turns[0] < 2
+    np.testing.assert_array_equal(turns[1:], [2., 2., 2.])
+    counts = np.load(paths.data / results["FORWARD_COUNTS_FILE"])
+    np.testing.assert_array_equal(counts[1:], np.ones((3, 7), dtype=np.int64))
+    for i, phi in enumerate(load_plane_coordinates(paths.data)):
+        assert phi == 360 * (i + 1) / 7
+        plane = load_plane(paths.data, i)
+        assert plane.shape == (4, 2, 2)
+        z = plane[:, 1] * np.sin(plane[:, 0])
+        np.testing.assert_array_equal(np.sum(z > 0., axis=1), counts[:, i])
+        assert np.all(z[1:, 1] < 0.)
+    log = (paths.logs / "poincare.log").read_text()
+    for entry in ("Trace method: toroidal_angle", "1 toroidal turns per direction", "Block size (turns): 8",
+                  "Maximum step (rad): 0.2", "Wall-terminated integrations: 2", "Integration time:"):
+        assert entry in log
+
+
+def test_angular_cli_to_flux_reconstruction(tmp_path):
+    # d(R-R0)/dphi = -iota Z, dZ/dphi = iota (R-R0) at nodes.
+    # A small rotation per turn supplies closed contours for the flux fitter.
+    rho = np.linspace(0., 0.19, 20)[:, None, None]
+    theta = 2*np.pi * np.arange(1, 33)[None, :, None] / 32
+    phi = 2*np.pi * np.arange(1, 9) / 40
+    x, z = rho * np.cos(theta), rho * np.sin(theta)
+    br, bp = -0.12*z, 0.72 + x
+    basis = np.empty((3, 20, 32, 8))
+    basis[0] = br * np.cos(phi) - bp * np.sin(phi)
+    basis[1] = -br * np.sin(phi) - bp * np.cos(phi)
+    basis[2] = 0.12*x
+    publish_basis(tmp_path / "output", basis, np.zeros_like(basis))
+    analysis = {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "circles"}
+    path = tmp_path / "magnetic.json"
+    path.write_text(json.dumps({
+        "ANALYSIS": analysis, "MAGNETIC": {"ENABLE_ERRFIELD": False},
+        "SAMPLING": {"IC_PHI_DEG": 360., "NLINES": 4, "NPLANES": 2, "END_RADIUS": 0.},
+        "INTEGRATION": {"SPINS": 10, "TRACE_METHOD": "toroidal_angle", "DOUBLE_LINE": True, "NTHREADS": 1},
+    }))
+    run = cli(tmp_path, path.name)
+    assert run.returncode == 0, run.stderr
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps({
+        "ANALYSIS": {**analysis, "PROFILE": "core"},
+        "FLUX": {"PRODUCT": "reconstruction", "NPHI": 2, "FOURIER_MODES": 4, "NTHETA": 24,
+                 "MAX_SUBSETS": 1, "STRAIGHT_ANGLE": False},
+    }))
+    resolved = resolve_config(profile, "flux_profile", tmp_path)
+    results = illiad.flux_profile(resolved)
+    assert results["SELECTED_LCFS_INDEX"] == 1
+    psi = np.load(resolved.paths.data / results["NORMALIZED_FLUX_FILE"])
+    np.testing.assert_array_equal(psi[1], [1., 1.])
+    # Half the radius gives a quarter of the flux. Allow coarse mesh and fit error.
+    np.testing.assert_allclose(psi[2], 0.25, atol=0.02, rtol=0)
