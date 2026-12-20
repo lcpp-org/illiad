@@ -24,7 +24,7 @@ from ..utilities.point_generators import ionInitializer
 from ._logging import stage_log, status
 
 
-def _launch_surfaces(parent, angles, launch_index):
+def _launch_surfaces(parent, count, launch_index):
     document = read_manifest(parent)
     sampling = document["configuration"]["SAMPLING"]
     result = document["results"]
@@ -32,10 +32,8 @@ def _launch_surfaces(parent, angles, launch_index):
     if (result.get("PHI_DEG_FILE") != PHI_FILENAME or result.get("NPLANES") != len(source)
             or not np.array_equal(source, sampling["PHI_DEG"])):
         raise ValueError(f"Indexed Poincaré coordinates disagree with {parent.manifest}")
-    stride = len(source) // len(angles)
-    indices = np.arange(stride - 1, len(source), stride)
-    if not np.allclose(source[indices], angles, rtol=0, atol=1e-12):
-        raise ValueError("Emitter angles disagree with the magnetic plane grid")
+    stride = len(source) // count
+    indices = np.arange(1, count + 1) * stride - 1
     surfaces = []
     for index in indices:
         plane = load_plane(parent.data, index, mmap_mode="r")
@@ -235,7 +233,7 @@ def run_ion_transport(resolved: str | Path | ResolvedConfig, *, rerun: bool = Fa
     del mesh
     field = magnetic_grid.geometry
     launch_electric = partial(sample_vectors, electric, clamp_exterior=True)
-    surfaces = _launch_surfaces(magnetic, sampling["PHI_DEG"], launch_index)
+    surfaces = _launch_surfaces(magnetic, sampling["NPHI"], launch_index)
     ion, plasma = config["ION"], config["PLASMA"]
     integration = config["INTEGRATION"]
     lcfs = config["FLUX"]["LCFS_INDEX"]

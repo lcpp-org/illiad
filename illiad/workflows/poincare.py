@@ -1,13 +1,11 @@
 """Run and publish the v2 magnetic stage."""
 
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import ExitStack, contextmanager
-from datetime import UTC, datetime
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 import sys
 from time import perf_counter
-import traceback
 
 import numpy as np
 from tqdm import tqdm
@@ -20,6 +18,7 @@ from ..plotting import connection_length_figure, poincare_figure
 from ..poincare_solver import Poincare, launch_seeds, pack_plane
 from ..poincare_io import CONNECTION_LENGTHS_FILENAME, FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
 from ..stages import StageType
+from ._logging import stage_log, status
 
 
 def _write_plane(index, phi_deg, crossings, *, paths, plot_dir, major_radius, minor_radius):
@@ -49,44 +48,26 @@ def _write_products(paths, result, field, radii, launch_phi_deg, phi_deg, output
     save_figure(figure, paths.plots / "connectLengths.png")
 
 
-@contextmanager
-def _run_log(resolved, started_at, started):
-    paths = resolved.paths
-    with (paths.logs / "poincare.log").open("w", encoding="utf-8", buffering=1) as log:
-        print(f"Magnetic analysis: {paths.bfield}\nStarted: {started_at.isoformat()}\n"
-              f"Input: {resolved.input_file}\nStage directory: {paths.directory}", file=log)
-        try:
-            yield log
-        except BaseException:
-            print(f"Failed: {datetime.now(UTC).isoformat()}", file=log)
-            traceback.print_exc(file=log)
-            raise
-        else:
-            print(f"Completed: {datetime.now(UTC).isoformat()}", file=log)
-        finally:
-            print(f"Total elapsed: {perf_counter() - started:.3f} s", file=log)
-
-
 def _log_settings(log, config, radii):
     magnetic = config["MAGNETIC"]
     for coil, key in (("Toroidal", "TOR"), ("Helical", "HEL"), ("Vertical", "VERT")):
         if f"FIELD_FILE_{key}" not in magnetic:
             continue
-        print(f"{coil} basis: {magnetic[f'FIELD_FILE_{key}']}\n"
-              f"{coil} current: {magnetic[f'CURRENT_{key}']} kA, reference {magnetic[f'REFERENCE_CURRENT_A_{key}']:g} A, "
-              f"gain {magnetic[f'CONFIG_{key}']:g}, polarity {magnetic[f'POLARITY_{key}']} "
-              f"(basis multiplier {magnetic[f'MULTIPLIER_{key}']:g})", file=log)
+        log.info("%s basis: %s\n%s current: %s kA, reference %g A, gain %g, polarity %s (basis multiplier %g)",
+                 coil, magnetic[f"FIELD_FILE_{key}"], coil, magnetic[f"CURRENT_{key}"],
+                 magnetic[f"REFERENCE_CURRENT_A_{key}"], magnetic[f"CONFIG_{key}"],
+                 magnetic[f"POLARITY_{key}"], magnetic[f"MULTIPLIER_{key}"])
     geometry = config["GEOMETRY"]
     sampling = config["SAMPLING"]
     integration = config["INTEGRATION"]
-    print(f"Error field enabled: {magnetic['ENABLE_ERRFIELD']}\n"
-          f"Laboratory Cartesian error field (T): {magnetic['ERROR_FIELD_XYZ_T']}\n"
-          f"Geometry: major radius {geometry['RMAJOR_M']} m, minor radius {geometry['RMINOR_M']} m, "
-          f"periodicity (r, theta, phi) {geometry['MAGNETIC_PERIODICITY']}\n"
-          f"Launch radii: {radii[0]} to {radii[-1]} m, step {radii[1] - radii[0]:g} m\n"
-          f"Launch angles: theta {sampling['IC_THETA_DEG']} deg, phi {sampling['IC_PHI_DEG']} deg\n"
-          f"Solver: {integration['SOLVER']}, rtol {integration['RTOL']}, atol {integration['ATOL']}\n"
-          f"Toroidal spins: {integration['SPINS']}, output planes: {sampling['NPLANES']}", file=log)
+    log.info(f"Error field enabled: {magnetic['ENABLE_ERRFIELD']}\n"
+             f"Laboratory Cartesian error field (T): {magnetic['ERROR_FIELD_XYZ_T']}\n"
+             f"Geometry: major radius {geometry['RMAJOR_M']} m, minor radius {geometry['RMINOR_M']} m, "
+             f"periodicity (r, theta, phi) {geometry['MAGNETIC_PERIODICITY']}\n"
+             f"Launch radii: {radii[0]} to {radii[-1]} m, step {radii[1] - radii[0]:g} m\n"
+             f"Launch angles: theta {sampling['IC_THETA_DEG']} deg, phi {sampling['IC_PHI_DEG']} deg\n"
+             f"Solver: {integration['SOLVER']}, rtol {integration['RTOL']}, atol {integration['ATOL']}\n"
+             f"Toroidal spins: {integration['SPINS']}, output planes: {sampling['NPLANES']}")
 
 
 class _TraceBar(tqdm):
@@ -137,9 +118,8 @@ def _trace(tracer, seeds, integration, nplanes, total, workers, log):
             return tracer.run(seeds, integration["SPINS"], nplanes,
                               double_line=integration["DOUBLE_LINE"], on_trace=on_trace)
         finally:
-            print(f"Completed integrations: {completed} of {total}\n"
-                  f"Wall-terminated integrations: {wall_hits}\n"
-                  f"Integration time: {perf_counter() - started:.3f} s", file=log)
+            log.info("Completed integrations: %d of %d\nWall-terminated integrations: %d\nIntegration time: %.3f s",
+                     completed, total, wall_hits, perf_counter() - started)
 
 
 def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) -> dict:
@@ -149,7 +129,6 @@ def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) 
     paths = resolved.paths
     if paths.stage != StageType.MAGNETIC:
         raise ValueError("run_poincare requires a magnetic-stage configuration")
-    started_at = datetime.now(UTC)
     started = perf_counter()
     config = resolved.configuration
     field = load_field(config)
@@ -168,23 +147,19 @@ def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) 
     # Open the log only after setup, but keep it through final manifest publication.
     with ExitStack() as logs, start_stage(paths, resolved._snapshot, rerun=rerun,
                                           ancestor_revisions=resolved.ancestor_revisions) as attempt:
-        log = logs.enter_context(_run_log(resolved, started_at, started))
+        log = logs.enter_context(stage_log(resolved, "poincare"))
+        log.info("Magnetic analysis: %s\nPreflight: %.3f s", paths.bfield, perf_counter() - started)
         _log_settings(log, config, radii)
         directions = "forward and reverse" if double else "forward only"
-        status = (f"{paths.bfield}: tracing {len(seeds)} launch surfaces ({directions}). "
-                  f"Solver workers: {trace_workers}.")
-        print(status, file=log)
-        print(status, flush=True)
+        status(log, f"{paths.bfield}: tracing {len(seeds)} launch surfaces ({directions}). "
+               f"Solver workers: {trace_workers}.")
         result = _trace(tracer, seeds, integration, len(phi_deg), total, trace_workers, log)
         full = len(result.available_surface_indices)
-        print(f"Surfaces meeting the full-integration criterion: {full}\n"
-              f"Surfaces short of full integration: {len(seeds) - full}\n"
-              f"Detected LCFS index: {result.detected_lcfs_index}", file=log)
-        status = f"Writing {len(phi_deg)} planes and generating figures. Output workers: {output_workers}."
-        print(status, file=log)
-        print(status, flush=True)
+        log.info("Surfaces meeting the full-integration criterion: %d\nSurfaces short of full integration: %d\n"
+                 "Detected LCFS index: %d", full, len(seeds) - full, result.detected_lcfs_index)
+        status(log, f"Writing {len(phi_deg)} planes and generating figures. Output workers: {output_workers}.")
         _write_products(paths, result, field, radii, sampling["IC_PHI_DEG"], phi_deg, output_workers)
-        print(f"Wrote {len(phi_deg)} planes.\nData: {paths.data}\nPlots: {paths.plots}", file=log)
+        log.info("Wrote %d planes.\nData: %s\nPlots: %s", len(phi_deg), paths.data, paths.plots)
         results = {
             "DETECTED_LCFS_INDEX": result.detected_lcfs_index,
             "AVAILABLE_SURFACE_INDICES": result.available_surface_indices,

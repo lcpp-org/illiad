@@ -13,7 +13,7 @@ from basis_fixture import publish_basis, publish_circles
 import illiad
 from illiad.config import resolve_config
 from illiad.flux import calculator, interpolator
-from illiad.manifest import read_manifest
+from illiad.manifest import ManifestError, read_manifest
 from illiad.poincare_io import plane_path
 from illiad.workflows import flux
 
@@ -272,6 +272,20 @@ def test_preflight(parent, tmp_path):
     parent.manifest.unlink()
     with pytest.raises(ValueError, match="Ancestor"):
         profile(tmp_path)
+    assert not cfg.paths.directory.parent.exists()
+
+
+def test_resolved_profile_rejects_replaced_magnetic_parent(parent, tmp_path):
+    cfg = profile(tmp_path, product="reconstruction")
+    path = tmp_path / "magnetic.json"
+    inputs = json.loads(path.read_text())
+    inputs["MAGNETIC"]["CURRENT_TOR"] = 0.5
+    inputs["INTEGRATION"].update(SPINS=1, NTHREADS=1, SOLVER="RK45", RTOL=1e-7)
+    path.write_text(json.dumps(inputs))
+    illiad.poincare(resolve_config(path, "magnetic", tmp_path), rerun=True)
+
+    with pytest.raises(ManifestError, match="Ancestor manifest changed"):
+        illiad.flux_profile(cfg)
     assert not cfg.paths.directory.parent.exists()
 
 

@@ -98,19 +98,14 @@ def _plane_inputs(config, parent):
     document = read_manifest(parent)
     magnetic = document["configuration"]
     result = document["results"]
-    if (config["MAGNETIC"] != magnetic["MAGNETIC"] or config["GEOMETRY"] != magnetic["GEOMETRY"]
-            or config["FLUX"]["LCFS_INDEX"] not in result["AVAILABLE_SURFACE_INDICES"]):
-        raise ValueError(f"Profile configuration conflicts with parent {parent.manifest}")
     sampling = magnetic["SAMPLING"]
     source = load_plane_coordinates(parent.data)
     if (result.get("PHI_DEG_FILE") != PHI_FILENAME or result.get("NPLANES") != sampling["NPLANES"]
             or not np.array_equal(source, sampling["PHI_DEG"])):
         raise ValueError(f"Indexed Poincaré coordinates disagree with {parent.manifest}")
     count = config["FLUX"]["NPHI"]
-    if len(source) % count:
-        raise ValueError("FLUX.NPHI must divide the magnetic plane count")
     stride = len(source) // count
-    indices = np.arange(stride - 1, len(source), stride)
+    indices = np.arange(1, count + 1) * stride - 1
     needed = set(indices)
     lcfs_indices = []
     if config["FLUX"]["PRODUCT"] == "fields":

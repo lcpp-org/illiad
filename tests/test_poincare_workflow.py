@@ -2,8 +2,8 @@
 
 from contextlib import contextmanager
 from datetime import datetime
-from io import StringIO
 import json
+import logging
 import os
 import re
 import subprocess
@@ -68,9 +68,9 @@ def assert_incomplete(paths):
 
 def assert_failure_log(paths, error):
     log = (paths.logs / "poincare.log").read_text()
-    assert "Failed: " in log and "Total elapsed: " in log
+    assert "poincare failed at " in log and re.search(r"^Elapsed \d+\.\d{3} s$", log, re.MULTILINE)
     assert "Traceback (most recent call last)" in log and error in log
-    assert "Completed: " not in log
+    assert not re.search(r"^Completed \d", log, re.MULTILINE)
     return log
 
 
@@ -128,7 +128,7 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     assert {p.name for p in paths.plots.iterdir()} == {"connectLengths.png", "poincare"}
     log = (paths.logs / "poincare.log").read_text()
     for entry in (
-        "Magnetic analysis: torus", f"Input: {magnetic_input}", f"Stage directory: {paths.directory}",
+        "Magnetic analysis: torus", "Preflight: ", f"Input {magnetic_input}", f"Stage {paths.directory}",
         f"Toroidal basis: {paths.ancestors[0].data / 'tor.npy'}", f"Helical basis: {paths.ancestors[0].data / 'hel.npy'}",
         "Toroidal current: 0.486 kA, reference 1000 A, gain 1, polarity default (basis multiplier 0.486)",
         "Helical current: 0.9 kA, reference 1000 A, gain 1, polarity default (basis multiplier -0.9)",
@@ -138,11 +138,12 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
         "Toroidal spins: 1, output planes: 7", "Completed integrations: 4 of 4",
         "Wall-terminated integrations: 2", "Surfaces meeting the full-integration criterion: 2",
         "Surfaces short of full integration: 2", "Detected LCFS index: 2", "Wrote 7 planes",
-        f"Data: {paths.data}", f"Plots: {paths.plots}", "Integration time: ", "Total elapsed: ",
+        f"Data: {paths.data}", f"Plots: {paths.plots}", "Integration time: ",
     ):
         assert entry in log
-    for label in ("Started: ", "Completed: "):
-        timestamp = next(line.removeprefix(label) for line in log.splitlines() if line.startswith(label))
+    assert re.search(r"^Elapsed \d+\.\d{3} s$", log, re.MULTILINE)
+    for label in ("Started", "Completed"):
+        timestamp, = re.findall(rf"^{label} (\d\S*)$", log, re.MULTILINE)
         assert datetime.fromisoformat(timestamp).utcoffset() is not None
     assert not (tmp_path / "output").exists()
 
@@ -385,7 +386,7 @@ def test_redirected_trace_progress_reports_deciles(monkeypatch, capsys):
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
     monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
     workflow._trace(SimpleNamespace(run=run), None, {"SPINS": 1, "DOUBLE_LINE": False},
-                    1, 23, 1, StringIO())
+                    1, 23, 1, logging.Logger("test"))
     output = capsys.readouterr()
     assert output.err == ""
     assert "\r" not in output.out and output.out.endswith("\n")
