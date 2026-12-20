@@ -494,7 +494,8 @@ def test_relocated_tree(workspace, profile, tmp_path_factory):
 
 def test_v2_examples_match_defaults_and_inherit_detected_lcfs(workspace):
     for stage in IDENTITY:
-        example = EXAMPLES / f"v2_{stage}.example.json"
+        example_name = "poincare" if stage == "magnetic" else stage
+        example = EXAMPLES / f"v2_{example_name}.example.json"
         inputs = json.loads(example.read_text())
         result = resolve_config(example, stage, workspace)
         defaults = resolve(workspace, stage, ANALYSIS=inputs["ANALYSIS"])
