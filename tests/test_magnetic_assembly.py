@@ -11,7 +11,6 @@ from illiad.config import ConfigError, resolve_config
 from illiad.manifest import start_stage
 from illiad.mesh import Mesh, load_field, load_magnetic_field
 from illiad.mesh.warp_mesh import sample_vectors, upload_magnetic_grid
-from illiad.sol.tracer import build_sol_magnetic_field
 from illiad.utilities import coordtrans
 from illiad.workflows.flux import _lcfs_plane_index, _physical_field_periods
 
@@ -124,7 +123,7 @@ def test_descendant_checks_the_published_calibration(sources):
 
 @pytest.mark.parametrize("vector", [[0., 0., 0.], [0.003, -0.001, 0.], [0., 0., 0.002], [0.003, 0., -0.002]])
 @pytest.mark.parametrize("current", [0., 0.625])
-def test_cartesian_error_added_once_in_each_sector_and_sol(sources, vector, current):
+def test_cartesian_error_added_once_in_each_sector(sources, vector, current):
     # Build coil nodes from a continuous, rotating vector for a seam test.
     phi = np.arange(1, 13) * np.pi / 30
     values = np.stack([np.cos(phi), -np.sin(phi), np.full_like(phi, 2.0)])
@@ -145,10 +144,10 @@ def test_cartesian_error_added_once_in_each_sector_and_sol(sources, vector, curr
     public_field = load_field(on)
     np.testing.assert_allclose(public_field.evaluate(rtp, "toroidal"), numpy_field, rtol=0., atol=2e-15)
     np.testing.assert_allclose(public_field.evaluate(xyz), expected, rtol=0., atol=2e-15)
-    grid = build_sol_magnetic_field(on["MAGNETIC"], on["GEOMETRY"], "cpu")
-    sol_field = sample_vectors(grid, xyz)
-    np.testing.assert_allclose(sol_field, expected, rtol=0., atol=2e-15)
-    np.testing.assert_allclose(sol_field[1], sol_field[2], rtol=0., atol=9e-10)
+    grid = upload_magnetic_grid(public_field, device="cpu")
+    warp_field = sample_vectors(grid, xyz)
+    np.testing.assert_allclose(warp_field, expected, rtol=0., atol=2e-15)
+    np.testing.assert_allclose(warp_field[1], warp_field[2], rtol=0., atol=9e-10)
 
 
 @pytest.mark.parametrize("settings,periods", [

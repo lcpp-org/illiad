@@ -5,6 +5,9 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ## [Unreleased]
 
+- Defer experimental SOL tracing, crossing storage, regularization, stitching,
+  and extensions to density and potential profiles to v2.1.0.
+
 - **Breaking change (manifest schema 3)** — Add `ANALYSIS.MACHINE` and
   `ANALYSIS.BASIS` to each workflow. Use `ANALYSIS.BFIELD` for the magnetic
   configuration in all downstream inputs. Generate an immutable named basis using

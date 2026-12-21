@@ -23,7 +23,7 @@ from illiad.config import resolve_config
 from illiad.manifest import ManifestError, read_manifest, start_stage
 from illiad.poincare_io import (
     TOROIDAL_TURNS_FILENAME, FORWARD_COUNTS_FILENAME, PHI_FILENAME,
-    load_plane, load_plane_coordinates, plane_path,
+    load_plane, load_plane_coordinates, plane_index_at_angle, plane_path,
 )
 from illiad.workflows import poincare as workflow
 
@@ -486,19 +486,17 @@ def test_subdegree_plane_names_and_endpoints(magnetic_input, tmp_path):
     assert plane_path(tmp_path, 719).name == "poincare_0719.npy"
 
 
-def test_sol_boundary_reads_only_the_selected_indexed_plane(tmp_path):
-    from illiad.sol import load_lcfs_boundary
-
+def test_select_indexed_plane_by_subdegree_angle(tmp_path):
     np.save(tmp_path / PHI_FILENAME, [119.75, 120.25, 360.0])
     theta = np.linspace(0, 2*np.pi, 64, endpoint=False)
     plane = np.array([[theta, np.full_like(theta, r)] for r in (0.09, 0.04)])
     path = plane_path(tmp_path, 1)
     np.save(path, plane)
-    boundary, source = load_lcfs_boundary(tmp_path, 120.25, 1, spline_smoothing=0)
-    assert source == path
-    np.testing.assert_allclose(np.linalg.norm(boundary, axis=1), 0.04, atol=2e-6)
+    index = plane_index_at_angle(tmp_path, 120.25)
+    assert index == 1
+    np.testing.assert_array_equal(load_plane(tmp_path, index), plane)
     with pytest.raises(ValueError, match="120.0 degrees"):
-        load_lcfs_boundary(tmp_path, 120.0, 1)
+        plane_index_at_angle(tmp_path, 120.0)
 
 
 def test_null_field_rejected_before_stage_creation(magnetic_input, tmp_path):

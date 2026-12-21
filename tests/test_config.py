@@ -170,7 +170,7 @@ def test_bad_json(tmp_path, contents, key):
     ("ion_transport", "COLLISIONS", "ION_ION", False),
     ("ion_transport", "COLLISIONS", "ION_ION", "langevin"),
     ("ion_transport", "INTEGRATION", "DT", 0.0),
-    ("ion_transport", "SOL", "ENABLED", True),
+    ("ion_transport", "UNKNOWN", "ENABLED", True),
 ])
 def test_rejects_bad_keys_and_values(workspace, stage, section, key, value):
     with pytest.raises(ConfigError, match=f"{section}.{key}"):

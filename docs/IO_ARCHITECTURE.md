@@ -895,6 +895,3 @@ leave the archive in place and start the stage with `rerun=True`. To restore the
 previous run, first confirm it completed, keep writers stopped, move any partial
 target aside, and restore the archived stage directory as a unit to its original
 path. This keeps the manifest paired with the products it describes.
-
-The initial JOSS release scope applies to `release/2.0`. The Warp feature branch
-provides library routines for SOL tracing with the existing crossing formats.

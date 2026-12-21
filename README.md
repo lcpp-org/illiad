@@ -20,11 +20,11 @@ and lithium ion dynamics.
 
 <summary><strong>Architecture and capabilities</strong></summary>
 
-Native NVIDIA Warp kernels run Biot–Savart field solving, SOL field-line
-tracing, Boris ion pushing, collisions and particle plane-crossing
-accumulation on CPU or NVIDIA CUDA devices. Adaptive Poincaré integration
-and flux-profile reconstruction and interpolation use NumPy and SciPy on
-the CPU. See the [public API](docs/PUBLIC_API.md) and [changelog](CHANGELOG.md)
+Native NVIDIA Warp kernels run Biot–Savart field solving, Boris ion pushing,
+collisions and particle plane-crossing accumulation on CPU or NVIDIA CUDA
+devices. Adaptive Poincaré integration and flux-profile reconstruction and
+interpolation use NumPy and SciPy on the CPU.
+See the [public API](docs/PUBLIC_API.md) and [changelog](CHANGELOG.md)
 for the release interfaces and history. The
 [`pytorch-pre-warp` tag](https://github.com/lcpp-org/illiad/tree/pytorch-pre-warp)
 preserves the historical PyTorch implementation.
@@ -40,9 +40,6 @@ preserves the historical PyTorch implementation.
   independent 2-D or periodically wrapped local 3-D RBF fits. Reconstruct
   straight-line magnetic coordinates on closed surfaces with
   `FLUX.STRAIGHT_ANGLE`.
-- Trace open SOL field lines with the Python API in `illiad.sol.tracer` and
-  regularize saved crossings onto the scalar-field mesh with
-  `illiad.sol.regularizer`.
 - Generate a Cartesian electric field from either a newly interpolated flux
   profile or an existing regular scalar field.
 - Advance a selected test-ion species with a Boris-Buneman full-orbit pusher, optional
@@ -73,8 +70,6 @@ preserves the historical PyTorch implementation.
 <summary><strong>Repository layout</strong></summary>
 
 - `illiad/cli.py` handles both `illiad` and `python -m illiad`.
-- `illiad/sol/`: numerical routines for SOL tracing, connection-length regularization,
-  density and potential profiles, and LCFS geometry.
 - `illiad/flux/`: flux calculation, interpolation, and gradient analyses.
 - `illiad/mesh/`: NumPy-backed `Mesh` and native Warp grids.
 - `illiad/fieldsolver.py`: Biot–Savart field calculation from coil geometry.

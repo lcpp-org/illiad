@@ -63,7 +63,7 @@ The mesh-based flux classes take a field and numerical settings.
 `FluxGradientor.electric_field` takes a scalar array and, when filtering,
 an LCFS reader. The profile workflow handles stage publication.
 
-## Magnetic-field and SOL utilities
+## Magnetic-field generation
 
 `illiad.fieldsolver.field_from_coils` takes a coil file, mesh size and periodicity,
 major and minor radii in metres, and a mapping of coil types to currents in amperes.
@@ -73,13 +73,6 @@ finite vertices, consistent signed turns, and tagged closing markers.
 Use `illiad fieldsolver` to generate a [named basis](IO_ARCHITECTURE.md#magnetic-basis-generation)
 with per-set clockwise offsets, signed reference currents and one stage
 manifest. The workflow uses `resolve_config` and `StagePaths`.
-
-`illiad.sol.build_sol_magnetic_field` takes resolved `MAGNETIC` and `GEOMETRY`
-sections and a device. `load_lcfs_boundary(magnetic_data, phi_deg, lcfs_index)`
-fits the selected surface on an indexed magnetic plane. The tracer and regularizer
-share plane shards in the `illiad-plane-crossings-v1` format through
-`PlaneShardWriter` and `ShardedPlaneCrossingSource`. The density and potential
-routines take arrays and use the LCFS geometry helpers in `illiad.sol.stitching`.
 
 ## Particles, Boris, and Collisions
 
