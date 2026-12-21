@@ -80,7 +80,7 @@ def _log_settings(log, config, radii):
     if integration["TRACE_METHOD"] == "toroidal_angle":
         log.info("Termination: %d toroidal turns per direction or vessel wall\n"
                  "Block size (turns): %s\nMaximum step (rad): %s", spins,
-                 integration["TRACE_BLOCK_SPINS"] or "disabled", integration.get("MAX_STEP_RAD", "unbounded"))
+                 integration["TRACE_BLOCK_SPINS"] or "disabled", integration["MAX_STEP_RAD"])
     else:
         log.info("Termination: %g m per direction or vessel wall", 2 * np.pi * geometry["RMAJOR_M"] * spins)
 
@@ -186,6 +186,8 @@ def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) 
             "TRACE_WORKERS": trace_workers,
             "OUTPUT_WORKERS": output_workers,
         }
+        if tracer.angular:
+            results["TOROIDAL_DIRECTION"] = tracer.field.sign
         if result.forward_counts is not None:
             np.save(paths.data / FORWARD_COUNTS_FILENAME, result.forward_counts, allow_pickle=False)
             results["FORWARD_COUNTS_FILE"] = FORWARD_COUNTS_FILENAME

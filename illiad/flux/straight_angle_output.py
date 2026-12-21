@@ -36,7 +36,7 @@ def crossing_turns(size, forward, delta):
 class StraightAngleOutput:
     """Fit one shared return frequency and phase gauge per resolved chart."""
 
-    def __init__(self, paths, calc, settings, sampling, nplanes, *, angular=False):
+    def __init__(self, paths, calc, settings, sampling, nplanes, *, angular_direction=None):
         self.calc = calc
         self.modes = settings["SL_MODES"]
         self.tolerance = settings["SL_MAX_REL_ERROR"]
@@ -56,13 +56,15 @@ class StraightAngleOutput:
         field = calc.field
         seeds = launch_seeds(sampling)
         self.nplanes = nplanes
-        self.launch_grid = launch_grid_positions(seeds, field.R0, nplanes, angular=angular)
-        self.launch_phi = self.launch_grid * TAU/nplanes
-        directions = []
-        for point, phi in zip(RTP_to_XYZ_many(seeds, field.R0), self.launch_phi, strict=True):
-            bx, by, _ = field.interpField(point)[0]
-            directions.append(np.sign(-bx*np.sin(phi) - by*np.cos(phi)))
-        self.direction = np.asarray(directions)
+        self.launch_grid = launch_grid_positions(seeds, field.R0, nplanes, angular=angular_direction is not None)
+        if angular_direction is not None:
+            self.direction = np.full(len(seeds), angular_direction)
+        else:
+            directions = []
+            for point, phi in zip(RTP_to_XYZ_many(seeds, field.R0), self.launch_grid * TAU/nplanes, strict=True):
+                bx, by, _ = field.interpField(point)[0]
+                directions.append(np.sign(-bx*np.sin(phi) - by*np.cos(phi)))
+            self.direction = np.asarray(directions)
         self.report = dict(method="Predebon return map with Fourier refinement and q-return island charts",
                            options={k: settings[k] for k in ("SL_MODES", "SL_NTHETA", "SL_REGULARIZATION",
                                                            "SL_MAX_REL_ERROR")},

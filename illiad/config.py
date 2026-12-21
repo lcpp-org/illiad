@@ -200,14 +200,16 @@ def _phi_grid(count):
 
 def _magnetic(config, basis):
     integration = config["INTEGRATION"]
+    geometry = config["GEOMETRY"]
     if integration["TRACE_METHOD"] == "toroidal_angle":
         integration.setdefault("TRACE_BLOCK_SPINS", schema.DEFAULT_TRACE_BLOCK_SPINS)
+        sector = math.tau / geometry["MAGNETIC_PERIODICITY"][2]
+        integration.setdefault("MAX_STEP_RAD", sector / basis["STORED_MESH_COUNTS"][2])
     else:
         for key in ("TRACE_BLOCK_SPINS", "MAX_STEP_RAD"):
             if key in integration:
                 raise ConfigError(f"INTEGRATION.{key} requires TRACE_METHOD='toroidal_angle'")
     sampling = config["SAMPLING"]
-    geometry = config["GEOMETRY"]
     if not sampling["END_RADIUS"] < sampling["START_RADIUS"] <= geometry["RMINOR_M"]:
         raise ConfigError("SAMPLING.START_RADIUS must exceed SAMPLING.END_RADIUS and fit inside the vessel")
     magnetic = config["MAGNETIC"]
