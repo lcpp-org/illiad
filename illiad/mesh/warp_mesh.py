@@ -1,13 +1,11 @@
 """Native Warp grids for the release's toroidal-volume interpolation.
 
-Adapted from the post_ISLA Boris/SOL samplers. The device functions accept
-finite queries and leave domain rejection and wall termination to callers.
+The device functions accept finite queries and leave domain rejection and
+wall termination to callers.
 """
 
 import numpy as np
 import warp as wp
-
-from . import load_field
 
 
 _TAU = wp.constant(wp.float64(2.0 * np.pi))
@@ -74,15 +72,11 @@ def _wrap_angle(angle: wp.float64):
 
 
 @wp.func
-def xyz_to_rtp(x: wp.vec3d, R0: wp.float64, expanded_radius: bool = False):
+def xyz_to_rtp(x: wp.vec3d, R0: wp.float64):
     """Return (minor radius, outboard-to-up theta, clockwise phi)."""
     R = wp.length(wp.vec2d(x[0], x[1]))
     dR = R - R0
     r = wp.length(wp.vec2d(dR, x[2]))
-    if expanded_radius:
-        # The fixed-step SOL sampler uses this form to select its radial cell.
-        r2 = x[0] * x[0] + x[1] * x[1] + x[2] * x[2] + R0 * R0 - wp.float64(2.0) * R0 * R
-        r = wp.sqrt(wp.max(r2, wp.float64(0.0)))
     theta = wp.float64(0.0)
     if r > wp.float64(0.0):
         theta = _wrap_angle(wp.atan2(x[2], dR))
@@ -106,15 +100,13 @@ def rotate_z(v: wp.vec3d, angle: wp.float64):
 
 
 @wp.func
-def get_weights(g: GridGeometry, rtp: wp.vec3d, clamp_exterior: bool = False,
-                remainder_at_wall: bool = False):
+def get_weights(g: GridGeometry, rtp: wp.vec3d, clamp_exterior: bool = False):
     """Eight opposing subcell volumes, with the radial index changing fastest.
 
     Pass a nonnegative minor radius. Theta is zero on the axis. At the wall
     the last radial cell has a full upper fraction. Beyond the wall, keep the
-    radial remainder in that cell for NumPy/SOL trial steps, or select the
-    Boris outer-node rule with clamp_exterior=True. Fixed-step SOL retains
-    the radial remainder at the wall itself.
+    radial remainder in that cell by default. Boris uses the outer node
+    with clamp_exterior=True.
     """
     zero = wp.float64(0.0)
     half = wp.float64(0.5)
@@ -131,7 +123,7 @@ def get_weights(g: GridGeometry, rtp: wp.vec3d, clamp_exterior: bool = False,
     if r < g.a:
         ir = wp.min(int(wp.floor(r / g.dr)), g.nr - 2)
         er = wp.clamp(r - wp.float64(ir) * g.dr, zero, g.dr)
-    elif not clamp_exterior and (r > g.a or remainder_at_wall):
+    elif not clamp_exterior and r > g.a:
         er = r % g.dr
 
     it = wp.min(int(wp.floor(theta / g.dtheta)), g.ntheta - 1)
@@ -310,11 +302,6 @@ def make_density_grid(values, *, R0, a, device, scale=1.0):
         raise ValueError("scaled density must be finite")
     grid.values = _upload(internal, wp.float64, device)
     return grid
-
-
-def load_magnetic_grid(configuration, *, device):
-    """Assemble calibrated bases with the release NumPy loader, then upload."""
-    return upload_magnetic_grid(load_field(configuration), device=device)
 
 
 def upload_magnetic_grid(mesh, *, device):
