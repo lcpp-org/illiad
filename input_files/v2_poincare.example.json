@@ -20,7 +20,6 @@
     "NPLANES": 360
   },
   "INTEGRATION": {
-    "TRACE_METHOD": "cartesian",
     "SPINS": 600,
     "DOUBLE_LINE": false,
     "NTHREADS": -1,

@@ -82,8 +82,7 @@ def _crossing_info(parent, magnetic, result, source):
     seeds = launch_seeds(magnetic["SAMPLING"])
     if counts.shape != (len(seeds), len(source)) or counts.dtype.kind not in "iu":
         raise ValueError("Forward crossing counts must be an integer (launch surface, plane) array")
-    seed_planes = omitted_seed_planes(seeds, magnetic["GEOMETRY"]["RMAJOR_M"], len(source),
-                                      angular=magnetic["INTEGRATION"]["TRACE_METHOD"] == "toroidal_angle")
+    seed_planes = omitted_seed_planes(seeds, magnetic["GEOMETRY"]["RMAJOR_M"], len(source))
     indices = {phi: i for i, phi in enumerate(source)}
 
     def lookup(surface, phi):
@@ -95,8 +94,7 @@ def _crossing_info(parent, magnetic, result, source):
     return lookup
 
 
-def _plane_inputs(config, parent):
-    document = read_manifest(parent)
+def _plane_inputs(config, parent, document):
     magnetic = document["configuration"]
     result = document["results"]
     sampling = magnetic["SAMPLING"]
@@ -154,13 +152,13 @@ def _external_scalar(gradient, paths, shape):
 
 
 def _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info, *,
-                 sampling=None, angular_direction=None):
+                 sampling, toroidal_direction):
     phi = source[indices]
     params = {**settings, "PHI_DEG": phi}
     calc = FluxCalculator(field, params, logger=log, crossing_info=crossing_info)
     angle_output = (StraightAngleOutput(paths, calc, settings, sampling, len(source),
-                                        angular_direction=angular_direction)
-                    if sampling is not None else None)
+                                        toroidal_direction=toroidal_direction)
+                    if settings["STRAIGHT_ANGLE"] else None)
     with _plane_progress(log, "Reconstructing flux", len(indices)) as advance:
         calc.process_all_phi_angles((read_plane(i) for i in indices),
                                     plot_dir=paths.plots / "reconstruction", on_plane=advance,
@@ -250,16 +248,9 @@ def run_flux_profile(resolved: str | Path | ResolvedConfig, *, rerun: bool = Fal
     snapshot = resolved._snapshot
     parent = paths.ancestors[-1]
     print(f"Loading Poincaré planes from {parent.data}", flush=True)
-    source, indices, read_plane, lcfs_indices, crossing_info = _plane_inputs(snapshot, parent)
+    document = read_manifest(parent)
+    source, indices, read_plane, lcfs_indices, crossing_info = _plane_inputs(snapshot, parent, document)
     settings = config["FLUX"]
-    sampling = angular_direction = None
-    if settings["STRAIGHT_ANGLE"]:
-        document = read_manifest(parent)
-        sampling = document["configuration"]["SAMPLING"]
-        if document["configuration"]["INTEGRATION"]["TRACE_METHOD"] == "toroidal_angle":
-            angular_direction = document["results"].get("TOROIDAL_DIRECTION")
-            if angular_direction not in (-1, 1):
-                raise ValueError("Angular Poincaré results require TOROIDAL_DIRECTION of +1 or -1")
     field = load_field(config)
     fields = config["FLUX"]["PRODUCT"] == "fields"
     scalar = None
@@ -277,7 +268,8 @@ def run_flux_profile(resolved: str | Path | ResolvedConfig, *, rerun: bool = Fal
                 log.info("%s %s", section, {k: v for k, v in config[section].items() if k != "PHI_DEG"})
         log.info("Mesh: %d radial and %d poloidal nodes", field.nr, field.ntheta)
         calc, results = _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info,
-                                     sampling=sampling, angular_direction=angular_direction)
+                                     sampling=document["configuration"]["SAMPLING"],
+                                     toroidal_direction=document["results"]["TOROIDAL_DIRECTION"])
         if fields:
             _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar, results, log)
         log.info("Products in %s: %s\nFigures in %s", paths.data, results, paths.plots)

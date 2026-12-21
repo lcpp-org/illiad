@@ -11,7 +11,6 @@ from scipy.spatial import cKDTree
 
 from .._plot_style import SCIENTIFIC_STYLE, save_figure
 from ..poincare_solver import launch_grid_positions, launch_seeds
-from ..utilities.coordtrans import RTP_to_XYZ_many
 from .straight_angle import TAU, basis, fit_xy, reconstruct
 
 
@@ -36,7 +35,7 @@ def crossing_turns(size, forward, delta):
 class StraightAngleOutput:
     """Fit one shared return frequency and phase gauge per resolved chart."""
 
-    def __init__(self, paths, calc, settings, sampling, nplanes, *, angular_direction=None):
+    def __init__(self, paths, calc, settings, sampling, nplanes, *, toroidal_direction):
         self.calc = calc
         self.modes = settings["SL_MODES"]
         self.tolerance = settings["SL_MAX_REL_ERROR"]
@@ -53,18 +52,9 @@ class StraightAngleOutput:
         self.data.mkdir()
         if self.plots is not None:
             self.plots.mkdir()
-        field = calc.field
-        seeds = launch_seeds(sampling)
         self.nplanes = nplanes
-        self.launch_grid = launch_grid_positions(seeds, field.R0, nplanes, angular=angular_direction is not None)
-        if angular_direction is not None:
-            self.direction = np.full(len(seeds), angular_direction)
-        else:
-            directions = []
-            for point, phi in zip(RTP_to_XYZ_many(seeds, field.R0), self.launch_grid * TAU/nplanes, strict=True):
-                bx, by, _ = field.interpField(point)[0]
-                directions.append(np.sign(-bx*np.sin(phi) - by*np.cos(phi)))
-            self.direction = np.asarray(directions)
+        self.launch_grid = launch_grid_positions(launch_seeds(sampling), calc.field.R0, nplanes)
+        self.direction = toroidal_direction
         self.report = dict(method="Predebon return map with Fourier refinement and q-return island charts",
                            options={k: settings[k] for k in ("SL_MODES", "SL_NTHETA", "SL_REGULARIZATION",
                                                            "SL_MAX_REL_ERROR")},
@@ -76,6 +66,7 @@ class StraightAngleOutput:
     def __call__(self, phi_index, plane, subsets, iota, rational_iota):
         calc = self.calc
         phi = float(calc.phi_gens[phi_index])
+        direction = self.direction
         grid_plane = round(phi * self.nplanes / 360)
         report = dict(phi_deg=phi, surfaces=[])
         records, coefficients, points, traces, curves = [], [], [], [], {}
@@ -88,14 +79,11 @@ class StraightAngleOutput:
                 report["surfaces"].append(dict(row, status="skipped", reason="Magnetic axis reference"))
                 continue
             finite = np.isfinite(plane[surface]).all(axis=0)
-            direction = self.direction[surface]
             reason = None
             if not calc.valid_surfs[surface, phi_index]:
                 reason = "Geometric surface failed flux reconstruction"
             elif np.any(finite & np.maximum.accumulate(~finite)):
                 reason = "Missing crossing indices"
-            elif not np.isfinite(direction) or direction == 0:
-                reason = "Undefined toroidal direction at launch"
             if reason is not None:
                 report["surfaces"].extend(dict(row, lobe=lobe, status="rejected", reason=reason)
                                           for lobe in range(q))
