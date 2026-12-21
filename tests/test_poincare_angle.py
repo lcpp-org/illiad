@@ -1,9 +1,11 @@
 """Small analytic meshes for clockwise toroidal-angle tracing."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
-from illiad._poincare_angle import AngleField
+from illiad._poincare_angle import AngleField, first_wall
 from illiad.mesh import Mesh
 from illiad.poincare_solver import Poincare, omitted_seed_planes, pack_plane
 
@@ -11,16 +13,16 @@ from illiad.poincare_solver import Poincare, omitted_seed_planes, pack_plane
 TAU = 2 * np.pi
 
 
-def helical_mesh(slope=0., sign=1):
-    """B_phi = sign, B_Z = sign * slope / R gives an exact linear Z(phi).
+def helical_mesh(slope=0., sign=1, *, nphi=8):
+    """B_phi = sign, B_Z = sign * slope / R gives prescribed nodal pitch.
 
-    Both derivatives are constant even after node interpolation. The 1e-12 m
-    trajectory tolerance therefore covers FP64 projection and solver roundoff.
+    Scalar pitch gives exact linear Z(phi) even after node interpolation.
+    The 1e-12 m tolerance in those tests covers FP64 and solver roundoff.
     """
     mesh = Mesh(R0=1., a=0.25)
     rho = np.linspace(0, mesh.a, 9)
     theta = TAU * np.arange(1, 13) / 12
-    phi = TAU * np.arange(1, 9) / 40
+    phi = TAU * np.arange(1, nphi+1) / (5*nphi)
     radius = mesh.R0 + rho[:, None] * np.cos(theta)
     basis = np.empty((3, len(rho), len(theta), len(phi)))
     basis[0], basis[1] = -sign * np.sin(phi), -sign * np.cos(phi)
@@ -104,6 +106,110 @@ def test_outward_launch_rounded_outside_wall():
     assert not any(map(len, trace.crossings))
 
 
+def test_one_node_pulse_resolves_wall_and_lcfs_at_default_step():
+    # Each 72-degree sector contains one triangular pulse of area .02*h.
+    pitch = np.zeros(72)
+    pitch[35] = .02
+    mesh = helical_mesh(pitch, nphi=72)
+    solve = Poincare(mesh, trace_method="toroidal_angle", workers=1, rtol=2.49e-12, atol=1e-8)
+    assert solve.max_step_rad == mesh.dphi
+    seeds = [[r, np.pi/2, 0.] for r in (.2498, .2495, .1)]
+    traces = []
+    result = solve.run(seeds, 1, 7, on_trace=traces.append)
+    # Integrate the small triangles on the falling edge of pulse 1
+    # and the rising edge of pulse 2, respectively.
+    area = .02 * mesh.dphi
+    first = .1 + (1 - np.sqrt(2*(area - .0002)/area))/360
+    second = .3 - (1 - np.sqrt(2*(.0005 - area)/area))/360
+    np.testing.assert_allclose(result.toroidal_turns, [first, second, 1.], rtol=0, atol=1e-6)
+    assert [t.reached_endpoint for t in traces] == [False, False, True]
+    assert result.available_surface_indices == [2] and result.detected_lcfs_index == 2
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+@pytest.mark.parametrize("step_fraction", [1., .5, .125])
+@pytest.mark.parametrize("planes", [80, 4])
+def test_grazing_first_exit_before_reentry(direction, step_fraction, planes):
+    # The peak lies on plane 5 of 80, or entirely before the first of 4.
+    # Reverse the sampled pitch and its sign to mirror the same excursion.
+    h = TAU/40
+    phi = h * np.arange(1, 9)
+    pitch = direction * .005 * np.cos(5*(direction*phi - h/2))
+    mesh = helical_mesh(pitch, sign=direction)
+    solve = Poincare(mesh, trace_method="toroidal_angle", workers=1, rtol=2.49e-12,
+                     atol=1e-12, max_step_rad=step_fraction*h)
+    # Exact integral of linear pitch up to the peak at 2.5 cells, then
+    # invert the final quadratic segment for a 1 micron overshoot.
+    v0, v2 = .005 * np.cos([2.5*h, 7.5*h])
+    peak_height = h*(v0 + (v0 + v2)/2 + v2/4)
+    seed = [mesh.a - peak_height + 1e-6, np.pi/2, 0.]
+    expected = (2.5*h - np.sqrt(1e-6*h/v2))/TAU
+    trace = next(solve.trace_lines([seed], 1, planes))
+    assert not trace.reached_endpoint
+    assert trace.turns == pytest.approx(expected, abs=5e-8)
+    assert trace.wall_xyz[0, 2] == pytest.approx(mesh.a, abs=1e-13)
+    assert sum(map(len, trace.crossings)) == int(expected*planes)
+    assert np.all(np.vstack(trace.crossings)[:, 2] < mesh.a)
+
+
+def test_two_excursions_in_one_dense_step_and_unresolved_tangency():
+    # Analytic quartic dense trajectory with equal peaks at 1/4 and 3/4.
+    # Even the midpoint of this step is inside the vessel.
+    field = SimpleNamespace(R0=1., a=.25, max_speed=.02)
+
+    def dense(phi):
+        return np.array([np.ones_like(phi), .25 + depth - .05*((phi-.25)*(phi-.75))**2])
+
+    times = np.array([0., 1.])
+    depth = 1e-7
+    step = SimpleNamespace(t=times, y=dense(times), sol=dense, status=0)
+    expected = .5 - np.sqrt(.25**2 + np.sqrt(depth/.05))
+    event = first_wall(step, field, 1e-14, previous_steps=0, step_error=1e-12)
+    assert event == pytest.approx(expected, abs=1e-11)
+    depth = 0.
+    step.y = dense(times)
+    with pytest.raises(RuntimeError, match="Unresolved grazing"):
+        first_wall(step, field, 1e-14, previous_steps=0, step_error=1e-12)
+
+
+def test_unresolved_grazing_peak_does_not_count_as_confinement():
+    h = TAU/40
+    mesh = helical_mesh(.005 * np.cos(5*h*(np.arange(1, 9) - .5)))
+    # Same analytically integrated pitch as the first-exit test, with a
+    # tangent peak. Its computed gap can exceed FP64 roundoff either way.
+    seed = [.2486861609192411, np.pi/2, 0.]
+    solve = Poincare(mesh, trace_method="toroidal_angle", workers=1, rtol=2.49e-12,
+                     atol=1e-12, max_step_rad=h/2)
+    with pytest.raises(RuntimeError, match="Unresolved grazing"):
+        next(solve.trace_lines([seed], 1, 4))
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+@pytest.mark.parametrize("step_fraction", [1., .5, .125])
+def test_roundoff_at_terminal_plane_and_block_restart(direction, step_fraction):
+    mesh = helical_mesh(1/(64*TAU), sign=direction, nphi=72)
+    solve = Poincare(mesh, trace_method="toroidal_angle", workers=1, rtol=2.49e-12,
+                     atol=1e-8, max_step_rad=mesh.dphi*step_fraction, trace_block_spins=1)
+    # The same wall contact is the final endpoint or a block boundary.
+    def line(offset, spins):
+        seed = [.234375 + offset, direction*np.pi/2, 0.]
+        return next(solve.trace_lines([seed], spins, 4))
+
+    for spins in (1, 2):
+        trace = line(0., spins)
+        assert not trace.reached_endpoint and trace.turns == 1.
+        assert list(map(len, trace.crossings)) == [1]*4
+        np.testing.assert_allclose(trace.crossings[-1], [[1., 0., direction*.25]], atol=1e-12, rtol=0)
+    # One tenth of a nanometre is far below ATOL but above accumulated FP64 noise.
+    before = line(1e-10, 1)
+    assert not before.reached_endpoint and not len(before.crossings[-1])
+    assert before.turns == pytest.approx(1 - 64e-10, abs=1e-11)
+    assert line(-1e-10, 1).reached_endpoint
+    after = line(-1e-10, 2)
+    assert not after.reached_endpoint and after.turns == pytest.approx(1 + 64e-10, abs=1e-11)
+    assert list(map(len, after.crossings)) == [1]*4
+
+
 def test_block_and_step_controls(monkeypatch):
     from illiad import poincare_solver
 
@@ -112,17 +218,19 @@ def test_block_and_step_controls(monkeypatch):
 
     def record(rhs, span, state, **options):
         assert options["max_step"] == 0.2
-        # Off-plane blocks end with one extra sample to restart the solver.
-        assert options["t_eval"][-1] == span[-1]
-        blocks.append(len(options["t_eval"]) - 1)
-        return solve(rhs, span, state, **options)
+        result = solve(rhs, span, state, **options)
+        assert result.t[-1] == span[-1]
+        blocks.append((span[-1] - span[0])/TAU)
+        return result
 
     monkeypatch.setattr(poincare_solver, "solve_ivp", record)
     mesh = helical_mesh(0.001)
     mesh.setErrorField([0.0001, 0., 0.])
     traces = [next(tracer(mesh, trace_block_spins=b, max_step_rad=0.2).trace_lines([[0.1, 0., 0.2]], 3, 5))
               for b in (2, 0)]
-    assert blocks == [10, 5, 15]
+    np.testing.assert_allclose(blocks, [2, 1, 3], atol=1e-15, rtol=0)
+    for trace in traces:
+        assert list(map(len, trace.crossings)) == [3]*5  # Off-plane restart points are never saved.
     # Restarts change adaptive steps across the interpolated field's cell faces.
     np.testing.assert_allclose(traces[0].crossings, traces[1].crossings, atol=2e-8, rtol=0)
 
@@ -141,6 +249,26 @@ def test_error_field_can_invalidate_a_later_sector():
     mesh.setErrorField([-1.1, 0., 0.])
     with pytest.raises(ValueError, match="changes sign"):
         tracer(mesh)
+
+
+def test_straight_angle_uses_verified_sign_despite_cartesian_cancellation(tmp_path):
+    from illiad.flux.straight_angle_output import StraightAngleOutput
+
+    mesh = helical_mesh(sign=-1)
+    phi = mesh.dphi/2
+    # The exact clockwise projection stays negative. Cartesian basis rotation
+    # attenuates the coil by cos(phi) at this midpoint, reversing its total sign.
+    ephi = np.array([-np.sin(phi), -np.cos(phi), 0.])
+    mesh.setErrorField(.999 * ephi)
+    assert mesh.evaluate([1.1, 0., phi], "cylindrical") @ ephi > 0
+    direction = tracer(mesh).field.sign
+    assert direction == -1
+    settings = dict(SL_MODES=2, SL_MAX_REL_ERROR=.03, SL_REGULARIZATION=1e-8, SL_NTHETA=12)
+    sampling = dict(START_RADIUS=.1, END_RADIUS=.02, NLINES=2, IC_PHI_DEG=4.5, IC_THETA_DEG=0.)
+    output = StraightAngleOutput(SimpleNamespace(data=tmp_path), SimpleNamespace(field=mesh),
+                                 settings, sampling, 80, angular_direction=direction)
+    np.testing.assert_array_equal(output.direction, [-1, -1])
+    np.testing.assert_array_equal(output.launch_grid, [1, 1])
 
 
 @pytest.mark.parametrize("error", [(0, 0, 0), (0, 0, 0.02), (0.03, -0.04, 0.02)])

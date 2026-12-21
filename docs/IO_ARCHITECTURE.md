@@ -157,7 +157,15 @@ each spin is one full clockwise or counterclockwise revolution. This method
 interpolates the nodal derivatives `R B_R / B_phi` and `R B_Z / B_phi` and
 requires finite, consistently signed toroidal field away from zero.
 Only angular tracing accepts `TRACE_BLOCK_SPINS` (default 8, zero disables
-subdivision) and `MAX_STEP_RAD` (positive, unbounded when omitted).
+subdivision) and `MAX_STEP_RAD` (positive, defaults to one toroidal magnetic
+mesh spacing, independent of the output planes). The resolved configuration
+records the effective step limit in radians. Larger overrides can skip
+localized perturbations even when many output planes are requested.
+
+Angular tracing checks near-wall steps for an exit followed by re-entry
+using the solver's dense trajectory. An unresolved grazing contact fails
+the trace. A wall hit coincident with an output plane within roundoff
+includes that crossing once, excluding the launch itself.
 
 Positive worker counts specify workers, zero requests all
 CPUs and negative values subtract from the host count, with a minimum of one.
@@ -273,6 +281,9 @@ The diagnostic vector uses the same launch order. Reconstruct the
 launch radii exactly with `illiad.poincare_solver.launch_seeds(manifest["configuration"]["SAMPLING"])[:, 0]`.
 The manifest references the vector under `results.CONNECTION_LENGTHS_FILE`
 or `results.TOROIDAL_TURNS_FILE`, respectively.
+Angular runs also record `results.TOROIDAL_DIRECTION`, the verified sign
+of the forward change in computational angle (+1 clockwise, −1 counterclockwise).
+Straight-angle reconstruction uses this sign for every launch.
 Each row starts with chronological forward hits, followed by chronological
 reverse hits when enabled. Both channels use trailing NaNs up to the largest
 row count on that plane. A surface with zero hits has an empty or all-NaN row.

@@ -530,6 +530,7 @@ def test_angular_products_and_wall_termination(magnetic_input, tmp_path, monkeyp
     # At the second seed, the wall is about 1.12 turns away but less than
     # 2*pi*R0 metres away. Only the outer seed terminates within one turn.
     assert results["DETECTED_LCFS_INDEX"] == 1 and results["AVAILABLE_SURFACE_INDICES"] == [1, 2, 3]
+    assert results["TOROIDAL_DIRECTION"] == 1
     assert "CONNECTION_LENGTHS_FILE" not in results and not (paths.data / CONNECTION_LENGTHS_FILENAME).exists()
     assert results["TOROIDAL_TURNS_FILE"] == "toroidal_turns.npy"
     assert {p.name for p in paths.plots.iterdir()} == {"toroidalTurns.png", "poincare"}
@@ -551,7 +552,9 @@ def test_angular_products_and_wall_termination(magnetic_input, tmp_path, monkeyp
         assert entry in log
 
 
-def test_angular_cli_to_flux_reconstruction(tmp_path):
+def test_angular_cli_to_flux_reconstruction(tmp_path, monkeypatch):
+    from illiad.mesh import Mesh
+
     # d(R-R0)/dphi = -iota Z, dZ/dphi = iota (R-R0) at nodes.
     # A small rotation per turn supplies closed contours for the flux fitter.
     rho = np.linspace(0., 0.19, 20)[:, None, None]
@@ -573,14 +576,28 @@ def test_angular_cli_to_flux_reconstruction(tmp_path):
     }))
     run = cli(tmp_path, path.name)
     assert run.returncode == 0, run.stderr
+    magnetic = resolve_config(path, "magnetic", tmp_path)
+    step = 2*np.pi/5/8
+    assert read_manifest(magnetic.paths)["configuration"]["INTEGRATION"]["MAX_STEP_RAD"] == step
+    assert f"Maximum step (rad): {step}" in (magnetic.paths.logs / "poincare.log").read_text()
+    # Flux integration still needs Cartesian components at polar quadrature
+    # points. Inferring a second direction from the launch XYZ is unsafe.
+    interpolate = Mesh.interpField
+
+    def quadrature_only(self, point, Cart=True):
+        assert not Cart
+        return interpolate(self, point, Cart=False)
+
+    monkeypatch.setattr(Mesh, "interpField", quadrature_only)
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps({
         "ANALYSIS": {**analysis, "PROFILE": "core"},
         "FLUX": {"PRODUCT": "reconstruction", "NPHI": 2, "FOURIER_MODES": 4, "NTHETA": 24,
-                 "MAX_SUBSETS": 1, "STRAIGHT_ANGLE": False},
+                 "MAX_SUBSETS": 1, "STRAIGHT_ANGLE": True, "PLOT_STRAIGHT_ANGLE": False},
     }))
     resolved = resolve_config(profile, "flux_profile", tmp_path)
     results = illiad.flux_profile(resolved)
+    assert "STRAIGHT_ANGLE_DIAGNOSTICS_FILE" in results
     assert results["SELECTED_LCFS_INDEX"] == 1
     psi = np.load(resolved.paths.data / results["NORMALIZED_FLUX_FILE"])
     np.testing.assert_array_equal(psi[1], [1., 1.])

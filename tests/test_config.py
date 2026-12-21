@@ -95,7 +95,8 @@ def test_magnetic_defaults_and_no_writes(workspace, monkeypatch):
 def test_angular_integration_settings(workspace):
     settings = {"TRACE_METHOD": "toroidal_angle"}
     resolved = resolve(workspace, "magnetic", INTEGRATION=settings).configuration["INTEGRATION"]
-    assert resolved["TRACE_BLOCK_SPINS"] == 8 and "MAX_STEP_RAD" not in resolved
+    assert resolved["TRACE_BLOCK_SPINS"] == 8
+    assert resolved["MAX_STEP_RAD"] == math.tau / 5 / 3  # Three stored nodes per sector, 360 output planes.
     settings.update(TRACE_BLOCK_SPINS=0, MAX_STEP_RAD=0.03)
     assert resolve(workspace, "magnetic", INTEGRATION=settings).configuration["INTEGRATION"] == {
         **resolved, **settings,
