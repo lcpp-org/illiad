@@ -300,6 +300,10 @@ public imports.
 
 To query the assembled magnetic field in Python before running Poincaré
 analysis, see the [field interrogation example](docs/PUBLIC_API.md#magnetic-field-interrogation).
+NumPy and Warp sample scalar fields and Cartesian vector components by
+trilinear interpolation in geometric minor radius, poloidal angle and
+clockwise toroidal angle. Magnetic vectors rotate with their sector before
+the laboratory error field is added.
 
 </details>
 

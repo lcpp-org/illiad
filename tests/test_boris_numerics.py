@@ -182,16 +182,20 @@ def test_solver_uses_full_torus_corner_indices_for_electric_and_density():
     density = make_density_grid((1 + r + 10*th + 100*ph).T, R0=0.72, a=0.19, scale=3.0, device="cpu")
     angles = [0, 36, 72, 180, 324]
     ions = [Ion(RTP_to_XYZ([0.095, np.pi/2, np.deg2rad(phi)]), 6.941, 1) for phi in angles]
+    # Off-node in all coordinates, in the first radial cell of a later sector.
+    ions.append(Ion(RTP_to_XYZ([0.19 / 8, np.deg2rad(112.5), np.deg2rad(126)]), 6.941, 1))
     dt = 1e-9
     solver = Boris()
     solver.setConditions(ions, dt=dt, max_time_levels=2)
-    h = solver.integrate(ions, magnetic, electric, density, trace_IDs=list(range(5)),
+    h = solver.integrate(ions, magnetic, electric, density, trace_IDs=list(range(len(ions))),
                          ion_ion_collisions="fokker_planck", seed=97)
     iphi = (np.array(angles)//36 - 1) % 10
-    expected_e = -2*np.column_stack((np.full(5, 2), np.ones(5), iphi))
-    expected_density = 3 * (1 + 2 + 10 + 100*iphi)
+    coords = np.column_stack((np.full(5, 2), np.ones(5), iphi))
+    coords = np.vstack((coords, [0.5, 1.5, 2.5]))
+    expected_e = -2 * coords
+    expected_density = 3 * (1 + coords @ [1, 10, 100])
     config = _collision_config(solver, ions, magnetic, density, None, "fokker_planck")
-    expected_scatter = apply_collisions(np.zeros((5, 3)), expected_density, config, dt, 97)
+    expected_scatter = apply_collisions(np.zeros_like(coords), expected_density, config, dt, 97)
     np.testing.assert_allclose(h.velocities[1], expected_scatter + expected_e * (0.5*ions[0].charge_mass_ratio*dt),
                                rtol=1e-13, atol=1e-13)
 

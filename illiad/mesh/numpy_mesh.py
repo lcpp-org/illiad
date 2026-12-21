@@ -1,4 +1,4 @@
-"""NumPy/SciPy-backed field mesh."""
+"""NumPy mesh with trilinear sampling in geometric (rho, theta, phi)."""
 
 import os
 
@@ -16,18 +16,9 @@ class Mesh:
     """
     Class to store the mesh data, properties, and interpolation methods
 
-    r, theta, and phi are the 1D arrays with the grid points
-
-    r: minor radius coordinate, measured from the geometrical center of the poloidal cross section
-    theta: poloidal angle [0,2pi)
-    phi: toroidal angle [0,2pi)
-
-    Rmaj: major radius of the tokamak
-    Rmin: minor radius of the tokamak
-
-    dr: grid spacing in the r direction
-    dtheta: grid spacing in the theta direction
-    dphi: grid spacing in the phi direction
+    The HIDRA grid includes both minor-radius endpoints. Poloidal nodes
+    run from dtheta through 2*pi and clockwise toroidal nodes from dphi
+    through the sector end. Vector components are stored in Cartesian form.
     """
     def __init__(self, R0=RMAJOR_M, a=RMINOR_M):
         """Initializes the Mesh object.
@@ -198,6 +189,7 @@ class Mesh:
         angles in radians. Phi increases clockwise from +X viewed from +Z.
         Theta increases from outboard toward +Z and is set to zero at rho = 0.
         The domain is 0 <= rho <= a, with roundoff allowed at the outer edge.
+        Cartesian components are interpolated trilinearly in (rho, theta, phi).
         """
         if not isinstance(coordinates, str) or coordinates not in ("xyz", "cylindrical", "toroidal"):
             raise ValueError(f"Unsupported coordinates {coordinates!r}. Use xyz, cylindrical, or toroidal.")
@@ -254,136 +246,69 @@ class Mesh:
             result[i] = self.interpField(point, Cart=False)[0]
         return result.reshape(points.shape)
 
+    def _cartesian_rtp(self, point):
+        """Cap only exterior roundoff from XYZ conversion, as in evaluate."""
+        rtp = XYZ_to_RTP(point, self.R0)
+        if 0.0 < rtp[0] - self.r_max <= 4 * np.finfo(np.float64).eps * max(self.R0, self.r_max):
+            rtp[0] = self.r_max
+        return rtp
+
+    def _cell_weights(self, rho, theta, phi):
+        """Return corner indices, unnormalized trilinear weights and sector."""
+        sector, local_phi = np.divmod(float(phi), self.phi_max)
+        it, et = np.divmod(np.remainder(float(theta), self.theta_max), self.dtheta)
+        ip, ep = np.divmod(local_phi, self.dphi)
+        # A tiny negative angle can wrap to the period itself in FP64.
+        if it >= self.ntheta:
+            it, et = self.ntheta - 1, self.dtheta
+        if ip >= self.nphi:
+            ip, ep = self.nphi - 1, self.dphi
+
+        rho = float(rho)
+        ir, er = np.divmod(rho, self.dr)
+        if rho > self.r_max:
+            # Exterior trial points retain the remainder in the final cell.
+            ir = self.nr - 2
+        elif rho == self.r_max or ir >= self.nr - 1:
+            ir, er = self.nr - 2, self.dr
+
+        # Angular nodes start one step past zero, so -1 wraps to the end.
+        # Order upper before lower, with radius changing fastest.
+        indices = np.array([
+            [ir + 1, ir, ir + 1, ir, ir + 1, ir, ir + 1, ir],
+            [it, it, it - 1, it - 1, it, it, it - 1, it - 1],
+            [ip, ip, ip, ip, ip - 1, ip - 1, ip - 1, ip - 1],
+        ], dtype=np.intp)
+        inv_er, inv_et, inv_ep = self.dr - er, self.dtheta - et, self.dphi - ep
+        a1, a2, a3, a4 = er * et, inv_er * et, er * inv_et, inv_er * inv_et
+        weights = np.array([a1 * ep, a2 * ep, a3 * ep, a4 * ep,
+                            a1 * inv_ep, a2 * inv_ep, a3 * inv_ep, a4 * inv_ep])
+        return tuple(indices), weights, sector
+
     def interpField(self, point_XYZ, Cart=True):
+        """Sample a Cartesian vector at one XYZ or (Cart=False) RTP point.
+
+        Return the laboratory vector and the toroidal sector index.
         """
-        Returns the interpolated field values at a point defined in Cartesian coordinates.
-
-        Interpolation is performed using a weighted sum of field values at each node of the enclosing cell.
-        The weights are calculated as the volume of the octant opposed to each node.
-
-        The input point is converted to RTP coordinates and kept within the following domains:
-            r: 0.0 to r_max (minor radius)
-            theta: dtheta to theta_max (2pi / Nperiods)
-            phi: dphi to phi_max (2pi / Nperiods)
-
-        Args:
-            point_XYZ (np.ndarray): Input point(s) in Cartesian coordinates.
-            Cart (bool): If True, input is in Cartesian coordinates; otherwise, RTP coordinates.
-
-        Returns:
-            np.ndarray: Array of shape (3, Npts), where Npts is the number of input points.
-            Each column corresponds to the interpolated field components [Bx, By, Bz] at the respective point.
-        """
-        Npts = 1 #Npts = point_XYZ.shape[0]
-
-        if Cart: point_RTP = XYZ_to_RTP(point_XYZ, self.R0) #.to(device)
-        else: point_RTP = point_XYZ #.to(device)
-
-        # periodic boundarys
-        r_local  = point_RTP[0]
-        if r_local < 0.0:
-            #print(f"WARNING: r_local < 0.0 : {r_local} !! Setting r_local = 0.0")
-            #exit()
-            r_local *= -1.0
+        point_RTP = self._cartesian_rtp(point_XYZ) if Cart else point_XYZ
+        rho = point_RTP[0]
+        if rho < 0.0:
+            rho = -rho
             point_RTP[1] += np.pi
 
-        th_local = np.remainder(point_RTP[1], self.theta_max) # keep theta within 0 and theta_max!
-        ph_localN, ph_local = np.divmod(point_RTP[2], self.phi_max) # keep phi within 0 and phi_max!
-
-
-
-        vecXYZ = np.zeros([3,Npts], dtype=np.float64)
-        rindex : np.int16
-        thindex : np.int16
-        phindex : np.int16
-
-        # indices and local (within cell) values
-        thindex, th_el = np.divmod(th_local, self.dtheta)
-        phindex, ph_el = np.divmod(ph_local, self.dphi)
-        rindex, r_el = np.divmod(r_local, self.dr)
-        if r_local > self.r_max:
-            rindex = self.nr - 2
-        elif r_local == self.r_max or rindex >= self.nr - 1:
-            # At the wall use the upper node of the last radial cell. Keep
-            # the legacy remainder for ODE trial positions beyond the wall.
-            rindex = self.nr - 2
-            r_el = self.dr
-
-        r_low = rindex * self.dr
-        th_low = (thindex+1) * self.dtheta
-
-        invr_el = self.dr - r_el
-        invth_el = self.dtheta - th_el
-        invph_el = self.dphi - ph_el
-
-        r_lowr_el = (r_low + r_el/2) * r_el
-        r_localinvr_el = (r_local + invr_el/2) * invr_el
-
-        cos_th_low = np.cos(th_low)
-        cos_th_local = np.cos(th_local)
-
-        cos_th_low_r_low = r_low * cos_th_low
-        cos_th_low_r_local = r_local * cos_th_low
-        cos_th_local_r_low = r_low * cos_th_local
-        cos_th_local_r_local = r_local * cos_th_local
-
-        # sub-element volumes
-        A1 = (self.R0 + cos_th_low_r_low)     * r_lowr_el      * th_el    #* ph_el
-        A2 = (self.R0 + cos_th_low_r_local)   * r_localinvr_el * th_el    #* ph_el
-        A3 = (self.R0 + cos_th_local_r_low)   * r_lowr_el      * invth_el #* ph_el
-        A4 = (self.R0 + cos_th_local_r_local) * r_localinvr_el * invth_el #* ph_el
-        A5 = (self.R0 + cos_th_low_r_low)     * r_lowr_el      * th_el    #* invph_el
-        A6 = (self.R0 + cos_th_low_r_local)   * r_localinvr_el * th_el    #* invph_el
-        A7 = (self.R0 + cos_th_local_r_low)   * r_lowr_el      * invth_el #* invph_el
-        A8 = (self.R0 + cos_th_local_r_local) * r_localinvr_el * invth_el #* invph_el
-
-        Areas = np.array([A1, A2, A3, A4, A5, A6, A7, A8])
-        Areas[:4] *= ph_el
-        Areas[4:] *= invph_el
-
-        # indices of the 8 corner nodes of the cell
-        ir_hi = rindex + 1
-        ir_lo = rindex
-        ith_hi = thindex
-        ith_lo = thindex - 1
-        iph_hi = phindex
-        iph_lo = phindex - 1
-
-        # indices of the 8 corner nodes of the cell
-        index_array = np.array([[ir_hi, ith_hi, iph_hi], [ir_lo, ith_hi, iph_hi],
-                    [ir_hi, ith_lo, iph_hi], [ir_lo, ith_lo, iph_hi],
-                    [ir_hi, ith_hi, iph_lo], [ir_lo, ith_hi, iph_lo],
-                    [ir_hi, ith_lo, iph_lo], [ir_lo, ith_lo, iph_lo]], dtype=np.int16)
-
-        # B field vectors at the 8 corner nodes
-        Bvecs = np.zeros((8, 3))
-        Bvecs[:, 0] = self.Bx[index_array[:, 0], index_array[:, 1], index_array[:, 2]]
-        Bvecs[:, 1] = self.By[index_array[:, 0], index_array[:, 1], index_array[:, 2]]
-        Bvecs[:, 2] = self.Bz[index_array[:, 0], index_array[:, 1], index_array[:, 2]]
-
-        # have to perform vector rotation if wrapping around in phi direction
-        #if iph_lo < 0: Bvecs[4:] = self.rot_vecXYZ_byPHI( Bvecs[4:], -self.phi_max )
-        if iph_hi == 0: Bvecs[4:] = self.rot_vecXYZ_byPHI( Bvecs[4:], -self.phi_max )
-
-        # result is sum of B field vectors weighted with sub-element volumes
-        vecXYZ = np.dot(Areas, Bvecs) / np.sum(Areas)
-
-        # if mesh is defined with periodic symmetry, we perform a rotational transform based
-        # on which 'period' of the mesh the point is located
-        phi_rotation = ph_localN * self.phi_max  # angle of transform
-        vecXYZ = self.rot_vecXYZ_byPHI(vecXYZ, phi_rotation)
-
-        if self.errField: # non-periodic perturbative error field applied
-            #vecXYZ *= self.att_mult
-            vecXYZ += self.err_adder
-
-        return vecXYZ, ph_localN
+        indices, weights, sector = self._cell_weights(rho, point_RTP[1], point_RTP[2])
+        vectors = np.column_stack((self.Bx[indices], self.By[indices], self.Bz[indices]))
+        if indices[2][0] == 0:
+            # Bring the previous sector's last plane into the local frame.
+            vectors[4:] = self.rot_vecXYZ_byPHI(vectors[4:], -self.phi_max)
+        local = np.dot(weights, vectors) / weights.sum()
+        vector = self.rot_vecXYZ_byPHI(local, sector * self.phi_max)
+        if self.errField:
+            vector += self.err_adder
+        return vector, sector
 
     def loadScalarField(self, file_path, period = np.array(MAGNETIC_PERIODICITY, dtype=np.int32), errField=False, att_mult=1.0):
-        """
-        This function loads a vector field as a 3-dimensional scalar array for each cartesian vector.
-        The grid properties are assumed from the dimensions of the input arrays
-        """
+        """Load a scalar grid saved in (phi, theta, rho) order."""
         # self.value: np.float64[:][:][:]
 
         val_= np.load(file_path)
@@ -430,89 +355,7 @@ class Mesh:
             self.phi_min = 0.
 
     def interpScalarField(self, point_XYZ, Cart=True):
-        """
-        Method to return the interpolated field values at a point defined in Cartesian coordinates
-        Interpolation done via a weighted sum of field values at each node of the enclosing cell
-        The weight function is calculated as the volume of the octant opposed to the node
-        Get the location of the point in RTP coordinates,
-        keep in domains:
-        r:        0.0 -> r_max     (minor Radius)
-        theta: dtheta -> theta_max (2pi/Nperiods)
-        phi:     dphi -> phi_max   (2pi/Nperiods)
-        """
-        Npts = 1 #Npts = point_XYZ.shape[0]
-
-        if Cart: point_RTP = XYZ_to_RTP(point_XYZ, self.R0) #.to(device)
-        else: point_RTP = point_XYZ #.to(device)
-
-        # periodic boundarys
-        r_local  = point_RTP[0]
-        th_local = np.remainder(point_RTP[1], self.theta_max) # keep theta within 0 and theta_max!
-        ph_localN, ph_local = np.divmod(point_RTP[2], self.phi_max) # keep phi within 0 and phi_max!
-
-        scalarVal = np.zeros([1,Npts], dtype=np.float64)
-        rindex : np.int16
-        thindex : np.int16
-        phindex : np.int16
-
-        # indices and local (within cell) values
-        thindex, th_el = np.divmod(th_local, self.dtheta)
-        phindex, ph_el = np.divmod(ph_local, self.dphi)
-        rindex, r_el = np.divmod(r_local, self.dr)
-        if r_local >= self.r_max:
-            rindex = self.nr - 2
-
-        r_low = rindex * self.dr
-        th_low = (thindex+1) * self.dtheta
-
-        invr_el = self.dr - r_el
-        invth_el = self.dtheta - th_el
-        invph_el = self.dphi - ph_el
-
-        r_lowr_el = (r_low + r_el/2) * r_el
-        r_localinvr_el = (r_local + invr_el/2) * invr_el
-
-        cos_th_low = np.cos(th_low)
-        cos_th_local = np.cos(th_local)
-
-        cos_th_low_r_low = r_low * cos_th_low
-        cos_th_low_r_local = r_local * cos_th_low
-        cos_th_local_r_low = r_low * cos_th_local
-        cos_th_local_r_local = r_local * cos_th_local
-
-        # sub-element volumes
-        A1 = (self.R0 + cos_th_low_r_low)     * r_lowr_el      * th_el    #* ph_el
-        A2 = (self.R0 + cos_th_low_r_local)   * r_localinvr_el * th_el    #* ph_el
-        A3 = (self.R0 + cos_th_local_r_low)   * r_lowr_el      * invth_el #* ph_el
-        A4 = (self.R0 + cos_th_local_r_local) * r_localinvr_el * invth_el #* ph_el
-        A5 = (self.R0 + cos_th_low_r_low)     * r_lowr_el      * th_el    #* invph_el
-        A6 = (self.R0 + cos_th_low_r_local)   * r_localinvr_el * th_el    #* invph_el
-        A7 = (self.R0 + cos_th_local_r_low)   * r_lowr_el      * invth_el #* invph_el
-        A8 = (self.R0 + cos_th_local_r_local) * r_localinvr_el * invth_el #* invph_el
-
-        Areas = np.array([A1, A2, A3, A4, A5, A6, A7, A8])
-        Areas[:4] *= ph_el
-        Areas[4:] *= invph_el
-
-        # indices of the 8 corner nodes of the cell
-        ir_hi = rindex + 1
-        ir_lo = rindex
-        ith_hi = thindex
-        ith_lo = thindex - 1
-        iph_hi = phindex
-        iph_lo = phindex - 1
-
-        # indices of the 8 corner nodes of the cell
-        index_array = np.array([[ir_hi, ith_hi, iph_hi], [ir_lo, ith_hi, iph_hi],
-                    [ir_hi, ith_lo, iph_hi], [ir_lo, ith_lo, iph_hi],
-                    [ir_hi, ith_hi, iph_lo], [ir_lo, ith_hi, iph_lo],
-                    [ir_hi, ith_lo, iph_lo], [ir_lo, ith_lo, iph_lo]], dtype=np.int16)
-
-        # B field vectors at the 8 corner nodes
-        nodeVals = np.zeros((8, 1))
-        nodeVals[:, 0] = self.value[index_array[:, 0], index_array[:, 1], index_array[:, 2]]
-
-        # result is sum of B field vectors weighted with sub-element volumes
-        scalarVal = np.dot(Areas, nodeVals) / np.sum(Areas)
-
-        return scalarVal, ph_localN
+        """Return a one-element scalar array and sector for one XYZ or RTP point."""
+        point_RTP = self._cartesian_rtp(point_XYZ) if Cart else point_XYZ
+        indices, weights, sector = self._cell_weights(*point_RTP[:3])
+        return np.dot(weights, self.value[indices][:, None]) / weights.sum(), sector

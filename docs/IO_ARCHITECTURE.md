@@ -222,6 +222,24 @@ symmetry. A nonzero horizontal component requires actual Poincaré planes for
 plane matches. Boris continues to use the stored sector count to index
 full-turn electric and density arrays.
 
+NumPy and Warp sample scalar fields and Cartesian vector components in
+FP64 using trilinear interpolation in geometric `(rho, theta, phi)`. For each
+coordinate with fractional cell position `t`, the lower and upper factors
+are `1 - t` and `t`. Their products give eight nonnegative in-cell weights
+that sum to one. Adjacent cells agree on a shared face, including across
+periodic seams after frame alignment. The rule reproduces constants and
+functions linear in each coordinate separately, including mixed products.
+Derivatives can jump at faces. The rule does not enforce zero magnetic
+divergence, discrete energy conservation or conservative particle deposition.
+
+At the vessel wall the last radial cell uses its upper node. Public magnetic
+queries reject exterior points beyond roundoff. Unclamped internal trial
+points retain the radial remainder in the final cell. Boris clamps exterior
+samples to the wall and remaps the same corners to full-torus plasma fields.
+At zero minor radius all poloidal copies must agree for a unique physical
+limit. The gradient calculation can produce differing Cartesian electric
+vectors there, so near-axis electric forces depend on the supplied grid.
+
 The effective `MAGNETIC` section records the basis filenames, currents,
 numeric unsigned gains, polarities, `REFERENCE_CURRENT_A_{TOR,HEL,VERT}` for
 the supplied bases, signed `MULTIPLIER_{TOR,HEL,VERT}`, the effective

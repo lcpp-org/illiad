@@ -1,11 +1,26 @@
-"""Public NumPy field interrogation and toroidal-volume interpolation."""
+"""Public NumPy field interrogation and trilinear mesh interpolation."""
 
 import numpy as np
 import pytest
+import warp as wp
 
 from illiad.mesh import Mesh
-from illiad.mesh.warp_mesh import sample_vectors, upload_magnetic_grid
+from illiad.mesh.warp_mesh import ScalarGrid, make_density_grid, sample_scalar, sample_vectors, upload_magnetic_grid
 from illiad.utilities.coordtrans import RTP_to_XYZ_many
+
+
+@wp.kernel(enable_backward=False)
+def _sample_scalars(grid: ScalarGrid, xyz: wp.array(dtype=wp.vec3d), values: wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    values[i] = sample_scalar(grid, xyz[i])
+
+
+def warp_scalars(field, xyz):
+    grid = make_density_grid(field.value.T, R0=field.R0, a=field.a, device="cpu")
+    points = wp.array(xyz, dtype=wp.vec3d, device="cpu")
+    out = wp.empty(len(xyz), dtype=wp.float64, device="cpu")
+    wp.launch(_sample_scalars, len(xyz), inputs=[grid, points, out], device="cpu")
+    return out.numpy()
 
 
 @pytest.mark.parametrize("a,nr", [(0.25, 3), (0.25, 5), (0.19, 191)])
@@ -20,9 +35,33 @@ def test_radial_interpolation_reaches_both_endpoints(a, nr):
     grid = upload_magnetic_grid(field, device="cpu")
     sampled = sample_vectors(grid, RTP_to_XYZ_many(rtp, field.R0), clamp_exterior=True)
     np.testing.assert_allclose(low_level, sampled, rtol=0, atol=1e-12)
-    np.testing.assert_allclose(low_level[:nr, 0], np.arange(nr), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(low_level[:, 0], radii / field.dr, rtol=0, atol=1e-12)
     assert low_level[nr, 0] == pytest.approx(nr - 1, rel=0, abs=1e-12)
     np.testing.assert_allclose(field.evaluate(rtp, "toroidal"), low_level, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("a,nr", [(0.25, 5), (0.19, 6), (0.19, 191)])
+def test_scalar_radial_nodes_and_wall_roundoff(tmp_path, a, nr):
+    field = Mesh(0.72, a)
+    radial = np.r_[np.linspace(1., 4., nr - 2), 7., 31.]
+    path = tmp_path / "scalar.npy"
+    np.save(path, np.broadcast_to(radial, (10, 8, nr)))
+    field.loadScalarField(path, [0, 1, 1])
+
+    def sample(rho):
+        return field.interpScalarField([rho, np.pi / 2, 0.], Cart=False)[0].item()
+
+    np.testing.assert_allclose([sample(r) for r in np.linspace(0., a, nr)], radial, rtol=0, atol=1e-12)
+    assert sample(np.nextafter(a, 0.)) == pytest.approx(31., abs=1e-12)
+    assert sample(a - 1e-6 * field.dr) == pytest.approx(31. - 24e-6, abs=1e-12)
+    # Explicit exterior trial radii retain their remainder in the last cell.
+    assert sample(np.nextafter(a, np.inf)) == pytest.approx(7., abs=1e-12)
+    assert sample(a + field.dr / 4) == pytest.approx(13., abs=1e-12)
+
+    outside_xyz = [np.nextafter(field.R0 + a, np.inf), 0., 0.]
+    assert field.interpScalarField(outside_xyz)[0].item() == pytest.approx(31., abs=1e-12)
+    xyz = [[field.R0, 0., a - field.dr], [field.R0, 0., a], outside_xyz, [field.R0, 0., a + field.dr / 4]]
+    np.testing.assert_allclose(warp_scalars(field, xyz), [7., 31., 31., 13.], rtol=0, atol=1e-12)
 
 
 def test_wall_fix_preserves_internal_exterior_evaluations():
@@ -56,22 +95,30 @@ def test_public_interrogation_recovers_stored_cartesian_nodes(nodal_field):
     np.testing.assert_allclose(field.evaluate(RTP_to_XYZ_many(rtp, field.R0)), expected, rtol=0, atol=3e-14)
 
 
-def test_interior_toroidal_volume_weights(nodal_field):
-    field, nodes = nodal_field
-    lower_r, upper_r = field.dr, 2 * field.dr
-    lower_th, upper_th = field.dtheta, 2 * field.dtheta
-    lower_phi, upper_phi = field.dphi, 2 * field.dphi
-    rho, theta, phi = (0.09, lower_th + 0.27 * field.dtheta, lower_phi + 0.61 * field.dphi)
-    # Integrate the radial Jacobian rho' over the opposite radial interval.
-    # The existing quadrature samples R0 + rho' cos(theta') at the lower
-    # radial limit, with the query angle for lower nodes and the upper grid
-    # angle for upper nodes.
-    opposite_radial_volume = np.array([(upper_r**2 - rho**2) / 2, (rho**2 - lower_r**2) / 2])
-    major_at_opposite_corner = field.R0 + np.outer([rho, lower_r], np.cos([theta, upper_th]))
-    weights = np.einsum("r,rt,t,p->rtp", opposite_radial_volume, major_at_opposite_corner,
-                        [upper_th - theta, theta - lower_th], [upper_phi - phi, phi - lower_phi])
-    expected = np.average(nodes[:, 1:3, :2, :2].reshape(3, -1), axis=1, weights=weights.ravel())
-    np.testing.assert_allclose(field.evaluate([rho, theta, phi], "toroidal"), expected, rtol=0, atol=1e-14)
+def test_trilinear_fields_in_first_and_interior_cells(tmp_path):
+    # Angular ramps are local to the sampled cells, away from both seams.
+    def analytic(r, theta, phi):
+        return np.stack((2 + r * theta * phi, phi - r * theta, r * (1 + phi)), axis=-1)
+
+    field = Mesh(1., 0.25)
+    axes = np.linspace(0., field.a, 5), np.arange(1, 9) * np.pi / 4, np.arange(1, 11) * np.pi / 5
+    nodes = analytic(*np.meshgrid(*axes, indexing="ij"))
+    field.loadCartesianField(np.moveaxis(nodes, -1, 0), [0, 1, 1], att_mult=1.)
+    rtp = np.array([[0.5 * field.dr, 1.27, 1.61], [0.09, 2.73, 3.41], [0.19, 4.13, 0.98]])
+    expected = analytic(*rtp.T)
+    np.testing.assert_allclose(field.evaluate(rtp, "toroidal"), expected, rtol=0, atol=1e-14)
+    grid = upload_magnetic_grid(field, device="cpu")
+    xyz = RTP_to_XYZ_many(rtp, field.R0)
+    np.testing.assert_allclose(sample_vectors(grid, xyz), expected, rtol=0, atol=1e-14)
+
+    path = tmp_path / "scalar.npy"
+    for values, reference in [(nodes[..., 0], expected[:, 0]), (np.full(nodes.shape[:3], 2.75), 2.75)]:
+        np.save(path, values.T)
+        field.loadScalarField(path, [0, 1, 1])
+        actual = [field.interpScalarField(pt, Cart=False)[0].item() for pt in rtp]
+        np.testing.assert_allclose(actual, reference, rtol=0, atol=1e-14)
+        sampled = warp_scalars(field, xyz)
+        np.testing.assert_allclose(sampled, reference, rtol=0, atol=1e-14)
 
 
 def test_equivalent_coordinate_modes_and_periodic_boundaries(nodal_field):
@@ -83,11 +130,14 @@ def test_equivalent_coordinate_modes_and_periodic_boundaries(nodal_field):
         *[[0.17, 2.1, seam + delta] for delta in (-1e-9, 0., 1e-9)],
         *[[0.19, 2.1, delta] for delta in (-1e-9, 0., 1e-9)],
         *[[0.17, delta, 4.1] for delta in (-1e-9, 0., 1e-9)],
-        [0.12, 1e20, -1e20],
+        [0.12, 1e20, -1e20], [0.05, -1e-17, -1e-17],
     ])
     xyz = RTP_to_XYZ_many(rtp, field.R0)
     cyl = np.column_stack((field.R0 + rtp[:, 0] * np.cos(rtp[:, 1]), xyz[:, 2], rtp[:, 2]))
     expected = field.evaluate(rtp.tolist(), coordinates="toroidal")
+    grid = upload_magnetic_grid(field, device="cpu")
+    np.testing.assert_allclose(sample_vectors(grid, xyz, clamp_exterior=True), expected, rtol=0, atol=1e-14)
+    np.testing.assert_allclose(field.interpField(rtp[-1], Cart=False)[0], expected[0], rtol=0, atol=1e-14)
     assert expected.shape == rtp.shape
     assert expected.dtype == np.float64
     for coordinates, points in (("xyz", xyz), ("cylindrical", cyl), ("toroidal", rtp)):
@@ -115,6 +165,9 @@ def test_public_roundoff_at_an_interior_radial_plane(nodal_field):
     np.testing.assert_allclose(field.evaluate(xyz), expected, rtol=0, atol=1e-14)
     np.testing.assert_allclose(field.evaluate(cyl, "cylindrical"), expected, rtol=0, atol=1e-14)
     for radius in (np.nextafter(rho, 0.), np.nextafter(rho, np.inf)):
+        # Bypass public plane snapping to check both one-sided face limits.
+        raw, _ = field.interpField([radius, theta, phi], Cart=False)
+        np.testing.assert_allclose(raw, expected, rtol=0, atol=1e-14)
         np.testing.assert_array_equal(field.evaluate([radius, theta, phi], "toroidal"), expected)
 
 
@@ -151,6 +204,7 @@ def test_public_wall_accepts_roundoff_in_all_modes(nodal_field):
     field, _ = nodal_field
     expected = field.evaluate([field.a, 0., 0.], "toroidal")
     outside_xyz = [np.nextafter(field.R0 + field.a, np.inf), 0., 0.]
+    np.testing.assert_array_equal(field.interpField(outside_xyz)[0], expected)
     np.testing.assert_array_equal(field.evaluate(outside_xyz, "xyz"), expected)
     np.testing.assert_array_equal(field.evaluate(outside_xyz, "cylindrical"), expected)
     np.testing.assert_array_equal(field.evaluate([np.nextafter(field.a, np.inf), 0., 0.], "toroidal"), expected)

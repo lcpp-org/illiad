@@ -5,6 +5,12 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ## [Unreleased]
 
+- Fix NumPy scalar sampling at the vessel wall and account for roundoff
+  when converting Cartesian wall points to mesh coordinates (#104).
+- Use trilinear interpolation in geometric `(rho, theta, phi)` for NumPy
+  and Warp mesh sampling. This restores continuity across radial faces
+  and linear variation in the first radial cell (#103).
+
 - Defer experimental SOL tracing, crossing storage, regularization, stitching,
   and extensions to density and potential profiles to v2.1.0.
 
