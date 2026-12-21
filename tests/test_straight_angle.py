@@ -120,7 +120,7 @@ def test_chart_identity_and_phase_on_multiple_planes(tmp_path, double, direction
     paths = SimpleNamespace(data=tmp_path/"data", plots=tmp_path/"plots")
     paths.data.mkdir()
     paths.plots.mkdir()
-    output = StraightAngleOutput(paths, calc, settings, sampling, 4)
+    output = StraightAngleOutput(paths, calc, settings, sampling, 4, toroidal_direction=direction)
     calc.process_all_phi_angles(planes, on_reconstruction=output)
     results = output.finish()
 

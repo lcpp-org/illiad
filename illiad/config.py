@@ -199,8 +199,11 @@ def _phi_grid(count):
 
 
 def _magnetic(config, basis):
-    sampling = config["SAMPLING"]
+    integration = config["INTEGRATION"]
     geometry = config["GEOMETRY"]
+    sector = math.tau / geometry["MAGNETIC_PERIODICITY"][2]
+    integration.setdefault("MAX_STEP_RAD", sector / basis["STORED_MESH_COUNTS"][2])
+    sampling = config["SAMPLING"]
     if not sampling["END_RADIUS"] < sampling["START_RADIUS"] <= geometry["RMINOR_M"]:
         raise ConfigError("SAMPLING.START_RADIUS must exceed SAMPLING.END_RADIUS and fit inside the vessel")
     magnetic = config["MAGNETIC"]
@@ -290,6 +293,9 @@ def _read_magnetic_metadata(config, paths, selection_key, basis):
     sampling = parent.get("SAMPLING")
     nlines = schema.seed_lines(_member(sampling, "NLINES", "SAMPLING"), "SAMPLING.NLINES")
     nplanes = _saved_grid(sampling, "SAMPLING", "NPLANES", schema.count)
+    direction = schema.integer(results.get("TOROIDAL_DIRECTION"), "results.TOROIDAL_DIRECTION")
+    if direction not in (-1, 1):
+        raise ConfigError("results.TOROIDAL_DIRECTION must be +1 or -1")
     available_key = f"{selection_key}: results.AVAILABLE_SURFACE_INDICES"
     available = schema.array(schema.index)(results.get("AVAILABLE_SURFACE_INDICES"), available_key)
     if len(set(available)) != len(available) or any(i >= nlines for i in available):

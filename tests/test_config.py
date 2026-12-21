@@ -56,7 +56,7 @@ def magnetic(workspace):
     result = resolve(workspace, "magnetic", MAGNETIC={"CURRENT_TOR": -0.712, "CONFIG_HEL": "reverse_helical"},
                      SAMPLING={"NPLANES": 360, "NLINES": 31},
                      INTEGRATION={"ATOL": 3e-9})
-    publish(result, {"DETECTED_LCFS_INDEX": 17, "AVAILABLE_SURFACE_INDICES": [0, 11, 17, 20, 30]})
+    publish(result, {"TOROIDAL_DIRECTION": -1, "DETECTED_LCFS_INDEX": 17, "AVAILABLE_SURFACE_INDICES": [0, 11, 17, 20, 30]})
     return result
 
 
@@ -83,12 +83,26 @@ def test_magnetic_defaults_and_no_writes(workspace, monkeypatch):
         4.097739488114457e-6, 1.5648635765167372e-4, 0.0,
     ]
     assert result.configuration["INTEGRATION"] == {
+        "MAX_STEP_RAD": math.tau / 5 / 3,
         "SOLVER": "LSODA", "ATOL": 1e-8, "RTOL": 2.49e-12,
         "NTHREADS": -1, "SPINS": 600, "DOUBLE_LINE": False,
     }
     assert result.configuration["SAMPLING"]["PHI_DEG"] == list(range(1, 361))
     assert result.configuration["SAMPLING"]["NLINES"] == 53
     assert snapshot(workspace) == before
+
+
+def test_step_limit_is_independent_of_output_planes(workspace):
+    config = resolve(workspace, "magnetic", SAMPLING={"NPLANES": 7}).configuration
+    assert config["INTEGRATION"]["MAX_STEP_RAD"] == math.tau / 5 / 3
+    override = resolve(workspace, "magnetic", INTEGRATION={"MAX_STEP_RAD": 0.03})
+    assert override.configuration["INTEGRATION"] == {**config["INTEGRATION"], "MAX_STEP_RAD": 0.03}
+
+
+@pytest.mark.parametrize("key,value", [("TRACE_BLOCK_SPINS", 8), ("TRACE_METHOD", "toroidal_angle")])
+def test_removed_tracing_keys_are_unknown(workspace, key, value):
+    with pytest.raises(ConfigError, match=f"Unknown key INTEGRATION.{key}"):
+        resolve(workspace, "magnetic", INTEGRATION={key: value})
 
 
 def snapshot(base):
@@ -118,6 +132,7 @@ def test_bad_json(tmp_path, contents, key):
     ("magnetic", "SAMPLING", "NPLANES", 0),
     ("magnetic", "SAMPLING", "NPLANES", 7.5),
     ("magnetic", "INTEGRATION", "ATOL", -1),
+    ("magnetic", "INTEGRATION", "MAX_STEP_RAD", 0),
     ("magnetic", "INTEGRATION", "RTOL", False),
     ("magnetic", "MAGNETIC", "ENABLE_ERRFIELD", 1),
     ("magnetic", "MAGNETIC", "CONFIG_TOR", "unknown"),
@@ -274,7 +289,7 @@ def test_flux_grid_conflicts(workspace, magnetic, sections, key):
 @pytest.mark.parametrize("target_count", [360, 721])
 def test_independent_interpolation_grid(workspace, target_count):
     magnetic = resolve(workspace, "magnetic", SAMPLING={"NPLANES": 180})
-    publish(magnetic, {"DETECTED_LCFS_INDEX": 17, "AVAILABLE_SURFACE_INDICES": [17]})
+    publish(magnetic, {"TOROIDAL_DIRECTION": 1, "DETECTED_LCFS_INDEX": 17, "AVAILABLE_SURFACE_INDICES": [17]})
     with pytest.raises(ConfigError, match="FLUX.NPHI"):
         resolve(workspace, "flux_profile", FLUX={"NPHI": 40})
     profile = resolve(workspace, "flux_profile", FLUX={"NPHI": 20}, INTERPOLATION={"NPHI": target_count})
@@ -452,7 +467,7 @@ def test_magnetic_siblings_share_one_basis(workspace, magnetic):
     before = snapshot(magnetic.paths.directory)
     sibling = resolve(workspace, "magnetic", ANALYSIS={**IDENTITY["magnetic"], "BFIELD": "IOTA4"},
                       MAGNETIC={"CURRENT_TOR": 0.51})
-    publish(sibling, {"DETECTED_LCFS_INDEX": 1, "AVAILABLE_SURFACE_INDICES": [1]})
+    publish(sibling, {"TOROIDAL_DIRECTION": 1, "DETECTED_LCFS_INDEX": 1, "AVAILABLE_SURFACE_INDICES": [1]})
     assert magnetic.paths.ancestors == sibling.paths.ancestors
     first, second = (cfg.configuration["MAGNETIC"] for cfg in (magnetic, sibling))
     assert first["FIELD_FILE_TOR"] == second["FIELD_FILE_TOR"]
@@ -487,6 +502,8 @@ def test_missing_parent_identifies_stage_path_and_command(workspace, profile, in
     (1, ["configuration", "ANALYSIS", "PROFILE"], "other", "ANALYSIS.PROFILE"),
     (1, ["configuration", "GEOMETRY", "RMAJOR_M"], 0.73, "HIDRA geometry"),
     (0, ["results", "AVAILABLE_SURFACE_INDICES"], [True], "SAMPLING.LAUNCH_SURFACE_INDEX.*AVAILABLE_SURFACE_INDICES"),
+    (0, ["results", "TOROIDAL_DIRECTION"], 0, "TOROIDAL_DIRECTION"),
+    (0, ["results", "TOROIDAL_DIRECTION"], True, "TOROIDAL_DIRECTION"),
     (0, ["results", "DETECTED_LCFS_INDEX"], 99, "DETECTED_LCFS_INDEX"),
     (0, ["configuration", "MAGNETIC", "FIELD_FILE_HEL"], "relative.npy", "MAGNETIC.FIELD_FILE_HEL"),
     (0, ["configuration", "GEOMETRY", "RMINOR_M"], -0.1, "GEOMETRY.RMINOR_M"),
@@ -505,6 +522,14 @@ def test_rejects_bad_ancestor(workspace, magnetic, profile, ancestor, keys, valu
     path.write_text(json.dumps(doc))
     with pytest.raises(ConfigError, match=match):
         resolve(workspace, "ion_transport")
+
+
+def test_missing_toroidal_direction_rejected(workspace, magnetic):
+    doc = json.loads(magnetic.paths.manifest.read_text())
+    del doc["results"]["TOROIDAL_DIRECTION"]
+    magnetic.paths.manifest.write_text(json.dumps(doc))
+    with pytest.raises(ConfigError, match="TOROIDAL_DIRECTION"):
+        resolve(workspace, "flux_profile")
 
 
 def test_required_parent_metadata_is_never_defaulted(workspace, magnetic):
@@ -536,7 +561,7 @@ def test_v2_examples_match_defaults_and_inherit_detected_lcfs(workspace):
         defaults = resolve(workspace, stage, ANALYSIS=inputs["ANALYSIS"])
         assert result.configuration == defaults.configuration
         if stage == "magnetic":
-            publish(result, {"DETECTED_LCFS_INDEX": 17, "AVAILABLE_SURFACE_INDICES": [17, 20]})
+            publish(result, {"TOROIDAL_DIRECTION": 1, "DETECTED_LCFS_INDEX": 17, "AVAILABLE_SURFACE_INDICES": [17, 20]})
         elif stage == "flux_profile":
             assert inputs["FLUX"]["LCFS_INDEX"] is None
             selected = result.configuration["FLUX"]["LCFS_INDEX"]

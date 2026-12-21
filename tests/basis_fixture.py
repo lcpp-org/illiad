@@ -48,7 +48,7 @@ def publish_circles(magnetic, double=False):
                 counts[:, i] = len(theta) - split
                 plane = np.concatenate((plane[:, :, split:], plane[:, :, :split][:, :, ::-1]), axis=2)
             np.save(plane_path(magnetic.paths.data, i), plane)
-        results = {"DETECTED_LCFS_INDEX": 0, "AVAILABLE_SURFACE_INDICES": [0, 1, 2, 3],
+        results = {"TOROIDAL_DIRECTION": 1, "DETECTED_LCFS_INDEX": 0, "AVAILABLE_SURFACE_INDICES": [0, 1, 2, 3],
                    "NPLANES": len(phi), "PHI_DEG_FILE": PHI_FILENAME}
         if double:
             np.save(magnetic.paths.data / FORWARD_COUNTS_FILENAME, counts)

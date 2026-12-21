@@ -61,7 +61,7 @@ def test_replot_keeps_saved_lcfs_after_basis_change(tmp_path, monkeypatch):
             np.save(resolved.paths.data / PHI_FILENAME, [360.])
             plane = np.array([[theta, np.full_like(theta, r)] for r in (0.15, radius)])
             np.save(plane_path(resolved.paths.data, 0), plane)
-            stage.mark_complete({"DETECTED_LCFS_INDEX": 1, "AVAILABLE_SURFACE_INDICES": [1]})
+            stage.mark_complete({"TOROIDAL_DIRECTION": 1, "DETECTED_LCFS_INDEX": 1, "AVAILABLE_SURFACE_INDICES": [1]})
         return resolved.paths
 
     original = save_magnetic("standard", 0.1)

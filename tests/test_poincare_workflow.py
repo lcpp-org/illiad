@@ -22,7 +22,7 @@ from illiad import manifest
 from illiad.config import resolve_config
 from illiad.manifest import ManifestError, read_manifest, start_stage
 from illiad.poincare_io import (
-    CONNECTION_LENGTHS_FILENAME, FORWARD_COUNTS_FILENAME, PHI_FILENAME,
+    TOROIDAL_TURNS_FILENAME, FORWARD_COUNTS_FILENAME, PHI_FILENAME,
     load_plane, load_plane_coordinates, plane_path,
 )
 from illiad.workflows import poincare as workflow
@@ -30,8 +30,8 @@ from illiad.workflows import poincare as workflow
 
 @pytest.fixture
 def magnetic_input(tmp_path):
-    # A clockwise toroidal field with a small vertical pitch. The two outer
-    # launches hit the wall within one spin and the two inner launches survive.
+    # A clockwise toroidal field with a small vertical pitch. Only the
+    # outermost launch hits the wall within one turn.
     angular_grid = 2 * np.pi * np.arange(1, 13) / (5 * 12)
     basis = np.empty((3, 4, 8, len(angular_grid)))
     basis[0] = -np.sin(angular_grid)
@@ -108,24 +108,25 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     manifest = read_manifest(paths)
     assert manifest["configuration"] == resolved._snapshot
     assert manifest["results"] == {
-        "DETECTED_LCFS_INDEX": 2, "AVAILABLE_SURFACE_INDICES": [2, 3],
+        "DETECTED_LCFS_INDEX": 1, "AVAILABLE_SURFACE_INDICES": [1, 2, 3],
         "NPLANES": 7, "PHI_DEG_FILE": PHI_FILENAME, "TRACE_WORKERS": 1, "OUTPUT_WORKERS": 1,
-        "CONNECTION_LENGTHS_FILE": CONNECTION_LENGTHS_FILENAME,
+        "TOROIDAL_TURNS_FILE": TOROIDAL_TURNS_FILENAME, "TOROIDAL_DIRECTION": 1,
     }
     angles = load_plane_coordinates(paths.data)
     np.testing.assert_array_equal(angles, [360 * i / 7 for i in range(1, 8)])
     assert len(list(paths.data.iterdir())) == 9
-    lengths = np.load(paths.data / CONNECTION_LENGTHS_FILENAME)
-    assert lengths.shape == (4,) and np.all(np.isfinite(lengths) & (lengths > 0))
+    turns = np.load(paths.data / TOROIDAL_TURNS_FILENAME)
+    assert turns.shape == (4,) and 0 < turns[0] < 1
+    np.testing.assert_array_equal(turns[1:], [1., 1., 1.])
     for index in range(len(angles)):
         plane = load_plane(paths.data, index, mmap_mode="r")
         assert isinstance(plane, np.memmap)
         assert plane.shape[:2] == (4, 2)
-        assert np.all(np.isfinite(plane[2:, :, 0]))
+        assert np.all(np.isfinite(plane[1:, :, 0]))
         assert np.array_equal(np.isfinite(plane[:, 0]), np.isfinite(plane[:, 1]))
         assert (paths.plots / "poincare" / f"poincare_{index:04d}.png").read_bytes().startswith(b"\x89PNG")
-    assert (paths.plots / "connectLengths.png").is_file()
-    assert {p.name for p in paths.plots.iterdir()} == {"connectLengths.png", "poincare"}
+    assert (paths.plots / "toroidalTurns.png").is_file()
+    assert {p.name for p in paths.plots.iterdir()} == {"toroidalTurns.png", "poincare"}
     log = (paths.logs / "poincare.log").read_text()
     for entry in (
         "Magnetic analysis: torus", "Preflight: ", f"Input {magnetic_input}", f"Stage {paths.directory}",
@@ -135,9 +136,9 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
         "Error field enabled: False", "major radius 0.72 m, minor radius 0.19 m",
         "periodicity (r, theta, phi) [0, 1, 5]", "Launch radii: 0.18 to 0.08 m, step -0.0333333 m",
         "theta 180.0 deg, phi 9", "Solver: LSODA, rtol 1e-07, atol 1e-08",
-        "Toroidal spins: 1, output planes: 7", "Completed integrations: 4 of 4",
-        "Wall-terminated integrations: 2", "Surfaces meeting the full-integration criterion: 2",
-        "Surfaces short of full integration: 2", "Detected LCFS index: 2", "Wrote 7 planes",
+        "Toroidal turns per direction: 1", "Output planes: 7", "Completed integrations: 4 of 4",
+        "Wall-terminated integrations: 1", "Surfaces meeting the full-integration criterion: 3",
+        "Surfaces short of full integration: 1", "Detected LCFS index: 1", "Wrote 7 planes",
         f"Data: {paths.data}", f"Plots: {paths.plots}", "Integration time: ",
     ):
         assert entry in log
@@ -150,7 +151,7 @@ def test_installed_command_and_flux_handoff(magnetic_input, tmp_path):
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps({"ANALYSIS": {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "torus", "PROFILE": "core", "OUTPUT_ROOT": "runs"},
                                    "FLUX": {"PRODUCT": "reconstruction", "NPHI": 1}}))
-    assert resolve_config(profile, "flux_profile", tmp_path).configuration["FLUX"]["LCFS_INDEX"] == 2
+    assert resolve_config(profile, "flux_profile", tmp_path).configuration["FLUX"]["LCFS_INDEX"] == 1
 
     original = snapshot(paths.directory)
     rejected = cli(tmp_path, magnetic_input.name)
@@ -208,8 +209,8 @@ def test_null_field_fails_the_installed_run(magnetic_input, tmp_path):
     np.save(tmp_path / "runs/HIDRA/standard/data/tor.npy", np.zeros((3, 4, 8, 12)))
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
     run = cli(tmp_path, magnetic_input.name)
-    assert run.returncode != 0 and "Field-line integration failed" in run.stderr
-    assert_incomplete(resolved.paths)
+    assert run.returncode != 0 and "B_phi" in run.stderr
+    assert not resolved.paths.directory.exists()
 
 
 def test_parallel_tracing_workers_map_the_field_without_torch(magnetic_input, tmp_path):
@@ -226,9 +227,9 @@ def test_parallel_tracing_workers_map_the_field_without_torch(magnetic_input, tm
         class AuditedPoincare(poincare.Poincare):
             def trace_line(self, *args, **kwargs):
                 assert os.getpid() != self.parent_pid
-                for component, reference in zip((self.field.Bx, self.field.By, self.field.Bz),
+                for component, reference in zip((self.field.fr, self.field.fz),
                                                 self.components, strict=True):
-                    assert isinstance(component, np.memmap)
+                    assert type(component) is np.ndarray and isinstance(component.base, np.memmap)
                     assert not component.flags.writeable
                     assert component.tobytes() == reference
                 trace = super().trace_line(*args, **kwargs)
@@ -241,7 +242,7 @@ def test_parallel_tracing_workers_map_the_field_without_torch(magnetic_input, tm
             assert 'torch' not in sys.modules
             tracer = AuditedPoincare(field, workers=2)
             tracer.parent_pid = os.getpid()
-            tracer.components = [a.tobytes() for a in (field.Bx, field.By, field.Bz)]
+            tracer.components = [a.tobytes() for a in (tracer.field.fr, tracer.field.fz)]
             seeds = poincare.launch_seeds(resolved.configuration['SAMPLING'])
             assert len(list(tracer.trace_lines(seeds, 1, 7))) == len(seeds)
         """))
@@ -257,17 +258,18 @@ def test_mapped_traces_match_serial_after_field_change(magnetic_input, tmp_path,
     field = workflow.load_field(resolved.configuration)
     seeds = workflow.launch_seeds(resolved.configuration["SAMPLING"])
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    serial = workflow.Poincare(field, solver="RK45", workers=1)
-    parallel = workflow.Poincare(field, solver="RK45", workers=2)
     previous = None
-    for double_line, error in ((False, 0.0), (True, -0.008)):
+    # Both pitches reach the wall from the outer seed within one turn.
+    for double_line, error in ((False, 0.0), (True, -0.003)):
         field.setErrorField([0, 0, error])
+        serial = workflow.Poincare(field, solver="RK45", workers=1)
+        parallel = workflow.Poincare(field, solver="RK45", workers=2)
 
         def trace(tracer):
             directions = []
 
             def record(line):
-                directions.append((line.length, line.reached_endpoint, line.wall_xyz, tuple(line.crossings)))
+                directions.append((line.toroidal_turns, line.reached_endpoint, line.wall_xyz, tuple(line.crossings)))
 
             result = tracer.run(seeds, 1, 7, double_line=double_line, on_trace=record)
             assert not list(tmp_path.glob("illiad-poincare-*"))
@@ -283,7 +285,7 @@ def test_mapped_traces_match_serial_after_field_change(magnetic_input, tmp_path,
                 np.testing.assert_array_equal(hits, ref_hits, strict=True)
         assert result.available_surface_indices == reference.available_surface_indices
         assert result.detected_lcfs_index == reference.detected_lcfs_index
-        np.testing.assert_array_equal(result.connection_lengths, reference.connection_lengths, strict=True)
+        np.testing.assert_array_equal(result.toroidal_turns, reference.toroidal_turns, strict=True)
         if double_line:
             np.testing.assert_array_equal(result.forward_counts, reference.forward_counts, strict=True)
         else:
@@ -296,8 +298,8 @@ def test_mapped_traces_match_serial_after_field_change(magnetic_input, tmp_path,
         previous = directions[0][0]
 
 
-@pytest.mark.parametrize("worker_failure", [True, False])
-def test_mapped_field_cleanup_after_trace_failure(magnetic_input, tmp_path, monkeypatch, worker_failure):
+@pytest.mark.parametrize("failure", ["worker", "callback", "interrupt"])
+def test_mapped_field_cleanup_after_trace_failure(magnetic_input, tmp_path, monkeypatch, failure):
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
     field = workflow.load_field(resolved.configuration)
     seeds = workflow.launch_seeds(resolved.configuration["SAMPLING"])
@@ -305,11 +307,17 @@ def test_mapped_field_cleanup_after_trace_failure(magnetic_input, tmp_path, monk
 
     def fail_in_caller(line):
         assert len(list(tmp_path.glob("illiad-poincare-*"))) == 1
+        if failure == "interrupt":
+            raise KeyboardInterrupt("interrupted")
         raise ValueError("progress callback failed")
 
-    solver, error = ("invalid", "method") if worker_failure else ("RK45", "progress callback failed")
+    solver, error, message = {
+        "worker": ("invalid", ValueError, "method"),
+        "callback": ("RK45", ValueError, "progress callback failed"),
+        "interrupt": ("RK45", KeyboardInterrupt, "interrupted"),
+    }[failure]
     tracer = workflow.Poincare(field, solver=solver, workers=2)
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(error, match=message):
         tracer.run(seeds, 1, 7, on_trace=fail_in_caller)
     assert not list(tmp_path.glob("illiad-poincare-*"))
 
@@ -352,8 +360,8 @@ def test_bidirectional_terminal_progress(magnetic_input, tmp_path, monkeypatch, 
     assert "Tracing:" not in output.out
     log = (resolved.paths.logs / "poincare.log").read_text()
     assert "Completed integrations: 8 of 8" in log
-    assert "Wall-terminated integrations: 4" in log
-    assert "Surfaces short of full integration: 2" in log
+    assert "Wall-terminated integrations: 2" in log
+    assert "Surfaces short of full integration: 1" in log
 
 
 def test_trace_bar_formats_active_traces_and_throttles_refresh(monkeypatch, capsys):
@@ -424,7 +432,7 @@ def test_failed_manifest_publication_is_logged(magnetic_input, tmp_path, monkeyp
 
 
 def test_all_wall_terminations_prevent_completion(magnetic_input, tmp_path):
-    basis = np.zeros((3, 4, 8, 12))
+    basis = np.load(tmp_path / "runs/HIDRA/standard/data/tor.npy")
     basis[2] = 1.0
     np.save(tmp_path / "runs/HIDRA/standard/data/tor.npy", basis)
     resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
@@ -446,7 +454,7 @@ def test_output_process_failure_cannot_reuse_archived_plane(magnetic_input, tmp_
     assert success.returncode == 0, success.stderr
     assert "Output workers: 2" in success.stdout
     assert {p.relative_to(paths.plots).as_posix() for p in paths.plots.rglob("*.png")} == {
-        "connectLengths.png", "poincare/poincare_0000.png", "poincare/poincare_0001.png",
+        "toroidalTurns.png", "poincare/poincare_0000.png", "poincare/poincare_0001.png",
     }
     before = snapshot(paths.directory)
 
@@ -491,3 +499,108 @@ def test_sol_boundary_reads_only_the_selected_indexed_plane(tmp_path):
     np.testing.assert_allclose(np.linalg.norm(boundary, axis=1), 0.04, atol=2e-6)
     with pytest.raises(ValueError, match="120.0 degrees"):
         load_lcfs_boundary(tmp_path, 120.0, 1)
+
+
+def test_null_field_rejected_before_stage_creation(magnetic_input, tmp_path):
+    cfg = json.loads(magnetic_input.read_text())
+    cfg["MAGNETIC"]["CURRENT_TOR"] = 0.
+    magnetic_input.write_text(json.dumps(cfg))
+    resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
+    with pytest.raises(ValueError, match="B_phi"):
+        illiad.poincare(resolved)
+    assert not resolved.paths.directory.exists()
+
+
+def test_products_and_wall_termination(magnetic_input, tmp_path, monkeypatch):
+    cfg = json.loads(magnetic_input.read_text())
+    cfg["INTEGRATION"].update(DOUBLE_LINE=True, MAX_STEP_RAD=0.2)
+    magnetic_input.write_text(json.dumps(cfg))
+    resolved = resolve_config(magnetic_input, "magnetic", tmp_path)
+    paths = resolved.paths
+    save = workflow.save_figure
+
+    def check_figure(figure, path):
+        if path.name == "toroidalTurns.png":
+            assert figure.axes[0].get_ylabel() == "Toroidal turns"
+            assert "Toroidal turns" in figure.axes[0].get_title()
+        save(figure, path)
+
+    monkeypatch.setattr(workflow, "save_figure", check_figure)
+    results = illiad.poincare(resolved)
+    document = read_manifest(paths)
+    assert document["configuration"] == resolved._snapshot
+    assert document["results"] == results
+    assert results["DETECTED_LCFS_INDEX"] == 1 and results["AVAILABLE_SURFACE_INDICES"] == [1, 2, 3]
+    assert results["TOROIDAL_DIRECTION"] == 1
+    assert results["TOROIDAL_TURNS_FILE"] == "toroidal_turns.npy"
+    assert {p.name for p in paths.plots.iterdir()} == {"toroidalTurns.png", "poincare"}
+    turns = np.load(paths.data / results["TOROIDAL_TURNS_FILE"])
+    assert turns.dtype == np.float64 and 0 < turns[0] < 2
+    np.testing.assert_array_equal(turns[1:], [2., 2., 2.])
+    counts = np.load(paths.data / results["FORWARD_COUNTS_FILE"])
+    np.testing.assert_array_equal(counts[1:], np.ones((3, 7), dtype=np.int64))
+    for i, phi in enumerate(load_plane_coordinates(paths.data)):
+        assert phi == 360 * (i + 1) / 7
+        plane = load_plane(paths.data, i)
+        assert plane.shape == (4, 2, 2)
+        z = plane[:, 1] * np.sin(plane[:, 0])
+        np.testing.assert_array_equal(np.sum(z > 0., axis=1), counts[:, i])
+        assert np.all(z[1:, 1] < 0.)
+    log = (paths.logs / "poincare.log").read_text()
+    for entry in ("Toroidal turns per direction: 1",
+                  "Maximum step (rad): 0.2", "minimum nodal |B_phi|:", "Wall-terminated integrations: 2",
+                  "Integration time:"):
+        assert entry in log
+
+
+def test_cli_to_flux_reconstruction(tmp_path, monkeypatch):
+    from illiad.mesh import Mesh
+
+    # d(R-R0)/dphi = -iota Z, dZ/dphi = iota (R-R0) at nodes.
+    # A small rotation per turn supplies closed contours for the flux fitter.
+    rho = np.linspace(0., 0.19, 20)[:, None, None]
+    theta = 2*np.pi * np.arange(1, 33)[None, :, None] / 32
+    phi = 2*np.pi * np.arange(1, 9) / 40
+    x, z = rho * np.cos(theta), rho * np.sin(theta)
+    br, bp = -0.12*z, 0.72 + x
+    basis = np.empty((3, 20, 32, 8))
+    basis[0] = br * np.cos(phi) - bp * np.sin(phi)
+    basis[1] = -br * np.sin(phi) - bp * np.cos(phi)
+    basis[2] = 0.12*x
+    publish_basis(tmp_path / "output", basis, np.zeros_like(basis))
+    analysis = {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "circles"}
+    path = tmp_path / "magnetic.json"
+    path.write_text(json.dumps({
+        "ANALYSIS": analysis, "MAGNETIC": {"ENABLE_ERRFIELD": False},
+        "SAMPLING": {"IC_PHI_DEG": 360., "NLINES": 4, "NPLANES": 2, "END_RADIUS": 0.},
+        "INTEGRATION": {"SPINS": 10, "DOUBLE_LINE": True, "NTHREADS": 1},
+    }))
+    run = cli(tmp_path, path.name)
+    assert run.returncode == 0, run.stderr
+    magnetic = resolve_config(path, "magnetic", tmp_path)
+    step = 2*np.pi/5/8
+    assert read_manifest(magnetic.paths)["configuration"]["INTEGRATION"]["MAX_STEP_RAD"] == step
+    assert f"Maximum step (rad): {step}" in (magnetic.paths.logs / "poincare.log").read_text()
+    # Flux integration still needs Cartesian components at polar quadrature
+    # points. Inferring a second direction from the launch XYZ is unsafe.
+    interpolate = Mesh.interpField
+
+    def quadrature_only(self, point, Cart=True):
+        assert not Cart
+        return interpolate(self, point, Cart=False)
+
+    monkeypatch.setattr(Mesh, "interpField", quadrature_only)
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps({
+        "ANALYSIS": {**analysis, "PROFILE": "core"},
+        "FLUX": {"PRODUCT": "reconstruction", "NPHI": 2, "FOURIER_MODES": 4, "NTHETA": 24,
+                 "MAX_SUBSETS": 1, "STRAIGHT_ANGLE": True, "PLOT_STRAIGHT_ANGLE": False},
+    }))
+    resolved = resolve_config(profile, "flux_profile", tmp_path)
+    results = illiad.flux_profile(resolved)
+    assert "STRAIGHT_ANGLE_DIAGNOSTICS_FILE" in results
+    assert results["SELECTED_LCFS_INDEX"] == 1
+    psi = np.load(resolved.paths.data / results["NORMALIZED_FLUX_FILE"])
+    np.testing.assert_array_equal(psi[1], [1., 1.])
+    # Half the radius gives a quarter of the flux. Allow coarse mesh and fit error.
+    np.testing.assert_allclose(psi[2], 0.25, atol=0.02, rtol=0)

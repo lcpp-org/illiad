@@ -316,17 +316,30 @@ def poincare_figure(radtheta_pts, phi_deg, minor_radius):
     return fig
 
 
-@mpl.rc_context(SCIENTIFIC_STYLE)
-def connection_length_figure(radii, lengths, detected, launch_phi_deg):
-    """Mark the detected LCFS on the connection-length diagnostic."""
+def _launch_profile(radii, values, detected):
     fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
-    ax.plot(radii, lengths, "-o", color=BLUE)
-    ax.plot(radii[detected], lengths[detected], "^", color=ORANGE, markersize=7,
+    ax.plot(radii, values, "-o", color=BLUE)
+    ax.plot(radii[detected], values[detected], "^", color=ORANGE, markersize=7,
             label=f"Detected LCFS index {detected}")
-    ax.set(title=f"Connection lengths · launch φ {launch_phi_deg:g}°",
-           xlabel="Launch minor radius [m]", ylabel="Connection length [m]", yscale="log")
+    ax.set_xlabel("Launch minor radius [m]")
     ax.grid(True, which="both")
     ax.legend()
+    return fig, ax
+
+
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def toroidal_turns_figure(radii, turns, detected, launch_phi_deg):
+    """Mark the detected LCFS on the Poincaré turn totals."""
+    fig, ax = _launch_profile(radii, turns, detected)
+    ax.set(title=f"Toroidal turns · launch φ {launch_phi_deg:g}°", ylabel="Toroidal turns")
+    return fig
+
+
+@mpl.rc_context(SCIENTIFIC_STYLE)
+def connection_length_figure(radii, lengths, detected, launch_phi_deg):
+    """Plot a supplied physical connection-length profile in metres."""
+    fig, ax = _launch_profile(radii, lengths, detected)
+    ax.set(title=f"Connection lengths · launch φ {launch_phi_deg:g}°", ylabel="Connection length [m]", yscale="log")
     return fig
 
 

@@ -340,17 +340,24 @@ Copy the example before changing run-specific values.
 illiad poincare input_files/v2_poincare.example.json
 ```
 
-The v2 command writes indexed NumPy planes, plots, a log and a manifest to
+The tracer follows the field for exactly `SPINS` toroidal revolutions or
+until it reaches the vessel. Set `DOUBLE_LINE=true` to trace the same limit
+in reverse as well. Geometric φ increases clockwise when viewed from above.
+The toroidal field must keep one sign and stay away from zero. The solver
+interpolates precomputed angular derivatives trilinearly. Its maximum step
+defaults to one magnetic mesh interval in φ, independent of `NPLANES`.
+Set `INTEGRATION.MAX_STEP_RAD` to override it in radians.
+
+The command writes indexed NumPy planes, plots, a log and a manifest to
 `output/<MACHINE>/<BASIS>/magnetic/<BFIELD>/` by default. The manifest records the available
 launch surfaces and detected LCFS. See the
 [magnetic stage contract](docs/IO_ARCHITECTURE.md#running-and-reading-a-magnetic-stage).
 
 Parallel CPU tracing uses Python's `spawn` start method. In Python scripts,
-call the parallel workflow under an `if __name__ == "__main__":` guard and
-define any custom field or event objects in importable modules. Use one worker
-for interactive sessions. Parallel tracing writes one temporary copy of the
-assembled field to the system temporary directory (`TMPDIR` can override it
-on Linux).
+call the parallel workflow under an `if __name__ == "__main__":` guard.
+Use one worker for interactive sessions. Workers share read-only mappings
+of the two derivative arrays in the system temporary directory (`TMPDIR`
+can override it on Linux).
 
 Set operating currents in kA and choose each coil's unsigned gain and polarity
 independently. The vertical basis is optional at zero vertical current.
@@ -488,8 +495,10 @@ Automated static figures use Matplotlib PNG output and run headlessly with
 to build figures from numerical products and export PNG, PDF or SVG with
 `Figure.savefig`. Custom Matplotlib figures can import the
 [historical UIUC palette and colormap](docs/PUBLIC_API.md#uiuc-colors-for-matplotlib).
-New magnetic runs save the plotted field-line lengths in
-`data/connection_lengths.npy`, in metres and launch-surface order.
+The magnetic stage saves `data/toroidal_turns.npy` in launch order and marks
+the detected LCFS in `plots/toroidalTurns.png`. Turns include partial turns
+at the wall and sum both directions for double lines.
+See the [magnetic stage settings](docs/IO_ARCHITECTURE.md#magnetic-analysis).
 Transport publishes under `transport/<RUN>/` inside the profile stage.
 Read the completed manifest for effective settings, impact counts and product
 filenames. Use `--rerun` to archive and replace an existing leaf stage.

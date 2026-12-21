@@ -14,9 +14,11 @@ from .._plot_style import save_figure
 from ..config import ResolvedConfig, resolve_config
 from ..manifest import start_stage
 from ..mesh import load_field
-from ..plotting import connection_length_figure, poincare_figure
+from ..plotting import poincare_figure, toroidal_turns_figure
 from ..poincare_solver import Poincare, launch_seeds, pack_plane
-from ..poincare_io import CONNECTION_LENGTHS_FILENAME, FORWARD_COUNTS_FILENAME, PHI_FILENAME, plane_path
+from ..poincare_io import (
+    FORWARD_COUNTS_FILENAME, PHI_FILENAME, TOROIDAL_TURNS_FILENAME, plane_path,
+)
 from ..stages import StageType
 from ._logging import stage_log, status
 
@@ -42,10 +44,9 @@ def _write_products(paths, result, field, radii, launch_phi_deg, phi_deg, output
         with ProcessPoolExecutor(max_workers=output_workers) as pool:
             list(pool.map(write, indices, phi_deg, planes))
     np.save(paths.data / PHI_FILENAME, phi_deg, allow_pickle=False)
-    np.save(paths.data / CONNECTION_LENGTHS_FILENAME, result.connection_lengths, allow_pickle=False)
-    figure = connection_length_figure(radii, result.connection_lengths,
-                                      result.detected_lcfs_index, launch_phi_deg)
-    save_figure(figure, paths.plots / "connectLengths.png")
+    np.save(paths.data / TOROIDAL_TURNS_FILENAME, result.toroidal_turns, allow_pickle=False)
+    figure = toroidal_turns_figure(radii, result.toroidal_turns, result.detected_lcfs_index, launch_phi_deg)
+    save_figure(figure, paths.plots / "toroidalTurns.png")
 
 
 def _log_settings(log, config, radii):
@@ -67,7 +68,9 @@ def _log_settings(log, config, radii):
              f"Launch radii: {radii[0]} to {radii[-1]} m, step {radii[1] - radii[0]:g} m\n"
              f"Launch angles: theta {sampling['IC_THETA_DEG']} deg, phi {sampling['IC_PHI_DEG']} deg\n"
              f"Solver: {integration['SOLVER']}, rtol {integration['RTOL']}, atol {integration['ATOL']}\n"
-             f"Toroidal spins: {integration['SPINS']}, output planes: {sampling['NPLANES']}")
+             f"Maximum step (rad): {integration['MAX_STEP_RAD']}\n"
+             f"Toroidal turns per direction: {integration['SPINS']} (stop at vessel wall)\n"
+             f"Output planes: {sampling['NPLANES']}")
 
 
 class _TraceBar(tqdm):
@@ -131,14 +134,14 @@ def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) 
         raise ValueError("run_poincare requires a magnetic-stage configuration")
     started = perf_counter()
     config = resolved.configuration
-    field = load_field(config)
     sampling = config["SAMPLING"]
     integration = config["INTEGRATION"]
     phi_deg = np.asarray(sampling["PHI_DEG"])
     seeds = launch_seeds(sampling)
     radii = seeds[:, 0]
-    tracer = Poincare(field, solver=integration["SOLVER"], rtol=integration["RTOL"],
-                      atol=integration["ATOL"], workers=integration["NTHREADS"])
+    tracer = Poincare(load_field(config), solver=integration["SOLVER"], rtol=integration["RTOL"],
+                      atol=integration["ATOL"], workers=integration["NTHREADS"],
+                      max_step_rad=integration["MAX_STEP_RAD"])
     double = integration["DOUBLE_LINE"]
     total = len(seeds) * (2 if double else 1)
     trace_workers = min(tracer.workers, total)
@@ -150,6 +153,8 @@ def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) 
         log = logs.enter_context(stage_log(resolved, "poincare"))
         log.info("Magnetic analysis: %s\nPreflight: %.3f s", paths.bfield, perf_counter() - started)
         _log_settings(log, config, radii)
+        log.info("Trilinear nodal derivatives, minimum nodal |B_phi|: %g T, toroidal direction: %+d",
+                 tracer.field.min_nodal_bphi, tracer.field.sign)
         directions = "forward and reverse" if double else "forward only"
         status(log, f"{paths.bfield}: tracing {len(seeds)} launch surfaces ({directions}). "
                f"Solver workers: {trace_workers}.")
@@ -158,14 +163,15 @@ def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) 
         log.info("Surfaces meeting the full-integration criterion: %d\nSurfaces short of full integration: %d\n"
                  "Detected LCFS index: %d", full, len(seeds) - full, result.detected_lcfs_index)
         status(log, f"Writing {len(phi_deg)} planes and generating figures. Output workers: {output_workers}.")
-        _write_products(paths, result, field, radii, sampling["IC_PHI_DEG"], phi_deg, output_workers)
+        _write_products(paths, result, tracer.field, radii, sampling["IC_PHI_DEG"], phi_deg, output_workers)
         log.info("Wrote %d planes.\nData: %s\nPlots: %s", len(phi_deg), paths.data, paths.plots)
         results = {
             "DETECTED_LCFS_INDEX": result.detected_lcfs_index,
             "AVAILABLE_SURFACE_INDICES": result.available_surface_indices,
             "NPLANES": len(phi_deg),
             "PHI_DEG_FILE": PHI_FILENAME,
-            "CONNECTION_LENGTHS_FILE": CONNECTION_LENGTHS_FILENAME,
+            "TOROIDAL_TURNS_FILE": TOROIDAL_TURNS_FILENAME,
+            "TOROIDAL_DIRECTION": tracer.field.sign,
             "TRACE_WORKERS": trace_workers,
             "OUTPUT_WORKERS": output_workers,
         }

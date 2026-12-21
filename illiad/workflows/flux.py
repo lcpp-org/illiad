@@ -94,8 +94,7 @@ def _crossing_info(parent, magnetic, result, source):
     return lookup
 
 
-def _plane_inputs(config, parent):
-    document = read_manifest(parent)
+def _plane_inputs(config, parent, document):
     magnetic = document["configuration"]
     result = document["results"]
     sampling = magnetic["SAMPLING"]
@@ -152,12 +151,14 @@ def _external_scalar(gradient, paths, shape):
     return np.asarray(scalar, dtype=np.float64)
 
 
-def _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info, *, sampling=None):
+def _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info, *,
+                 sampling, toroidal_direction):
     phi = source[indices]
     params = {**settings, "PHI_DEG": phi}
     calc = FluxCalculator(field, params, logger=log, crossing_info=crossing_info)
-    angle_output = (StraightAngleOutput(paths, calc, settings, sampling, len(source))
-                    if settings.get("STRAIGHT_ANGLE") or settings.get("PLOT_STRAIGHT_ANGLE") else None)
+    angle_output = (StraightAngleOutput(paths, calc, settings, sampling, len(source),
+                                        toroidal_direction=toroidal_direction)
+                    if settings["STRAIGHT_ANGLE"] else None)
     with _plane_progress(log, "Reconstructing flux", len(indices)) as advance:
         calc.process_all_phi_angles((read_plane(i) for i in indices),
                                     plot_dir=paths.plots / "reconstruction", on_plane=advance,
@@ -247,7 +248,9 @@ def run_flux_profile(resolved: str | Path | ResolvedConfig, *, rerun: bool = Fal
     snapshot = resolved._snapshot
     parent = paths.ancestors[-1]
     print(f"Loading Poincaré planes from {parent.data}", flush=True)
-    source, indices, read_plane, lcfs_indices, crossing_info = _plane_inputs(snapshot, parent)
+    document = read_manifest(parent)
+    source, indices, read_plane, lcfs_indices, crossing_info = _plane_inputs(snapshot, parent, document)
+    settings = config["FLUX"]
     field = load_field(config)
     fields = config["FLUX"]["PRODUCT"] == "fields"
     scalar = None
@@ -264,11 +267,9 @@ def run_flux_profile(resolved: str | Path | ResolvedConfig, *, rerun: bool = Fal
             if section in config:
                 log.info("%s %s", section, {k: v for k, v in config[section].items() if k != "PHI_DEG"})
         log.info("Mesh: %d radial and %d poloidal nodes", field.nr, field.ntheta)
-        settings = config["FLUX"]
-        sampling = (read_manifest(parent)["configuration"]["SAMPLING"]
-                    if settings["STRAIGHT_ANGLE"] else None)
         calc, results = _reconstruct(paths, settings, field, source, indices, read_plane, log, crossing_info,
-                                     sampling=sampling)
+                                     sampling=document["configuration"]["SAMPLING"],
+                                     toroidal_direction=document["results"]["TOROIDAL_DIRECTION"])
         if fields:
             _fields(paths, config, field, source, read_plane, lcfs_indices, calc, scalar, results, log)
         log.info("Products in %s: %s\nFigures in %s", paths.data, results, paths.plots)

@@ -40,7 +40,7 @@ def magnetic(tmp_path):
         for i in range(4):
             radii = np.array([0.15, 0.10 + i*0.002, 0.045, 0.0])[:, None] * np.ones_like(theta)
             np.save(plane_path(cfg.paths.data, i), np.stack((np.broadcast_to(theta, radii.shape), radii), axis=1))
-        run.mark_complete({"DETECTED_LCFS_INDEX": 0, "AVAILABLE_SURFACE_INDICES": [0, 1, 2, 3],
+        run.mark_complete({"TOROIDAL_DIRECTION": 1, "DETECTED_LCFS_INDEX": 0, "AVAILABLE_SURFACE_INDICES": [0, 1, 2, 3],
                            "NPLANES": 4, "PHI_DEG_FILE": PHI_FILENAME})
     return cfg.paths
 

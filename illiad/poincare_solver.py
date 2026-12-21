@@ -1,8 +1,9 @@
 """Numerical field-line tracing, toroidal crossings and inner-LCFS detection."""
 
+import math
 import os
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import closing
 from copy import copy
 from dataclasses import dataclass
 from functools import partial
@@ -14,23 +15,25 @@ import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.optimize import brentq
 
-from .mesh import Mesh
-from .particle import FieldLine
-from .utilities.coordtrans import RTP_to_XYZ_many, XYZ_to_RTP_many, vessel_boundary_event
+from ._poincare_angle import AngleField
+from .utilities.coordtrans import RTP_to_XYZ_many, XYZ_to_RTP_many
 
 
+_BLOCK_TURNS = 8
 _worker_solve = None
 
 
-def _init_trace_worker(tracer, component_paths, nplanes, events):
+def _init_trace_worker(tracer, component_paths, spins, nplanes):
     global _worker_solve
     for component, path in component_paths.items():
-        setattr(tracer.field, component, np.load(path, mmap_mode="r", allow_pickle=False))
-    _worker_solve = partial(tracer.trace_line, nplanes=nplanes, events=events)
+        array = np.load(path, mmap_mode="r", allow_pickle=False)
+        # A read-only ndarray view avoids memmap dispatch at each scalar corner read.
+        setattr(tracer.field, component, np.asarray(array))
+    _worker_solve = partial(tracer.trace_line, spins=spins, nplanes=nplanes)
 
 
 def _trace_in_worker(line):
-    return _worker_solve(line)
+    return _worker_solve(*line)
 
 
 def _phi_from_xyz(points_xyz):
@@ -45,107 +48,30 @@ def launch_seeds(sampling):
                             np.full_like(radii, np.deg2rad(sampling["IC_PHI_DEG"]))))
 
 
+def _angular_grid(phi, nplanes):
+    """Snap only roundoff from the XYZ round trip and grid division."""
+    grid = phi / (2*np.pi / nplanes)
+    nearest = np.rint(grid)
+    return np.where(np.abs(grid - nearest) <= 4*np.finfo(float).eps*nplanes, nearest, grid)
+
+
 def launch_grid_positions(seeds_rtp, major_radius, nplanes):
     """Toroidal launch positions in units of the Poincaré grid spacing."""
-    # Use the same XYZ round trip and grid arithmetic as the crossing detector.
-    # Even on a nominal launch plane, roundoff can put the seed to one side.
-    return _phi_from_xyz(RTP_to_XYZ_many(seeds_rtp, major_radius)) / (2*np.pi / nplanes)
+    # Match trace_line even when the XYZ round trip lands just beside a plane.
+    phi = _phi_from_xyz(RTP_to_XYZ_many(seeds_rtp, major_radius))
+    return _angular_grid(phi, nplanes)
 
 
 def omitted_seed_planes(seeds_rtp, major_radius, nplanes):
-    """Plane whose t=0 crossing is excluded by _crossing_ids, or -1 for an off-plane seed."""
+    """Plane whose t=0 crossing is excluded, or -1 for an off-plane seed."""
     position = launch_grid_positions(seeds_rtp, major_radius, nplanes)
     index = position.astype(int)
     return np.where(position == index, (index - 1) % nplanes, -1)
 
 
-def _unwrap_phi_local(phi_wrapped, phi_ref_wrapped, phi_ref_unwrapped):
-    delta = np.arctan2(
-        np.sin(phi_wrapped - phi_ref_wrapped),
-        np.cos(phi_wrapped - phi_ref_wrapped),
-    )
-    return phi_ref_unwrapped + delta
-
-
-def _crossing_ids(phi0, phi1, plane_spacing):
-    if phi1 > phi0:
-        first_cross = int(np.floor(phi0 / plane_spacing)) + 1
-        last_cross = int(np.floor(phi1 / plane_spacing))
-        if last_cross < first_cross:
-            return ()
-        return range(first_cross, last_cross + 1)
-
-    first_cross = int(np.ceil(phi0 / plane_spacing)) - 1
-    last_cross = int(np.ceil(phi1 / plane_spacing))
-    if first_cross < last_cross:
-        return ()
-    return range(first_cross, last_cross - 1, -1)
-
-
-def _extract_plane_crossings(solution, t_values, xyz_values, nplanes):
-    if solution is None or nplanes == 0 or t_values.size < 2:
-        return [np.empty((0, 3), dtype=np.float64) for _ in range(nplanes)]
-
-    plane_spacing = (2.0 * np.pi) / nplanes
-    plane_hits = [[] for _ in range(nplanes)]
-    wrapped_phi = _phi_from_xyz(xyz_values)
-    unwrapped_phi = np.unwrap(wrapped_phi)
-
-    def solve_segment_crossings(t0, t1, xyz0, xyz1, phi0_wrapped, phi1_wrapped, phi0_unwrapped, phi1_unwrapped):
-        delta_phi = phi1_unwrapped - phi0_unwrapped
-        if delta_phi == 0.0:
-            return
-
-        if abs(delta_phi) > (np.pi / 2.0):
-            tm = 0.5 * (t0 + t1)
-            xyz_mid = np.asarray(solution(tm), dtype=np.float64)
-            phi_mid_wrapped = float(_phi_from_xyz(xyz_mid))
-            phi_mid_unwrapped = _unwrap_phi_local(phi_mid_wrapped, phi0_wrapped, phi0_unwrapped)
-            solve_segment_crossings(t0, tm, xyz0, xyz_mid, phi0_wrapped, phi_mid_wrapped, phi0_unwrapped, phi_mid_unwrapped)
-            solve_segment_crossings(tm, t1, xyz_mid, xyz1, phi_mid_wrapped, phi1_wrapped, phi_mid_unwrapped, phi1_unwrapped)
-            return
-
-        for cross_id in _crossing_ids(phi0_unwrapped, phi1_unwrapped, plane_spacing):
-            target_phi = cross_id * plane_spacing
-            plane_index = (cross_id - 1) % nplanes
-
-            def phi_residual(t, target=target_phi, phi_ref_wrapped=phi0_wrapped, phi_ref_unwrapped=phi0_unwrapped):
-                xyz = np.asarray(solution(t), dtype=np.float64)
-                phi_wrapped = float(_phi_from_xyz(xyz))
-                phi_unwrapped = _unwrap_phi_local(phi_wrapped, phi_ref_wrapped, phi_ref_unwrapped)
-                return phi_unwrapped - target
-
-            try:
-                t_cross = brentq(phi_residual, t0, t1, xtol=1e-10, rtol=1e-10, maxiter=50)
-                xyz_cross = np.asarray(solution(t_cross), dtype=np.float64)
-            except ValueError:
-                alpha = (target_phi - phi0_unwrapped) / delta_phi
-                xyz_cross = xyz0 + alpha * (xyz1 - xyz0)
-
-            plane_hits[plane_index].append(xyz_cross)
-
-    for seg_idx in range(t_values.size - 1):
-        solve_segment_crossings(
-            t_values[seg_idx],
-            t_values[seg_idx + 1],
-            xyz_values[seg_idx],
-            xyz_values[seg_idx + 1],
-            wrapped_phi[seg_idx],
-            wrapped_phi[seg_idx + 1],
-            unwrapped_phi[seg_idx],
-            unwrapped_phi[seg_idx + 1],
-        )
-
-    return [
-        np.asarray(points, dtype=np.float64).reshape(-1, 3)
-        if points else np.empty((0, 3), dtype=np.float64)
-        for points in plane_hits
-    ]
-
-
 @dataclass
 class LineTrace:
-    length: float
+    toroidal_turns: float
     reached_endpoint: bool
     crossings: list[np.ndarray]
     wall_xyz: np.ndarray
@@ -153,24 +79,71 @@ class LineTrace:
 
 @dataclass
 class PoincareResult:
-    """Crossings in launch-surface, then plane order. Lengths are in metres."""
+    """Crossings in launch-surface, then plane order. Turns sum both directions."""
 
     crossings: list[list[np.ndarray]]
-    connection_lengths: np.ndarray
+    toroidal_turns: np.ndarray
     available_surface_indices: list[int]
     detected_lcfs_index: int
     forward_counts: np.ndarray | None = None
 
 
-def _reached_endpoint(solution, length):
-    """Classify the wall event before comparing the final path length."""
-    if solution.status == 1 and len(solution.t_events[0]):
-        return False
-    if solution.status != 0:
-        raise RuntimeError(f"Field-line integration failed: {solution.message}")
-    if len(solution.t_events[0]) or not np.isclose(solution.t[-1], length, rtol=1e-12, atol=1e-12):
-        raise RuntimeError(f"Inconsistent integration endpoint {solution.t[-1]} (expected {length} m)")
-    return True
+def _first_wall(solution, field, tolerance, *, previous_steps, step_error):
+    """Find the earliest exit, including excursions hidden inside an accepted step."""
+    phi = solution.t
+    radius, height = solution.y
+    gaps = field.a - np.hypot(radius - field.R0, height)
+    # An exit and return must cover at least the sum of the endpoint gaps.
+    # Use the mesh speed bound to skip steps safely away from the wall.
+    reach = field.max_speed * np.abs(np.diff(phi))
+    candidates = np.flatnonzero(gaps[:-1] + gaps[1:] <= reach + 2*tolerance)
+
+    def gap(angle):
+        r, z = solution.sol(angle)
+        return field.a - np.hypot(r - field.R0, z)
+
+    for i in candidates:
+        start, stop = phi[i:i+2]
+        if start == stop:  # Terminal event at launch.
+            return start
+        # At a turning point the sign of a tiny clearance can be dominated
+        # by truncation error. Use root-sum-square local error scales as a
+        # warning threshold, never as a wall displacement or an error bound.
+        grazing = max(tolerance, step_error * math.sqrt(previous_steps + i + 1))
+
+        # On a single step the supported solve_ivp dense outputs are polynomials
+        # of degree <= 12 (LSODA). Squared minor radius therefore has degree
+        # <= 24. Partition at its extrema, in trace order even for decreasing phi.
+        def squared_distance(x):
+            r, z = solution.sol(start + (x + 1) * (stop - start) / 2)
+            return (r - field.R0)**2 + z**2 - field.a**2
+
+        polynomial = np.polynomial.Chebyshev.interpolate(squared_distance, 24)
+        if polynomial.coef[0] + np.abs(polynomial.coef[1:]).sum() < -2*field.a*grazing:
+            continue  # |T_k(x)| <= 1 on [-1, 1].
+        roots = polynomial.deriv().roots()
+        extrema = np.sort(roots.real[np.isreal(roots) & (np.abs(roots.real) < 1)])
+        left = start
+        for right in np.r_[start + (extrema + 1) * (stop - start) / 2, stop]:
+            clearance = gap(right)
+            # A peak may also fall on the join between two dense polynomials.
+            at_peak = (right != stop or
+                       (i+2 < len(phi) and gaps[i] > gaps[i+1] <= gaps[i+2]))
+            if at_peak and abs(clearance) <= grazing:
+                raise RuntimeError(f"Unresolved grazing wall contact at phi={right:g} rad "
+                                   f"(gap {clearance:g} m, uncertainty scale {grazing:g} m). "
+                                   "Refine the integration tolerances and maximum step.")
+            if clearance < 0:
+                if gap(left) <= 0:  # Launch on the wall.
+                    return left
+                return brentq(gap, left, right, xtol=np.finfo(float).eps)
+            left = right
+
+    if solution.status == 1:
+        return solution.t_events[0][0]
+    if gaps[-1] <= tolerance and gaps[-1] < gaps[-2]:
+        return phi[-1]  # Outward arrival at a block or prescribed endpoint.
+    return None
 
 
 def identify_inner_lcfs(completed):
@@ -199,85 +172,129 @@ def pack_plane(crossings, major_radius):
 
 
 class Poincare:
-    """Trace normalized field lines through a mesh exposing interpField, R0 and a."""
+    """Integrate (R, Z) with clockwise geometric toroidal angle as the independent variable."""
 
-    def __init__(self, field, *, solver="LSODA", rtol=1e-6, atol=1e-16, workers=-1):
-        self.field = field
+    def __init__(self, field, *, solver="LSODA", rtol=1e-6, atol=1e-16, workers=-1, max_step_rad=None):
+        self.field = AngleField(field)
+        self.max_step_rad = self.field.dphi if max_step_rad is None else max_step_rad
         self.solver = solver
         self.rtol = rtol
         self.atol = atol
         self.workers = workers if workers > 0 else max(1, (os.cpu_count() or 1) + workers)
 
-    def trace_line(self, particle, *, nplanes, events=None):
-        """Integrate one direction. Discard the dense trajectory after extracting hits.
+    def trace_line(self, xyz, direction, *, spins, nplanes):
+        """Follow +B or -B for the requested turns, stopping at the first wall hit."""
+        if nplanes < 1:
+            raise ValueError("nplanes must be positive")
+        if direction not in (-1, 1):
+            raise ValueError("Field-line direction must be +1 or -1")
+        if spins < 1 or int(spins) != spins:
+            raise ValueError("Field-line tracing requires positive whole turns")
+        spins = int(spins)
+        field = self.field
+        x, y, z = xyz
+        rz = (np.hypot(x, y), z)
+        launch = float(_phi_from_xyz(xyz))
+        direction = int(direction) * field.sign
+        # Exclude t=0 using the same launch position as the flux readers.
+        spacing = 2 * np.pi / nplanes
+        grid = float(_angular_grid(launch, nplanes))
+        first = direction * (int(np.floor(direction * grid)) + 1)
 
-        An explicit event sequence uses the original event-based solver, with
-        the terminal vessel event first. The v2 workflow reconstructs planes
-        from the dense solution on the uniform toroidal grid.
-        """
-        if events is None:
-            if nplanes < 1:
-                raise ValueError("nplanes must be positive for plane reconstruction")
-            solver_events = [vessel_boundary_event]
-        else:
-            solver_events = []
-            for event in events:
-                if event is vessel_boundary_event:
-                    solver_events.append(event)
-                    continue
-                wrapped = partial(event)
-                wrapped.terminal = getattr(event, "terminal", False)
-                wrapped.direction = particle.direction
-                solver_events.append(wrapped)
+        def vessel(phi, state):
+            gap = field.a - np.hypot(state[0] - field.R0, state[1])
+            # A launch or endpoint at the wall can round to either side.
+            return 0. if abs(gap) <= 4*np.finfo(float).eps*field.R0 else gap
 
-        # A null or nonfinite normalized field cannot advance a field line.
-        try:
-            with np.errstate(divide="raise", invalid="raise", over="raise"):
-                solution = solve_ivp(
-                    particle.pushXYZ, (0.0, particle.maxLife), particle.pos0_XYZ,
-                    args=(self.field,), dense_output=events is None, events=solver_events,
-                    method=self.solver, rtol=self.rtol, atol=self.atol,
-                )
-        except FloatingPointError as exc:
-            raise RuntimeError(f"Field-line integration failed from {particle.pos0_XYZ} "
-                               f"in direction {particle.direction:+}: {exc}") from exc
-        completed = _reached_endpoint(solution, particle.maxLife)
-        if events is None:
-            crossings = _extract_plane_crossings(solution.sol, solution.t, solution.y.T, nplanes)
-        else:
-            crossings = solution.y_events[1:]
-        return LineTrace(float(solution.t[-1]), completed, crossings, solution.y_events[0])
+        vessel.direction = -1
+        vessel.terminal = True
+        hits = []
+        wall = np.empty((0, 3))
+        turns = float(spins)
+        steps = 0
+        # Norm of the two componentwise error scales inside the vessel.
+        step_error = np.sqrt(2)*self.atol + self.rtol*(field.R0 + field.a)
+        for start in range(0, spins, _BLOCK_TURNS):
+            # Every block starts at the same physical phi, even with a lab
+            # error field. Reset the angle to avoid accumulating grid roundoff.
+            size = min(_BLOCK_TURNS, spins - start)
+            end = launch + direction * (2 * np.pi * size)
+            angles = (first + direction * np.arange(size * nplanes)) * spacing
+            if grid.is_integer() or direction * (end - angles[-1]) <= 0:
+                angles[-1] = end
 
-    def trace_lines(self, seeds_rtp, spins, nplanes, *, double_line=False, events=None):
+            # Keep the accepted step grid for wall screening. Sample prescribed
+            # angles directly from the dense solution after locating the first exit.
+            solution = solve_ivp(
+                field.rhs, (launch, end), rz, dense_output=True, events=vessel,
+                method=self.solver, rtol=self.rtol, atol=self.atol, max_step=self.max_step_rad,
+            )
+            if solution.status < 0:
+                raise RuntimeError(f"Field-line integration failed: {solution.message}")
+            # Budget one machine-scale rounding per accepted state update plus
+            # the launch and coordinate conversions, including earlier blocks.
+            previous_steps = steps
+            steps += len(solution.t) - 1
+            tolerance = (8 + steps) * np.finfo(float).eps * field.R0
+            event = _first_wall(solution, field, tolerance, previous_steps=previous_steps, step_error=step_error)
+            terminal_plane = False
+            if event is not None:
+                radius, height = solution.sol(event)
+                # Convert radial roundoff to angular uncertainty at the root.
+                # Bound the linearization near tangencies and never span two planes.
+                dr, dz = field.rhs(event, (radius, height))
+                normal = abs((radius - field.R0)*dr + height*dz) / field.a
+                coincidence = min(spacing/2, np.sqrt(np.finfo(float).eps),
+                                  tolerance/normal if normal else 0.)
+                count = np.searchsorted(direction * angles, direction * event, side="right")
+                terminal_plane = (event != launch and count < len(angles)
+                                  and abs(angles[count] - event) <= coincidence)
+                if terminal_plane:
+                    event = angles[count]
+                angles = angles[:count]
+                wall = np.array([[radius * np.cos(event), -radius * np.sin(event), height]])
+                turns = start + (size if abs(end - event) <= coincidence else abs(event - launch) / (2 * np.pi))
+            if len(angles):
+                radius, height = solution.sol(angles)
+                if np.any(np.hypot(radius - field.R0, height) > field.a + tolerance):
+                    raise RuntimeError("Unresolved wall interception before exterior Poincaré crossing")
+                hits.append(np.column_stack((radius * np.cos(angles), -radius * np.sin(angles), height)))
+            if event is not None:
+                if terminal_plane:
+                    hits.append(wall)
+                break
+            rz = solution.y[:, -1].copy()
+
+        points = np.concatenate(hits) if hits else np.empty((0, 3))
+        crossings = [points[((i + 1 - first) * direction) % nplanes::nplanes] for i in range(nplanes)]
+        return LineTrace(turns, not len(wall), crossings, wall)
+
+    def trace_lines(self, seeds_rtp, spins, nplanes, *, double_line=False):
         """Yield forward traces in seed order, followed by reverse traces if requested."""
         xyz = RTP_to_XYZ_many(np.atleast_2d(seeds_rtp), self.field.R0)
-        length = 2 * np.pi * self.field.R0 * spins
         directions = (1, -1) if double_line else (1,)
-        lines = [FieldLine(seed, length, direction) for direction in directions for seed in xyz]
-        solve = partial(self.trace_line, nplanes=nplanes, events=events)
+        lines = [(seed, direction) for direction in directions for seed in xyz]
         workers = min(self.workers, len(lines))
         if workers == 1:
-            yield from map(solve, lines)
-        else:
-            with ExitStack() as stack:
-                tracer = self
-                component_paths = {}
-                # The built-in mesh's three arrays can be mapped independently.
-                # Custom fields retain their own serialization and interpolation.
-                if type(self.field) is Mesh:
-                    tracer = copy(self)
-                    tracer.field = copy(self.field)
-                    directory = Path(stack.enter_context(TemporaryDirectory(prefix="illiad-poincare-")))
-                    for component in ("Bx", "By", "Bz"):
-                        path = directory / f"{component}.npy"
-                        np.save(path, getattr(tracer.field, component), allow_pickle=False)
-                        delattr(tracer.field, component)
-                        component_paths[component] = path
-                # Shut down the pool before deleting files still mapped by workers.
-                pool = stack.enter_context(ProcessPoolExecutor(
-                    max_workers=workers, mp_context=get_context("spawn"), initializer=_init_trace_worker,
-                    initargs=(tracer, component_paths, nplanes, events),
-                ))
+            for seed, direction in lines:
+                yield self.trace_line(seed, direction, spins=spins, nplanes=nplanes)
+            return
+
+        # Only the derivative arrays are large. Send the remaining metadata
+        # once per worker and close the pool before removing the mapped files.
+        tracer = copy(self)
+        tracer.field = copy(self.field)
+        with TemporaryDirectory(prefix="illiad-poincare-") as directory:
+            component_paths = {}
+            for component in ("fr", "fz"):
+                path = Path(directory) / f"{component}.npy"
+                np.save(path, getattr(tracer.field, component), allow_pickle=False)
+                delattr(tracer.field, component)
+                component_paths[component] = path
+            with ProcessPoolExecutor(
+                max_workers=workers, mp_context=get_context("spawn"), initializer=_init_trace_worker,
+                initargs=(tracer, component_paths, spins, nplanes),
+            ) as pool:
                 yield from pool.map(_trace_in_worker, lines, chunksize=max(1, len(lines) // (4 * workers)))
 
     def run(self, seeds_rtp, spins, nplanes, *, double_line=False, on_trace=None):
@@ -289,7 +306,7 @@ class Poincare:
         nlines = len(seeds_rtp)
         if nlines < 2:
             raise ValueError("Inner-LCFS detection requires at least two launch surfaces")
-        lengths = np.zeros(nlines)
+        turns = np.zeros(nlines)
         completed = np.ones(nlines, dtype=bool)
         forward_counts = np.empty((nlines, nplanes), dtype=np.int64) if double_line else None
         crossings = []
@@ -298,10 +315,11 @@ class Poincare:
         with closing(traces):
             for i, trace in zip(range(ntraces), traces, strict=True):
                 surface = i % nlines
-                lengths[surface] += trace.length
+                turns[surface] += trace.toroidal_turns
                 completed[surface] &= trace.reached_endpoint
                 if i < nlines:
-                    crossings.append(trace.crossings)
+                    # Keep forward callbacks directional when reverse hits are appended.
+                    crossings.append(trace.crossings.copy())
                     if forward_counts is not None:
                         forward_counts[surface] = [len(hits) for hits in trace.crossings]
                 else:
@@ -312,5 +330,5 @@ class Poincare:
                 if on_trace is not None:
                     on_trace(trace)
 
-        return PoincareResult(crossings, lengths, np.flatnonzero(completed).tolist(),
+        return PoincareResult(crossings, turns, np.flatnonzero(completed).tolist(),
                               identify_inner_lcfs(completed), forward_counts)

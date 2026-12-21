@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 
 from illiad.poincare_io import load_plane, plane_index_at_angle
 from illiad.stages import StagePaths
-from misc_scripts.magnetic_footprint import build_magnetic_field
+from misc_scripts._magnetic_field import build_magnetic_field
 
 
 BASIS = "standard"

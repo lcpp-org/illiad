@@ -54,16 +54,22 @@ assert dict(mpl.rcParams) == before
 
     with mpl.rc_context({"axes.labelsize": 34, "axes.facecolor": "black", "font.family": ["monospace"]}):
         before = dict(mpl.rcParams)
-        fig = plotting.connection_length_figure(np.array([0.15, 0.1]), np.array([5.0, 8.0]), 1, 0)
+        fig = plotting.toroidal_turns_figure(np.array([0.15, 0.1]), np.array([5.0, 8.0]), 1, 0)
         assert fig.axes[0].yaxis.label.get_size() == 10
-        assert fig.axes[0].get_yscale() == "log"
-        assert fig.axes[0].get_ylabel() == "Connection length [m]"
+        assert fig.axes[0].get_yscale() == "linear"
+        assert fig.axes[0].get_ylabel() == "Toroidal turns"
         assert dict(mpl.rcParams) == before
         for suffix in ("png", "pdf", "svg"):
-            path = tmp_path / f"length.{suffix}"
+            path = tmp_path / f"turns.{suffix}"
             fig.savefig(path)
             assert path.stat().st_size > 0
         assert plt.fignum_exists(fig.number)
+
+
+def test_physical_connection_length_profile():
+    fig = plotting.connection_length_figure(np.array([0.15, 0.1]), np.array([5., 8.]), 1, 0)
+    assert fig.axes[0].get_yscale() == "log"
+    assert fig.axes[0].get_ylabel() == "Connection length [m]"
 
 
 def test_save_closes_only_owned_figure_even_on_error(tmp_path):
