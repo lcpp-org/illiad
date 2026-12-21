@@ -153,9 +153,24 @@ external overrides. External gradient and plasma inputs must remain readable.
 The seed line samples both radius endpoints from outside inward. The current
 inner-LCFS detector needs at least two seeds. Cartesian tracing assigns a path
 length of 2π times the major radius to each spin. With `TRACE_METHOD="toroidal_angle"`,
-each spin is one full clockwise or counterclockwise revolution. This method
-interpolates the nodal derivatives `R B_R / B_phi` and `R B_Z / B_phi` and
-requires finite, consistently signed toroidal field away from zero.
+each spin is one full clockwise or counterclockwise revolution. The angular
+tracer precomputes `R B_R / B_phi` and `R B_Z / B_phi` in FP64 at the magnetic
+nodes and interpolates these derivatives trilinearly in geometric
+`(rho, theta, phi)`. It projects the laboratory error at each node, storing
+the full turn when the error has a horizontal component. The shared,
+nonnegative weights sum to one, so the largest nodal speed in the R–Z
+plane bounds the interpolated speed used for wall screening.
+
+Toroidal angle must advance monotonically. Preflight requires finite
+`B_phi` of one sign bounded away from zero and logs the minimum nodal
+`|B_phi|`. For a horizontal laboratory field of magnitude `H`, its exact
+toroidal projection differs from its linear chord by at most
+`H * dphi² / 8`. If the nodal margin is too small to rule out cancellation,
+preflight checks interior minima of the linear coil component plus the
+exact laboratory projection along toroidal edges. This check assumes
+linear interpolation of the coil field between samples. It cannot rule
+out unresolved reversals in the physical field.
+
 Only angular tracing accepts `TRACE_BLOCK_SPINS` (default 8, zero disables
 subdivision) and `MAX_STEP_RAD` (positive, defaults to one toroidal magnetic
 mesh spacing, independent of the output planes). The resolved configuration

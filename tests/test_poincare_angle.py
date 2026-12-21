@@ -287,16 +287,121 @@ def test_period_images_and_lab_error_at_nodes(error):
                                    atol=2e-15, rtol=0)
 
 
-def test_nodal_derivatives_use_mesh_volume_weights():
-    mesh = helical_mesh()
-    mesh.Bz[:] = np.random.default_rng(7).normal(size=mesh.Bz.shape)
+@pytest.mark.parametrize("sign", [1, -1])
+def test_between_node_lab_cancellation(sign):
+    mesh = helical_mesh(sign=sign)
+    phase = mesh.dphi/2
+    # All signed nodal denominators exceed .001 T, but the midpoint is -.002 T.
+    mesh.Bx *= .998
+    mesh.By *= .998
+    mesh.setErrorField(sign * np.array([np.sin(phase), np.cos(phase), 0.]))
+    with pytest.raises(ValueError, match="B_phi.*between"):
+        AngleField(mesh)
+
+
+@pytest.mark.parametrize("minimum", [-1e-4, 1e-12, 1e-4])
+def test_sloping_coil_in_later_sector(minimum):
+    mesh = helical_mesh(sign=-1)
+    # In the first cell of sector 3 the signed total is c + slope*t
+    # minus cos(t - phase). Place its minimum at t = dphi/4.
+    t, slope = mesh.dphi/4, .04
+    c = minimum + np.sqrt(1 - slope**2) - slope*t
+    coil = np.full(mesh.nphi, 1.1)
+    coil[-1], coil[0] = c, c + slope*mesh.dphi
+    mesh.Bx *= coil
+    mesh.By *= coil
+    phase = 2*mesh.phi_max + t + np.arcsin(slope)
+    mesh.setErrorField([-np.sin(phase), -np.cos(phase), 0.])
+    if minimum > 1e-8:
+        assert AngleField(mesh).sign == -1
+    else:
+        with pytest.raises(ValueError, match="B_phi.*between"):
+            AngleField(mesh)
+
+
+def test_constant_pitch_and_convex_corner_weights():
+    field = AngleField(helical_mesh(.004))
+    r, t, p = 2.31*field.dr, 3.72*field.dtheta, 5.19*field.dphi
+    rz = (1 + r*np.cos(t), r*np.sin(t))
+    np.testing.assert_allclose(field.rhs(p, rz), (0., .004), atol=1e-15, rtol=0)
+    # Recover each weight by giving just its node unit vertical pitch.
+    weights = []
+    for i, j, k in np.ndindex(2, 2, 2):
+        pitch = np.zeros_like(field.fz)
+        pitch[2+i, 2+j, 4+k] = 1.
+        weights.append(AngleField(helical_mesh(pitch)).rhs(p, rz)[1])
+    assert min(weights) > 0
+    assert sum(weights) == pytest.approx(1., abs=1e-15)
+
+
+def test_trilinear_pitch_from_origin_to_wall():
+    # Multilinear in local geometric coordinates, single-valued at rho=0.
+    def pitch(r, t, p):
+        return .004 + r*(.2 + .03*t - .07*p + .01*t*p)
+
+    rho = np.linspace(0, .25, 9)[:, None, None]
+    theta = TAU * np.arange(1, 13)[None, :, None] / 12
+    phi = TAU * np.arange(1, 9) / 40
+    field = AngleField(helical_mesh(pitch(rho, theta, phi)))
+    assert field.fr.dtype == field.fz.dtype == np.float64
+    for r in (0., field.dr/2, .117, field.a, field.a + .017):
+        for t, p in ((.69, .28), (4.27, .89)):
+            rz = (1 + r*np.cos(t), r*np.sin(t))
+            expected = (0., pitch(min(r, field.a), t, p))
+            np.testing.assert_allclose(field.rhs(p, rz), expected, atol=2e-15, rtol=0)
+
+
+@pytest.mark.parametrize("lab", [False, True])
+def test_continuity_and_speed_bound(lab):
+    mesh = helical_mesh(.004)
+    if lab:
+        mesh.setErrorField([.03, -.04, .02])
+    rng = np.random.default_rng(7)
+    mesh.Bz[1:] = rng.normal(size=mesh.Bz[1:].shape)
     field = AngleField(mesh)
-    # The Cartesian Z component is a scalar under sector rotations.
-    mesh.Bz = field.fz
-    for radius, height, phi in [(1., 0., 0.), (0.89, -0.08, -0.02), (1.1, 0.03, 1.29), (1.25, 0., TAU)]:
-        expected = mesh.evaluate([radius, height, phi], "cylindrical")[2]
-        assert field.rhs(phi, (radius, height))[1] == pytest.approx(expected, abs=2e-14)
+    bound = np.hypot(field.fr, field.fz).max()
+    assert field.max_speed == bound
+    # Approach an internal radial face off the angular nodes, and cross
+    # both angular seams including the physical sector boundary.
+    for point, axis in [((.125, .69, .23), 0), ((.114, 0., .23), 1),
+                        ((.114, .69, mesh.phi_max), 2), ((.114, .69, TAU), 2)]:
+        sides = []
+        for delta in (-1e-12, 1e-12):
+            r, t, p = point + delta*np.eye(3)[axis]
+            sides.append(field.rhs(p, (1 + r*np.cos(t), r*np.sin(t))))
+        np.testing.assert_allclose(*sides, atol=5e-10, rtol=0)
+    for r, t, p in rng.uniform([0., 0., -TAU], [.27, TAU, TAU], (100, 3)):
+        assert np.hypot(*field.rhs(p, (1 + r*np.cos(t), r*np.sin(t)))) <= bound*(1 + 1e-15)
     assert field.rhs(0., (1.25, 0.)) == field.rhs(0., (1.251, 0.))
+
+
+def test_circular_orbit_converges_with_poloidal_resolution():
+    # x' = -iota Z and Z' = iota x, so x+iZ rotates at constant iota.
+    iota, r, t = .23, .107, .31
+    errors = []
+    for nt in (16, 32, 64):
+        rho = np.linspace(0., .25, 9)[:, None, None]
+        theta = TAU * np.arange(1, nt+1)[None, :, None] / nt
+        phi = TAU * np.arange(1, 9) / 40
+        x, z = rho*np.cos(theta), rho*np.sin(theta)
+        h = 1 + 30*(x*x + z*z)
+        br = -iota*h*z/(1 + x)
+        basis = np.empty((3, 9, nt, 8))
+        basis[0] = br*np.cos(phi) - h*np.sin(phi)
+        basis[1] = -br*np.sin(phi) - h*np.cos(phi)
+        basis[2] = iota*h*x/(1 + x)
+        mesh = Mesh(R0=1., a=.25)
+        mesh.loadCartesianField(basis, period=(0, 1, 5), att_mult=1.)
+        trace = next(tracer(mesh, solver="DOP853").trace_lines([[r, t, 0.]], 1, 17))
+        assert trace.reached_endpoint
+        xyz = np.vstack(trace.crossings)
+        orbit = np.hypot(*xyz[:, :2].T) - 1 + 1j*xyz[:, 2]
+        exact = r*np.exp(1j*(t + iota*TAU*np.arange(1, 18)/17))
+        errors.append(np.max(np.abs(orbit - exact)))
+    # The nodal RHS is linear along each ray. Angular chord error is
+    # second order, below 0.14 mm after one turn with 64 poloidal nodes.
+    assert errors[-1] < 1.4e-4
+    np.testing.assert_allclose(np.divide(errors[:-1], errors[1:]), 4., rtol=.1)
 
 
 def test_spawn_matches_serial_with_lab_error():

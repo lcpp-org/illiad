@@ -548,7 +548,8 @@ def test_angular_products_and_wall_termination(magnetic_input, tmp_path, monkeyp
         assert np.all(z[1:, 1] < 0.)
     log = (paths.logs / "poincare.log").read_text()
     for entry in ("Trace method: toroidal_angle", "1 toroidal turns per direction", "Block size (turns): 8",
-                  "Maximum step (rad): 0.2", "Wall-terminated integrations: 2", "Integration time:"):
+                  "Maximum step (rad): 0.2", "minimum nodal |B_phi|:", "Wall-terminated integrations: 2",
+                  "Integration time:"):
         assert entry in log
 
 
