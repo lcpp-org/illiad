@@ -27,10 +27,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from misc_scripts.magnetic_footprint import (
-    build_magnetic_field,
-    make_initial_conditions,
-)
+from misc_scripts._magnetic_field import build_magnetic_field
 from illiad._hidra import RMAJOR_M, RMINOR_M
 from illiad.plotting import global_plotPorts
 
@@ -98,6 +95,39 @@ def validate_inputs(params):
         raise ValueError("VMIN must be smaller than VMAX.")
 
 
+def make_initial_conditions(params):
+    """Return the regular wall map and corresponding computational RTP points."""
+    phi_values_deg = np.linspace(0.0, 360.0, params["NPHI"], endpoint=False)
+    theta_values_deg = np.linspace(
+        -180.0,
+        180.0,
+        params["NTHETA"],
+        endpoint=False,
+    )
+    phi_grid_deg, theta_grid_deg = np.meshgrid(
+        phi_values_deg,
+        theta_values_deg,
+    )
+
+    # The wall map follows the current Boris convention: phi is CCW from the
+    # South-side split, while computational RTP phi is clockwise. Invert
+    # boris_plotWallHist's phi_wall = (-phi_comp + 180 + offset) % 360.
+    phi_comp_deg = (
+        180.0 + params["PHI_WALL_OFFSET_DEG"] - phi_grid_deg
+    ) % 360.0
+    theta_comp_deg = theta_grid_deg % 360.0
+    start_rho = params["RMINOR"] - params["WALL_OFFSET_M"]
+
+    initial_conditions_rtp = np.column_stack(
+        (
+            np.full(phi_grid_deg.size, start_rho),
+            np.deg2rad(theta_comp_deg.ravel()),
+            np.deg2rad(phi_comp_deg.ravel()),
+        )
+    )
+    return initial_conditions_rtp, phi_grid_deg, theta_grid_deg
+
+
 def project_field(points_rtp, field_xyz, rmajor):
     """Return physical components [B_phi_wall, B_theta, B_normal] in T."""
     theta, phi = points_rtp[:, 1], points_rtp[:, 2]
@@ -134,7 +164,7 @@ def plot_quiver(phi, theta, components, map_vectors, params, plot_dir, mode):
     tangent = np.linalg.norm(components[:, :2], axis=1)
     arrows, reference = arrow_vectors(map_vectors, tangent, mode)
     fig, ax = plt.subplots(figsize=(16, 6))
-    global_plotPorts(ax)
+    global_plotPorts(ax, PROJECT_ROOT / "input_files/HIDRA_ports.csv")
     q = ax.quiver(
         phi.ravel(), theta.ravel(), arrows[:, 0], arrows[:, 1], strength,
         angles="uv", scale_units="inches",
