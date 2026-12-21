@@ -49,6 +49,10 @@ from illiad.poincare_solver import Poincare
 from illiad.flux import FluxCalculator, FluxInterpolator, FluxGradientor
 ```
 
+`Poincare(mesh)` precomputes the angular derivatives from the assembled
+field. `run(seeds_rtp, spins, nplanes, double_line=False)` takes launch
+coordinates in metres and radians and a whole number of turns per direction.
+
 `FluxCalculator` uses measured rotational transform and low-order rational
 matching for island-chain selection. `FluxGradientor` can consume a newly
 interpolated profile or an existing regular scalar field.
@@ -80,7 +84,7 @@ routines take arrays and use the LCFS geometry helpers in `illiad.sol.stitching`
 ## Particles, Boris, and Collisions
 
 ```python
-from illiad.particle import Particle, FieldLine, Ion
+from illiad.particle import Ion
 from illiad.boris_solver import Boris
 from illiad.collisions import coulomb_factors
 from illiad.utilities.physical_constants import (
@@ -144,7 +148,7 @@ from illiad import plotting
 ```
 
 Magnetic and flux figure functions include `poincare_figure`,
-`connection_length_figure`, `flux_by_surface_figure`,
+`toroidal_turns_figure`, `connection_length_figure`, `flux_by_surface_figure`,
 `selected_flux_profile_figure` and `profile_field_figure`. Transport retains
 `boris_plotInitEnergies`, `boris_plotInitVelocities`, `boris_plotWallHist`,
 `boris_plotCombined`, `boris_plotParticlesOverTime` and `boris_plotTraces`.

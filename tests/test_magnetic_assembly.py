@@ -109,7 +109,7 @@ def test_descendant_checks_the_published_calibration(sources):
     configured(sources, basis="signed", CURRENT_VERT=0.125, ERROR_FIELD_XYZ_T=[0., 0., 1e-4])
     parent = resolve_config(sources / "magnetic.json", "magnetic", sources)
     with start_stage(parent.paths, parent._snapshot) as run:
-        run.mark_complete({"DETECTED_LCFS_INDEX": 0, "AVAILABLE_SURFACE_INDICES": [0]})
+        run.mark_complete({"TOROIDAL_DIRECTION": 1, "DETECTED_LCFS_INDEX": 0, "AVAILABLE_SURFACE_INDICES": [0]})
     path = sources / "profile.json"
     path.write_text(json.dumps({"ANALYSIS": {**parent.configuration["ANALYSIS"], "PROFILE": "core"}}))
     child = resolve_config(path, "flux_profile", sources).configuration

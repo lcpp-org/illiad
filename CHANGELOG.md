@@ -20,6 +20,12 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 - Replace `illiad-fieldsolver`, `illiad-poincare`, `illiad-flux-profile` and
   `illiad-boris` with subcommands of `illiad` or `python -m illiad`.
 - Remove the `--inputs` option. Pass the JSON path positionally.
+- Trace Poincaré surfaces in geometric toroidal angle using trilinear
+  interpolation of precomputed derivatives. Require a consistently signed,
+  nonvanishing toroidal field. Each direction stops at the requested turn
+  count or the vessel wall. The optional `MAX_STEP_RAD` defaults to one
+  magnetic mesh interval. Publish `toroidal_turns.npy`, `toroidalTurns.png`
+  and the forward toroidal direction for straight-angle reconstruction.
 - Align production defaults with the tracked flux-profile and ion-transport
   examples. Flux quadrature uses `INTEGRATE_EPSABS=0.005` and
   `INTEGRATE_EPSREL=0.005`; straight-angle reconstruction and plots are enabled

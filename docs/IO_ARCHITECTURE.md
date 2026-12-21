@@ -147,19 +147,23 @@ external overrides. External gradient and plasma inputs must remain readable.
 | `MAGNETIC` currents | Signed `CURRENT_TOR=0.486`, `CURRENT_HEL=0.900`, and `CURRENT_VERT=0.0`, in kA. |
 | `MAGNETIC` gains and polarity | `CONFIG_TOR`, `CONFIG_HEL`, and `CONFIG_VERT` accept finite nonnegative gains. `POLARITY_TOR`, `POLARITY_HEL`, and `POLARITY_VERT` accept `"default"` or `"reversed"` independently. |
 | `MAGNETIC` error field | `ENABLE_ERRFIELD=true`. Optional `ERROR_FIELD_XYZ_T` supplies a finite uniform laboratory-frame Cartesian vector in tesla when enabled. |
-| `INTEGRATION` | `TRACE_METHOD="cartesian"`, `SOLVER="LSODA"`, `RTOL=2.49e-12`, `ATOL=1e-8`, `SPINS=600`, `NTHREADS=-1`, `DOUBLE_LINE=false`. The supported solve_ivp methods are LSODA, RK45, RK23, DOP853, Radau and BDF. |
+| `INTEGRATION` | `SOLVER="LSODA"`, `RTOL=2.49e-12`, `ATOL=1e-8`, `SPINS=600`, `NTHREADS=-1`, `DOUBLE_LINE=false`. The supported solve_ivp methods are LSODA, RK45, RK23, DOP853, Radau and BDF. |
 | `SAMPLING` | `IC_PHI_DEG=306`, `IC_THETA_DEG=180`, `START_RADIUS=0.150`, `END_RADIUS=0.020` in metres, `NLINES=53`, `NPLANES=360`. |
 
-The seed line samples both radius endpoints from outside inward. The current
-inner-LCFS detector needs at least two seeds. Cartesian tracing assigns a path
-length of 2π times the major radius to each spin. With `TRACE_METHOD="toroidal_angle"`,
-each spin is one full clockwise or counterclockwise revolution. The angular
-tracer precomputes `R B_R / B_phi` and `R B_Z / B_phi` in FP64 at the magnetic
-nodes and interpolates these derivatives trilinearly in geometric
-`(rho, theta, phi)`. It projects the laboratory error at each node, storing
-the full turn when the error has a horizontal component. The shared,
-nonnegative weights sum to one, so the largest nodal speed in the R–Z
-plane bounds the interpolated speed used for wall screening.
+Launch at least two seeds, ordered from the outer radius inward and
+including both endpoints.
+Geometric φ increases clockwise from +X as viewed from +Z. The solver
+follows +B for exactly `SPINS` toroidal revolutions or until first contact
+with the vessel. With `DOUBLE_LINE=true` it also follows −B from the same
+launch, applying the same limit independently.
+
+The tracer precomputes `dR/dφ = R B_R / B_phi` and `dZ/dφ = R B_Z / B_phi`
+in FP64 on the magnetic mesh and interpolates both derivatives trilinearly
+in geometric `(rho, theta, phi)`. The coil field repeats in the cylindrical
+basis. For a horizontal laboratory error, the tracer projects the error
+vector at each node across the full torus. The nonnegative interpolation weights
+sum to one, so the largest nodal speed in the R–Z plane bounds the
+interpolated speed used for wall screening.
 
 Toroidal angle must advance monotonically. Preflight requires finite
 `B_phi` of one sign bounded away from zero and logs the minimum nodal
@@ -171,24 +175,24 @@ exact laboratory projection along toroidal edges. This check assumes
 linear interpolation of the coil field between samples. It cannot rule
 out unresolved reversals in the physical field.
 
-Only angular tracing accepts `TRACE_BLOCK_SPINS` (default 8, zero disables
-subdivision) and `MAX_STEP_RAD` (positive, defaults to one toroidal magnetic
-mesh spacing, independent of the output planes). The resolved configuration
-records the effective step limit in radians. Larger overrides can skip
-localized perturbations even when many output planes are requested.
+The solver advances in blocks of up to eight turns and samples the prescribed
+plane angles directly. The optional positive `INTEGRATION.MAX_STEP_RAD`
+defaults to one magnetic mesh interval, `2π / (field periods × stored
+toroidal nodes)`, independent of `NPLANES`. The resolved configuration,
+manifest and log record the effective limit in radians. Larger overrides
+can skip localized perturbations even with many output planes.
 
-Angular tracing checks near-wall steps for an exit followed by re-entry
+The launch point itself is omitted. The tracer checks near-wall steps for an exit followed by re-entry
 using the solver's dense trajectory. An unresolved grazing contact fails
 the trace. A wall hit coincident with an output plane within roundoff
-includes that crossing once, excluding the launch itself.
+includes that crossing once.
 
 Positive worker counts specify workers, zero requests all
 CPUs and negative values subtract from the host count, with a minimum of one.
 The workflow limits solver processes to the number of directional launches
 and plane output processes to the smaller of nine or the plane count.
-Double lines apply the limit in each direction and sum both lengths or
-turn counts for each seed. Computed toroidal planes in `SAMPLING.PHI_DEG`
-span one spacing through 360° inclusive, in computational coordinates.
+Double lines sum both turn counts for each seed. The computational angles
+in `SAMPLING.PHI_DEG` span one spacing through 360° inclusive.
 Index-based filenames also support subdegree magnetic sampling.
 
 | Coil | Fitted gain | `default` sign | `reversed` sign | Named presets |
@@ -272,20 +276,11 @@ For the example, the stage is `output/HIDRA/standard/magnetic/EXAMPLE_BFIELD/`. 
 | `data/poincare_0000.npy`, `data/poincare_0001.npy`, … | One float64 array per computational toroidal plane. |
 | `data/poincare_phi_deg.npy` | Angle for each zero-based file index, in degrees. |
 | `data/poincare_forward_counts.npy` | Double-line runs only. An `int64` array of shape `(NLINES, NPLANES)` indexed by launch row and zero-based plane index. |
-| `data/connection_lengths.npy` | Cartesian only. Float64 vector `(NLINES,)` in metres. |
-| `data/toroidal_turns.npy` | Angular only. Float64 vector `(NLINES,)` in turns, including partial turns at the wall. |
+| `data/toroidal_turns.npy` | Float64 vector `(NLINES,)` in turns, including partial turns at the wall. |
 | `plots/poincare/poincare_0000.png`, … | Poloidal section for the corresponding data file. |
-| `plots/connectLengths.png` or `plots/toroidalTurns.png` | Cartesian connection length in metres or angular turns versus launch radius, with the detected LCFS marked. |
+| `plots/toroidalTurns.png` | Toroidal turns versus launch radius, with the detected LCFS marked. |
 | `logs/poincare.log` | Human-readable run record with field and solver settings, timings, integration and wall-event counts, LCFS, and output locations. Failures include a traceback. |
 | `manifest.json` | Authoritative record of the resolved configuration, completion state and published results. |
-
-```text
-plots/
-    connectLengths.png
-    poincare/
-        poincare_0000.png
-        ...
-```
 
 Index `i` represents `360 * (i + 1) / NPLANES` degrees. The last index is
 360°, the periodic image of 0°. For four planes, index 0 is 90° and index 3
@@ -294,9 +289,8 @@ is 360°. Each array has shape `(NLINES, 2, max_hits_on_this_plane)`. Channel
 indices follow launch order from `START_RADIUS` inward to `END_RADIUS`.
 The diagnostic vector uses the same launch order. Reconstruct the
 launch radii exactly with `illiad.poincare_solver.launch_seeds(manifest["configuration"]["SAMPLING"])[:, 0]`.
-The manifest references the vector under `results.CONNECTION_LENGTHS_FILE`
-or `results.TOROIDAL_TURNS_FILE`, respectively.
-Angular runs also record `results.TOROIDAL_DIRECTION`, the verified sign
+The manifest names the vector in `results.TOROIDAL_TURNS_FILE` and
+records `results.TOROIDAL_DIRECTION`, the verified sign
 of the forward change in computational angle (+1 clockwise, −1 counterclockwise).
 Straight-angle reconstruction uses this sign for every launch.
 Each row starts with chronological forward hits, followed by chronological
@@ -318,10 +312,7 @@ theta, radius = section[results["DETECTED_LCFS_INDEX"]]
 ```
 
 `AVAILABLE_SURFACE_INDICES` lists every seed that completed the prescribed
-length or turn count in every requested direction. Each direction must finish
-with solver status 0 and no wall event. Cartesian tracing also checks that
-the final arc length is within
-`1e-12 m + 1e-12 * prescribed_length` of the endpoint. A terminal wall event
+turn count in every requested direction. A terminal wall event
 takes precedence even at that endpoint. Full integration is an operational
 proxy for confinement. Independent evidence is needed to establish magnetic
 surface closure.
@@ -780,7 +771,7 @@ exports are separate from the stage publication.
 | Producer | Contract for consumers |
 | --- | --- |
 | Completed fieldsolver | Supply HIDRA geometry, mesh, named coil products and signed reference currents as described in [basis metadata](#basis-metadata). |
-| Completed magnetic stage | Supply the effective `ANALYSIS`, `MAGNETIC`, `GEOMETRY` and `SAMPLING` metadata. Publish `results.DETECTED_LCFS_INDEX` and `results.AVAILABLE_SURFACE_INDICES` as zero-based integer indices into the saved surfaces. The list contains distinct candidates below `NLINES` and includes the detection. |
+| Completed magnetic stage | Supply the effective `ANALYSIS`, `MAGNETIC`, `GEOMETRY` and `SAMPLING` metadata and `results.TOROIDAL_DIRECTION` (+1 or −1). Publish `results.DETECTED_LCFS_INDEX` and `results.AVAILABLE_SURFACE_INDICES` as zero-based integer indices into the saved surfaces. The list contains distinct candidates below `NLINES` and includes the detection. |
 | Completed profile | Record the effective `FLUX.LCFS_INDEX` and publish the same index as `results.SELECTED_LCFS_INDEX`. For a field-producing profile, record `INTERPOLATION.NPHI` and its `PHI_DEG` coordinates. Publish the available `results.FIELD_FILE_ELECTRIC` and `results.FIELD_FILE_DENSITY` as filenames relative to the profile's `data/`. |
 
 Flux copies magnetic settings and geometry. It can select any surface the
@@ -800,7 +791,7 @@ Counts require JSON integers. Inheritance checks stage and schema version,
 completion, identity, metadata consistency, surface membership, plane
 coordinates and file readability. The magnetic stage publishes completion after all
 output workers finish and the workflow saves the coordinate array and
-connection-length plot. All dependent workflows recheck ancestor manifest
+toroidal-turn diagnostic. All dependent workflows recheck ancestor manifest
 revisions under the setup claim. A failed integration or product
 write leaves an incomplete manifest and records the exception in the run log.
 

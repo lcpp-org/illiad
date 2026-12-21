@@ -69,9 +69,9 @@ def test_fitted_profile_uses_the_assembled_field_symmetry(parent, tmp_path, erro
     # magnetic period image with 300. The actual 60-degree plane is preferred.
     if error and error[0]:
         with pytest.raises(ValueError, match="target 12 deg"):
-            flux._plane_inputs(config, parent)
+            flux._plane_inputs(config, parent, read_manifest(parent))
     else:
-        _, _, _, lcfs_indices, _ = flux._plane_inputs(config, parent)
+        _, _, _, lcfs_indices, _ = flux._plane_inputs(config, parent, read_manifest(parent))
         assert lcfs_indices[0] == 4
         assert lcfs_indices[4] == 0
 

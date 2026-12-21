@@ -137,6 +137,11 @@ example. Use `v2_fieldsolver_smoke.example.json` for an inexpensive check.
 
 ### `v2_poincare.example.json`
 
+`illiad.poincare(path)` follows the field in geometric toroidal angle and
+returns the magnetic manifest results. `TOROIDAL_DIRECTION` gives the
+forward sign (+1 clockwise, −1 counterclockwise). `TOROIDAL_TURNS_FILE`
+names the per-launch turn totals under `data/`.
+
 The magnetic input, optional `--rerun`, indexed numerical products and
 manifest results are documented in the [magnetic stage contract](IO_ARCHITECTURE.md#magnetic-analysis).
 
@@ -241,9 +246,13 @@ finally:
     plt.close(fig)
 ```
 
-`connection_length_figure` takes the launch radii and connection lengths in
-metres and marks the detected LCFS. `flux_by_surface_figure` takes the saved
-clipped flux in Wb and the already normalized values. Choose the labeling
+`toroidal_turns_figure` takes launch radii in metres, toroidal turn totals,
+the detected LCFS index and the launch φ in degrees. It marks the LCFS.
+For independently supplied physical connection lengths in metres, use
+`connection_length_figure`.
+
+`flux_by_surface_figure` takes the saved clipped flux in Wb and the
+already normalized values. Choose the labeling
 with `outward=True` for outward normalized flux or `outward=False` for the
 historical inward complement. `FluxCalculator.flux_figure` continues to
 default to the inward complement.

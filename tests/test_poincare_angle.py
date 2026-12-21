@@ -5,7 +5,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from illiad._poincare_angle import AngleField, first_wall
+from illiad import poincare_solver
+from illiad._poincare_angle import AngleField
 from illiad.mesh import Mesh
 from illiad.poincare_solver import Poincare, omitted_seed_planes, pack_plane
 
@@ -32,13 +33,12 @@ def helical_mesh(slope=0., sign=1, *, nphi=8):
 
 
 def tracer(mesh, *, workers=1, **options):
-    return Poincare(mesh, trace_method="toroidal_angle", workers=workers, rtol=1e-10, atol=1e-12, **options)
+    return Poincare(mesh, workers=workers, rtol=1e-10, atol=1e-12, **options)
 
 
 def test_pure_toroidal_field_preserves_seed_over_default_block_boundary():
     seeds = [[0.15, 0.7, 0.], [0.04, 4., TAU]]
     result = tracer(helical_mesh()).run(seeds, 9, 7, double_line=True)
-    assert result.connection_lengths is None
     np.testing.assert_array_equal(result.toroidal_turns, [18., 18.])
     np.testing.assert_array_equal(result.forward_counts, np.full((2, 7), 9))
     for plane in zip(*result.crossings, strict=True):
@@ -51,15 +51,15 @@ def test_pure_toroidal_field_preserves_seed_over_default_block_boundary():
 
 @pytest.mark.parametrize("sign", [1, -1])
 @pytest.mark.parametrize("launch", [0., np.pi/2, TAU, 0.37, TAU - 1e-8])
-def test_helical_hit_order_and_endpoints(sign, launch):
+def test_helical_hit_order_and_endpoints(sign, launch, monkeypatch):
     slope = 0.004
     mesh = helical_mesh(slope, sign)
     seeds = [[0.08, 0., launch]]
-    for block in (0, 2):
-        traces = tracer(mesh, trace_block_spins=block, max_step_rad=0.4).trace_lines(
-            seeds, 3, 4, double_line=True)
+    for block in (3, 2):
+        monkeypatch.setattr(poincare_solver, "_BLOCK_TURNS", block)
+        traces = tracer(mesh, max_step_rad=0.4).trace_lines(seeds, 3, 4, double_line=True)
         for direction, trace in zip((sign, -sign), traces, strict=True):
-            assert trace.reached_endpoint and trace.turns == 3 and trace.length is None
+            assert trace.reached_endpoint and trace.toroidal_turns == 3
             for i, hits in enumerate(trace.crossings):
                 phi = (i + 1) * TAU / 4
                 first = direction * (phi - launch) % TAU or TAU
@@ -74,22 +74,23 @@ def test_roundoff_at_launch_plane_excludes_seed_in_both_directions(launch, nplan
     # The XYZ round trip or the division by spacing can land one ulp below a plane.
     mesh = helical_mesh(0.004)
     seeds = [[0.08, 0., launch]]
-    np.testing.assert_array_equal(omitted_seed_planes(seeds, mesh.R0, nplanes, angular=True), [index])
+    np.testing.assert_array_equal(omitted_seed_planes(seeds, mesh.R0, nplanes), [index])
     traces = tracer(mesh).trace_lines(seeds, 1, nplanes, double_line=True)
     for direction, trace in zip((1, -1), traces, strict=True):
         np.testing.assert_allclose(trace.crossings[index][:, 2], [direction * TAU * 0.004], atol=1e-12, rtol=0)
 
 
 @pytest.mark.parametrize("hit_turn", [0., 0.04, 0.25, 1.35, 2.])
-def test_reverse_wall_hit_and_double_line_lcfs(hit_turn):
+def test_reverse_wall_hit_and_double_line_lcfs(hit_turn, monkeypatch):
+    monkeypatch.setattr(poincare_solver, "_BLOCK_TURNS", 1)
     slope = 0.01 / TAU
     mesh = helical_mesh(slope)
     seeds = [[mesh.a - 0.01 * hit_turn, -np.pi/2, 0.], [0.1, 0., 0.]]
     traces = []
-    result = tracer(mesh, trace_block_spins=1).run(seeds, 2, 4, double_line=True, on_trace=traces.append)
+    result = tracer(mesh).run(seeds, 2, 4, double_line=True, on_trace=traces.append)
     assert [t.reached_endpoint for t in traces] == [True, True, False, True]
     wall = traces[2]
-    assert wall.turns == pytest.approx(hit_turn, abs=1e-12)
+    assert wall.toroidal_turns == pytest.approx(hit_turn, abs=1e-12)
     assert wall.wall_xyz[0, 2] == pytest.approx(-mesh.a, abs=1e-12)
     assert sum(map(len, wall.crossings)) == int(4 * hit_turn)
     assert result.available_surface_indices == [1] and result.detected_lcfs_index == 1
@@ -102,7 +103,7 @@ def test_reverse_wall_hit_and_double_line_lcfs(hit_turn):
 def test_outward_launch_rounded_outside_wall():
     mesh = helical_mesh(0.005)
     trace = next(tracer(mesh).trace_lines([[mesh.a, np.pi/4, 0.1]], 1, 4))
-    assert trace.turns == 0 and not trace.reached_endpoint
+    assert trace.toroidal_turns == 0 and not trace.reached_endpoint
     assert not any(map(len, trace.crossings))
 
 
@@ -111,7 +112,7 @@ def test_one_node_pulse_resolves_wall_and_lcfs_at_default_step():
     pitch = np.zeros(72)
     pitch[35] = .02
     mesh = helical_mesh(pitch, nphi=72)
-    solve = Poincare(mesh, trace_method="toroidal_angle", workers=1, rtol=2.49e-12, atol=1e-8)
+    solve = Poincare(mesh, workers=1, rtol=2.49e-12, atol=1e-8)
     assert solve.max_step_rad == mesh.dphi
     seeds = [[r, np.pi/2, 0.] for r in (.2498, .2495, .1)]
     traces = []
@@ -136,7 +137,7 @@ def test_grazing_first_exit_before_reentry(direction, step_fraction, planes):
     phi = h * np.arange(1, 9)
     pitch = direction * .005 * np.cos(5*(direction*phi - h/2))
     mesh = helical_mesh(pitch, sign=direction)
-    solve = Poincare(mesh, trace_method="toroidal_angle", workers=1, rtol=2.49e-12,
+    solve = Poincare(mesh, workers=1, rtol=2.49e-12,
                      atol=1e-12, max_step_rad=step_fraction*h)
     # Exact integral of linear pitch up to the peak at 2.5 cells, then
     # invert the final quadratic segment for a 1 micron overshoot.
@@ -146,7 +147,7 @@ def test_grazing_first_exit_before_reentry(direction, step_fraction, planes):
     expected = (2.5*h - np.sqrt(1e-6*h/v2))/TAU
     trace = next(solve.trace_lines([seed], 1, planes))
     assert not trace.reached_endpoint
-    assert trace.turns == pytest.approx(expected, abs=5e-8)
+    assert trace.toroidal_turns == pytest.approx(expected, abs=5e-8)
     assert trace.wall_xyz[0, 2] == pytest.approx(mesh.a, abs=1e-13)
     assert sum(map(len, trace.crossings)) == int(expected*planes)
     assert np.all(np.vstack(trace.crossings)[:, 2] < mesh.a)
@@ -164,12 +165,12 @@ def test_two_excursions_in_one_dense_step_and_unresolved_tangency():
     depth = 1e-7
     step = SimpleNamespace(t=times, y=dense(times), sol=dense, status=0)
     expected = .5 - np.sqrt(.25**2 + np.sqrt(depth/.05))
-    event = first_wall(step, field, 1e-14, previous_steps=0, step_error=1e-12)
+    event = poincare_solver._first_wall(step, field, 1e-14, previous_steps=0, step_error=1e-12)
     assert event == pytest.approx(expected, abs=1e-11)
     depth = 0.
     step.y = dense(times)
     with pytest.raises(RuntimeError, match="Unresolved grazing"):
-        first_wall(step, field, 1e-14, previous_steps=0, step_error=1e-12)
+        poincare_solver._first_wall(step, field, 1e-14, previous_steps=0, step_error=1e-12)
 
 
 def test_unresolved_grazing_peak_does_not_count_as_confinement():
@@ -178,7 +179,7 @@ def test_unresolved_grazing_peak_does_not_count_as_confinement():
     # Same analytically integrated pitch as the first-exit test, with a
     # tangent peak. Its computed gap can exceed FP64 roundoff either way.
     seed = [.2486861609192411, np.pi/2, 0.]
-    solve = Poincare(mesh, trace_method="toroidal_angle", workers=1, rtol=2.49e-12,
+    solve = Poincare(mesh, workers=1, rtol=2.49e-12,
                      atol=1e-12, max_step_rad=h/2)
     with pytest.raises(RuntimeError, match="Unresolved grazing"):
         next(solve.trace_lines([seed], 1, 4))
@@ -186,10 +187,11 @@ def test_unresolved_grazing_peak_does_not_count_as_confinement():
 
 @pytest.mark.parametrize("direction", [1, -1])
 @pytest.mark.parametrize("step_fraction", [1., .5, .125])
-def test_roundoff_at_terminal_plane_and_block_restart(direction, step_fraction):
+def test_roundoff_at_terminal_plane_and_block_restart(direction, step_fraction, monkeypatch):
+    monkeypatch.setattr(poincare_solver, "_BLOCK_TURNS", 1)
     mesh = helical_mesh(1/(64*TAU), sign=direction, nphi=72)
-    solve = Poincare(mesh, trace_method="toroidal_angle", workers=1, rtol=2.49e-12,
-                     atol=1e-8, max_step_rad=mesh.dphi*step_fraction, trace_block_spins=1)
+    solve = Poincare(mesh, workers=1, rtol=2.49e-12,
+                     atol=1e-8, max_step_rad=mesh.dphi*step_fraction)
     # The same wall contact is the final endpoint or a block boundary.
     def line(offset, spins):
         seed = [.234375 + offset, direction*np.pi/2, 0.]
@@ -197,22 +199,20 @@ def test_roundoff_at_terminal_plane_and_block_restart(direction, step_fraction):
 
     for spins in (1, 2):
         trace = line(0., spins)
-        assert not trace.reached_endpoint and trace.turns == 1.
+        assert not trace.reached_endpoint and trace.toroidal_turns == 1.
         assert list(map(len, trace.crossings)) == [1]*4
         np.testing.assert_allclose(trace.crossings[-1], [[1., 0., direction*.25]], atol=1e-12, rtol=0)
     # One tenth of a nanometre is far below ATOL but above accumulated FP64 noise.
     before = line(1e-10, 1)
     assert not before.reached_endpoint and not len(before.crossings[-1])
-    assert before.turns == pytest.approx(1 - 64e-10, abs=1e-11)
+    assert before.toroidal_turns == pytest.approx(1 - 64e-10, abs=1e-11)
     assert line(-1e-10, 1).reached_endpoint
     after = line(-1e-10, 2)
-    assert not after.reached_endpoint and after.turns == pytest.approx(1 + 64e-10, abs=1e-11)
+    assert not after.reached_endpoint and after.toroidal_turns == pytest.approx(1 + 64e-10, abs=1e-11)
     assert list(map(len, after.crossings)) == [1]*4
 
 
 def test_block_and_step_controls(monkeypatch):
-    from illiad import poincare_solver
-
     solve = poincare_solver.solve_ivp
     blocks = []
 
@@ -226,8 +226,13 @@ def test_block_and_step_controls(monkeypatch):
     monkeypatch.setattr(poincare_solver, "solve_ivp", record)
     mesh = helical_mesh(0.001)
     mesh.setErrorField([0.0001, 0., 0.])
-    traces = [next(tracer(mesh, trace_block_spins=b, max_step_rad=0.2).trace_lines([[0.1, 0., 0.2]], 3, 5))
-              for b in (2, 0)]
+    next(tracer(mesh, max_step_rad=0.2).trace_lines([[0.1, 0., 0.2]], 9, 5))
+    np.testing.assert_allclose(blocks, [8, 1], atol=1e-15, rtol=0)
+    blocks.clear()
+    traces = []
+    for block in (2, 3):
+        monkeypatch.setattr(poincare_solver, "_BLOCK_TURNS", block)
+        traces.append(next(tracer(mesh, max_step_rad=0.2).trace_lines([[0.1, 0., 0.2]], 3, 5)))
     np.testing.assert_allclose(blocks, [2, 1, 3], atol=1e-15, rtol=0)
     for trace in traces:
         assert list(map(len, trace.crossings)) == [3]*5  # Off-plane restart points are never saved.
@@ -266,8 +271,8 @@ def test_straight_angle_uses_verified_sign_despite_cartesian_cancellation(tmp_pa
     settings = dict(SL_MODES=2, SL_MAX_REL_ERROR=.03, SL_REGULARIZATION=1e-8, SL_NTHETA=12)
     sampling = dict(START_RADIUS=.1, END_RADIUS=.02, NLINES=2, IC_PHI_DEG=4.5, IC_THETA_DEG=0.)
     output = StraightAngleOutput(SimpleNamespace(data=tmp_path), SimpleNamespace(field=mesh),
-                                 settings, sampling, 80, angular_direction=direction)
-    np.testing.assert_array_equal(output.direction, [-1, -1])
+                                 settings, sampling, 80, toroidal_direction=direction)
+    assert output.direction == -1
     np.testing.assert_array_equal(output.launch_grid, [1, 1])
 
 
@@ -404,12 +409,26 @@ def test_circular_orbit_converges_with_poloidal_resolution():
     np.testing.assert_allclose(np.divide(errors[:-1], errors[1:]), 4., rtol=.1)
 
 
-def test_spawn_matches_serial_with_lab_error():
+@pytest.mark.parametrize("double_line", [False, True])
+def test_spawn_and_parent_callback_match_serial_with_lab_error(double_line):
     mesh = helical_mesh(0.002, -1)
     mesh.setErrorField([0.001, 0.0004, 0.0002])
     seeds = [[0.1, 0., 0.2], [0.02, 0., 0.2]]
-    serial, parallel = [tracer(mesh, workers=workers).run(seeds, 1, 7, double_line=True) for workers in (1, 2)]
+    serial = tracer(mesh).run(seeds, 1, 7, double_line=double_line)
+    consumed = []
+    parallel = tracer(mesh, workers=2).run(seeds, 1, 7, double_line=double_line, on_trace=consumed.append)
+    assert len(consumed) == (4 if double_line else 2)
+    for i, trace in enumerate(consumed):
+        direction_index, surface = divmod(i, len(seeds))
+        assert trace.reached_endpoint
+        for hits, combined in zip(trace.crossings, serial.crossings[surface], strict=True):
+            np.testing.assert_array_equal(hits, combined[[direction_index]], strict=True)
+    assert serial.available_surface_indices == parallel.available_surface_indices == [0, 1]
+    assert serial.detected_lcfs_index == parallel.detected_lcfs_index == 1
     np.testing.assert_array_equal(serial.toroidal_turns, parallel.toroidal_turns, strict=True)
-    np.testing.assert_array_equal(serial.forward_counts, parallel.forward_counts, strict=True)
+    if double_line:
+        np.testing.assert_array_equal(serial.forward_counts, parallel.forward_counts, strict=True)
+    else:
+        assert serial.forward_counts is parallel.forward_counts is None
     for left, right in zip(serial.crossings, parallel.crossings, strict=True):
         np.testing.assert_array_equal(left, right, strict=True)
