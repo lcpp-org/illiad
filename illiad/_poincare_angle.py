@@ -3,6 +3,7 @@
 import math
 
 import numpy as np
+from scipy.optimize import brentq
 
 
 class AngleField:
@@ -39,6 +40,7 @@ class AngleField:
         scale = np.max([np.abs(b).max() for b in (br, bp, bz, ex, ey, ez)])
         threshold = math.sqrt(np.finfo(np.float64).eps) * scale
         self.sign = 0
+        self.max_speed = 0.
         for sector in range(sectors):
             angle = phi + sector * mesh.phi_max
             bphi = bp - ex * np.sin(angle) - ey * np.cos(angle)
@@ -53,6 +55,8 @@ class AngleField:
             section = slice(sector * mesh.nphi, (sector + 1) * mesh.nphi)
             self.fr[..., section] = radius * ((br + ex * np.cos(angle) - ey * np.sin(angle)) / bphi)
             self.fz[..., section] = radius * (bz / bphi)
+            # The interpolated velocity is a convex combination of nodal velocities.
+            self.max_speed = max(self.max_speed, np.hypot(self.fr[..., section], self.fz[..., section]).max())
 
     def rhs(self, phi, rz):
         """Share Mesh.interpField's eight opposite-volume weights between ratios."""
@@ -87,3 +91,61 @@ class AngleField:
             return (w * hi + (self.dphi - w) * lo) * norm
 
         return interpolate(self.fr), interpolate(self.fz)
+
+
+def first_wall(solution, field, tolerance, *, previous_steps, step_error):
+    """Find the earliest exit, including excursions hidden inside an accepted step."""
+    phi = solution.t
+    radius, height = solution.y
+    gaps = field.a - np.hypot(radius - field.R0, height)
+    # An exit and return must cover at least the sum of the endpoint gaps.
+    # Use the mesh speed bound to skip steps safely away from the wall.
+    reach = field.max_speed * np.abs(np.diff(phi))
+    candidates = np.flatnonzero(gaps[:-1] + gaps[1:] <= reach + 2*tolerance)
+
+    def gap(angle):
+        r, z = solution.sol(angle)
+        return field.a - np.hypot(r - field.R0, z)
+
+    for i in candidates:
+        start, stop = phi[i:i+2]
+        if start == stop:  # Terminal event at launch.
+            return start
+        # At a turning point the sign of a tiny clearance can be dominated
+        # by truncation error. Use root-sum-square local error scales as a
+        # warning threshold, never as a wall displacement or an error bound.
+        grazing = max(tolerance, step_error * math.sqrt(previous_steps + i + 1))
+
+        # On a single step the supported solve_ivp dense outputs are polynomials
+        # of degree <= 12 (LSODA). Squared minor radius therefore has degree
+        # <= 24. Partition at its extrema, in trace order even for decreasing phi.
+        def squared_distance(x):
+            r, z = solution.sol(start + (x + 1) * (stop - start) / 2)
+            return (r - field.R0)**2 + z**2 - field.a**2
+
+        polynomial = np.polynomial.Chebyshev.interpolate(squared_distance, 24)
+        if polynomial.coef[0] + np.abs(polynomial.coef[1:]).sum() < -2*field.a*grazing:
+            continue  # |T_k(x)| <= 1 on [-1, 1].
+        roots = polynomial.deriv().roots()
+        extrema = np.sort(roots.real[np.isreal(roots) & (np.abs(roots.real) < 1)])
+        left = start
+        for right in np.r_[start + (extrema + 1) * (stop - start) / 2, stop]:
+            clearance = gap(right)
+            # A peak may also fall on the join between two dense polynomials.
+            at_peak = (right != stop or
+                       (i+2 < len(phi) and gaps[i] > gaps[i+1] <= gaps[i+2]))
+            if at_peak and abs(clearance) <= grazing:
+                raise RuntimeError(f"Unresolved grazing wall contact at phi={right:g} rad "
+                                   f"(gap {clearance:g} m, uncertainty scale {grazing:g} m). "
+                                   "Refine the integration tolerances and maximum step.")
+            if clearance < 0:
+                if gap(left) <= 0:  # Launch on the wall.
+                    return left
+                return brentq(gap, left, right, xtol=np.finfo(float).eps)
+            left = right
+
+    if solution.status == 1:
+        return solution.t_events[0][0]
+    if gaps[-1] <= tolerance and gaps[-1] < gaps[-2]:
+        return phi[-1]  # Outward arrival at a block or prescribed endpoint.
+    return None

@@ -15,7 +15,7 @@ from scipy.integrate import solve_ivp
 from scipy.optimize import brentq
 
 from ._config_schema import DEFAULT_TRACE_BLOCK_SPINS
-from ._poincare_angle import AngleField
+from ._poincare_angle import AngleField, first_wall
 from .mesh import Mesh
 from .particle import FieldLine
 from .utilities.coordtrans import RTP_to_XYZ_many, XYZ_to_RTP_many, vessel_boundary_event
@@ -224,7 +224,7 @@ class Poincare:
             raise ValueError("Angular step and block settings require toroidal_angle tracing")
         self.field = AngleField(field) if self.angular else field
         self.block_spins = DEFAULT_TRACE_BLOCK_SPINS if trace_block_spins is None else trace_block_spins
-        self.max_step_rad = np.inf if max_step_rad is None else max_step_rad
+        self.max_step_rad = self.field.dphi if self.angular and max_step_rad is None else max_step_rad
         self.solver = solver
         self.rtol = rtol
         self.atol = atol
@@ -258,6 +258,9 @@ class Poincare:
         hits = []
         wall = np.empty((0, 3))
         turns = float(spins)
+        steps = 0
+        # Norm of the two componentwise error scales inside the vessel.
+        step_error = np.sqrt(2)*self.atol + self.rtol*(field.R0 + field.a)
         for start in range(0, spins, block):
             # Every block starts at the same physical phi, even with a lab
             # error field. Reset the angle to avoid accumulating grid roundoff.
@@ -266,30 +269,43 @@ class Poincare:
             angles = (first + direction * np.arange(size * nplanes)) * spacing
             if grid.is_integer() or direction * (end - angles[-1]) <= 0:
                 angles[-1] = end
-                samples = angles
-            else:
-                # Off-plane endpoint for restart only, never a crossing.
-                samples = np.append(angles, end)
 
             solution = solve_ivp(
-                field.rhs, (launch, end), rz, t_eval=samples, events=vessel,
+                field.rhs, (launch, end), rz, dense_output=True, events=vessel,
                 method=self.solver, rtol=self.rtol, atol=self.atol, max_step=self.max_step_rad,
             )
             if solution.status < 0:
                 raise RuntimeError(f"Field-line integration failed: {solution.message}")
-            count = min(len(solution.t), len(angles))
-            if count:
-                radius, height = solution.y[:, :count]
-                phi = angles[:count]
-                hits.append(np.column_stack((radius * np.cos(phi), -radius * np.sin(phi), height)))
-            if solution.status == 1:
-                event = solution.t_events[0][0]
-                radius, height = solution.y_events[0][0]
+            # Budget one machine-scale rounding per accepted state update plus
+            # the launch and coordinate conversions, including earlier blocks.
+            previous_steps = steps
+            steps += len(solution.t) - 1
+            tolerance = (8 + steps) * np.finfo(float).eps * field.R0
+            event = first_wall(solution, field, tolerance, previous_steps=previous_steps, step_error=step_error)
+            terminal_plane = False
+            if event is not None:
+                radius, height = solution.sol(event)
+                # Convert radial roundoff to angular uncertainty at the root.
+                # Bound the linearization near tangencies and never span two planes.
+                dr, dz = field.rhs(event, (radius, height))
+                normal = abs((radius - field.R0)*dr + height*dz) / field.a
+                coincidence = min(spacing/2, np.sqrt(np.finfo(float).eps),
+                                  tolerance/normal if normal else 0.)
+                count = np.searchsorted(direction * angles, direction * event, side="right")
+                terminal_plane = (event != launch and count < len(angles)
+                                  and abs(angles[count] - event) <= coincidence)
+                if terminal_plane:
+                    event = angles[count]
+                angles = angles[:count]
                 wall = np.array([[radius * np.cos(event), -radius * np.sin(event), height]])
-                turns = start + abs(event - launch) / (2 * np.pi)
-                # A terminal root rounded just before a plane can exclude it from t_eval.
-                if count < len(angles) and event != launch and np.isclose(
-                        event, angles[count], rtol=0, atol=1e-12):
+                turns = start + (size if abs(end - event) <= coincidence else abs(event - launch) / (2 * np.pi))
+            if len(angles):
+                radius, height = solution.sol(angles)
+                if np.any(np.hypot(radius - field.R0, height) > field.a + tolerance):
+                    raise RuntimeError("Unresolved wall interception before exterior Poincaré crossing")
+                hits.append(np.column_stack((radius * np.cos(angles), -radius * np.sin(angles), height)))
+            if event is not None:
+                if terminal_plane:
                     hits.append(wall)
                 break
             rz = solution.y[:, -1].copy()
