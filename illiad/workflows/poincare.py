@@ -167,6 +167,9 @@ def run_poincare(resolved: str | Path | ResolvedConfig, *, rerun: bool = False) 
         log = logs.enter_context(stage_log(resolved, "poincare"))
         log.info("Magnetic analysis: %s\nPreflight: %.3f s", paths.bfield, perf_counter() - started)
         _log_settings(log, config, radii)
+        if tracer.angular:
+            log.info("Angular interpolation: trilinear nodal derivatives, minimum nodal |B_phi|: %g T",
+                     tracer.field.min_nodal_bphi)
         directions = "forward and reverse" if double else "forward only"
         status(log, f"{paths.bfield}: tracing {len(seeds)} launch surfaces ({directions}). "
                f"Solver workers: {trace_workers}.")
