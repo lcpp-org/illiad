@@ -1,4 +1,4 @@
-"""Native Warp grids for the release's toroidal-volume interpolation.
+"""Native Warp grids with trilinear sampling in geometric (rho, theta, phi).
 
 The device functions accept finite queries and leave domain rejection and
 wall termination to callers.
@@ -45,7 +45,7 @@ class CornerWeights:
     upper: wp.vec3i
     lower: wp.vec3i
     sector: int
-    volumes: _Vec8d
+    weights: _Vec8d
 
 
 @wp.func
@@ -101,7 +101,7 @@ def rotate_z(v: wp.vec3d, angle: wp.float64):
 
 @wp.func
 def get_weights(g: GridGeometry, rtp: wp.vec3d, clamp_exterior: bool = False):
-    """Eight opposing subcell volumes, with the radial index changing fastest.
+    """Unnormalized trilinear weights, with the radial index changing fastest.
 
     Pass a nonnegative minor radius. Theta is zero on the axis. At the wall
     the last radial cell has a full upper fraction. Beyond the wall, keep the
@@ -109,7 +109,6 @@ def get_weights(g: GridGeometry, rtp: wp.vec3d, clamp_exterior: bool = False):
     with clamp_exterior=True.
     """
     zero = wp.float64(0.0)
-    half = wp.float64(0.5)
     r = rtp[0]
     theta = zero
     if r > zero:
@@ -130,27 +129,20 @@ def get_weights(g: GridGeometry, rtp: wp.vec3d, clamp_exterior: bool = False):
     ip = wp.clamp(int(wp.floor(phi_local / g.dphi)), 0, g.nphi - 1)
     et = wp.clamp(theta - wp.float64(it) * g.dtheta, zero, g.dtheta)
     ep = wp.clamp(phi_local - wp.float64(ip) * g.dphi, zero, g.dphi)
-    r_low = wp.float64(ir) * g.dr
-    theta_high = wp.float64(it + 1) * g.dtheta
 
-    # The prototype's opposing volumes, factored over the two phi widths.
     inv_er = g.dr - er
     inv_et = g.dtheta - et
-    radial_high = (r_low + half * er) * er
-    radial_low = (r + half * inv_er) * inv_er
-    c_high = wp.cos(theta_high)
-    c_local = wp.cos(theta)
-    a1 = (g.R0 + r_low * c_high) * radial_high * et
-    a2 = (g.R0 + r * c_high) * radial_low * et
-    a3 = (g.R0 + r_low * c_local) * radial_high * inv_et
-    a4 = (g.R0 + r * c_local) * radial_low * inv_et
+    a1 = er * et
+    a2 = inv_er * et
+    a3 = er * inv_et
+    a4 = inv_er * inv_et
     inv_ep = g.dphi - ep
 
     w = CornerWeights()
     w.upper = wp.vec3i(ir + 1, it, ip)
     w.lower = wp.vec3i(ir, (it - 1 + g.ntheta) % g.ntheta, (ip - 1 + g.nphi) % g.nphi)
     w.sector = sector
-    w.volumes = _Vec8d(a1 * ep, a2 * ep, a3 * ep, a4 * ep,
+    w.weights = _Vec8d(a1 * ep, a2 * ep, a3 * ep, a4 * ep,
                        a1 * inv_ep, a2 * inv_ep, a3 * inv_ep, a4 * inv_ep)
     return w
 
@@ -173,8 +165,8 @@ def interpolate_vector(grid: VectorGrid, w: CornerWeights):
         corner = grid.values[idx[0], idx[1], idx[2]]
         if i >= 4 and periodic and w.upper[2] == 0:
             corner = rotate_z(corner, grid.geometry.phi_max)
-        value = value + corner * w.volumes[i]
-        total = total + w.volumes[i]
+        value = value + corner * w.weights[i]
+        total = total + w.weights[i]
     value = value / total
     if periodic:
         value = rotate_z(value, -wp.float64(w.sector) * grid.geometry.phi_max)
@@ -190,7 +182,7 @@ def full_torus_weights(g: GridGeometry, w: CornerWeights):
     lower_phi = (corners.upper[2] - 1 + nphi) % nphi
     corners.lower = wp.vec3i(w.lower[0], w.lower[1], lower_phi)
     corners.sector = 0
-    corners.volumes = w.volumes
+    corners.weights = w.weights
     return corners
 
 
@@ -201,8 +193,8 @@ def interpolate_scalar(grid: ScalarGrid, w: CornerWeights):
     total = wp.float64(0.0)
     for i in range(8):
         idx = _corner_indices(w, i)
-        value = value + grid.values[idx[0], idx[1], idx[2]] * w.volumes[i]
-        total = total + w.volumes[i]
+        value = value + grid.values[idx[0], idx[1], idx[2]] * w.weights[i]
+        total = total + w.weights[i]
     return value / total
 
 

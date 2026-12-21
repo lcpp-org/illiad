@@ -77,6 +77,11 @@ angle `theta` starts outboard and increases toward +Z. Angles can be negative
 or exceed a full turn. At zero minor radius the poloidal angle is undefined
 and evaluation uses zero by convention.
 
+`Mesh.evaluate` interpolates Cartesian components trilinearly in geometric
+`(rho, theta, phi)`. It aligns corners across the sector seam, rotates the
+result into the laboratory frame and adds the uniform error field once.
+Interpolating a rotating vector can change its magnitude between nodes.
+
 `Mesh.evaluate` accepts lists and NumPy arrays shaped `(3,)` or `(N, 3)`.
 It returns float64 laboratory Cartesian `(Bx, By, Bz)` in tesla with the
 input shape, including an empty `(0, 3)` batch. Each point must be finite and
