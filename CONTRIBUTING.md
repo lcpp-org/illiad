@@ -79,7 +79,7 @@ setup and explicit tolerances with units or a discretization rationale.
 The suite checks package imports, CLI behavior, configuration, stage paths,
 manifests, and plotting. Numerical cases include a circular current loop,
 magnetic field interpolation, Poincaré crossings, flux reconstruction,
-Boris orbits, collisions, and a radial SOL profile. Workflow tests exercise
+Boris orbits, collisions, and particle plane crossings. Workflow tests exercise
 field generation, Poincaré tracing, flux profiles, and ion transport.
 
 ## Scientific changes

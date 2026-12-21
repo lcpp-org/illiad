@@ -425,8 +425,8 @@ imageio-ffmpeg 0.6.0 with FFmpeg 7.0.2.
 ## Python API and output compatibility
 
 The [Python namespace](PUBLIC_NAMESPACE.md) lists the stage and numerical
-interfaces. Flat v1 inputs, `IOHandler`, and the v1 flux and SOL command
-interfaces are retired. Schema 3 requires a managed fieldsolver ancestor.
+interfaces. Flat v1 inputs, `IOHandler`, and the v1 flux commands are
+retired. Schema 3 requires a managed fieldsolver ancestor.
 Regenerate previous trees using the current JSON templates.
 Each v2 stage publishes its effective
 configuration and product references in `manifest.json`. The

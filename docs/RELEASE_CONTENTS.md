@@ -8,9 +8,9 @@ Python package. Release artifacts are narrower than the research working tree.
 The wheel contains:
 
 - The `illiad` package, including `illiad.cli`, `illiad.flux`, `illiad.mesh`,
-  `illiad.sol`, `illiad.workflows`, and the Poincare, Boris, collision, particle,
-  utility and plotting modules, and `illiad.visualization` for trajectory
-  playback and export.
+  `illiad.fieldsolver`, `illiad.workflows`, the Poincaré, Boris, collision,
+  particle, utility and plotting modules, and `illiad.visualization` for
+  trajectory playback and export.
 - Distribution metadata, dependencies, the GPL-3.0-only license and one
   console entry point, `illiad`. Both `illiad` and `python -m illiad` offer
   the `fieldsolver`, `poincare`, `flux-profile` and `boris` subcommands.
@@ -32,11 +32,9 @@ The source archive includes:
 
 - `README.md`, `CHANGELOG.md`, `LICENSE`, `pyproject.toml`, `MANIFEST.in`, and
   Markdown files under `docs/`.
-- The four stage templates.
+- Example inputs for all four stages and a fieldsolver smoke test.
 - Python sources under `illiad/`.
 - Small reference CSV files and `input_files/coils.wega_with_VFCoils`.
-
-The wheel also contains the Biot–Savart solver and SOL numerical utilities.
 
 ## Excluded Content
 
