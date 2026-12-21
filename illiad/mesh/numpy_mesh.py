@@ -254,6 +254,13 @@ class Mesh:
             result[i] = self.interpField(point, Cart=False)[0]
         return result.reshape(points.shape)
 
+    def _cartesian_rtp(self, point):
+        """Cap only exterior roundoff from XYZ conversion, as in evaluate."""
+        rtp = XYZ_to_RTP(point, self.R0)
+        if 0.0 < rtp[0] - self.r_max <= 4 * np.finfo(np.float64).eps * max(self.R0, self.r_max):
+            rtp[0] = self.r_max
+        return rtp
+
     def interpField(self, point_XYZ, Cart=True):
         """
         Returns the interpolated field values at a point defined in Cartesian coordinates.
@@ -276,8 +283,7 @@ class Mesh:
         """
         Npts = 1 #Npts = point_XYZ.shape[0]
 
-        if Cart: point_RTP = XYZ_to_RTP(point_XYZ, self.R0) #.to(device)
-        else: point_RTP = point_XYZ #.to(device)
+        point_RTP = self._cartesian_rtp(point_XYZ) if Cart else point_XYZ
 
         # periodic boundarys
         r_local  = point_RTP[0]
@@ -442,8 +448,7 @@ class Mesh:
         """
         Npts = 1 #Npts = point_XYZ.shape[0]
 
-        if Cart: point_RTP = XYZ_to_RTP(point_XYZ, self.R0) #.to(device)
-        else: point_RTP = point_XYZ #.to(device)
+        point_RTP = self._cartesian_rtp(point_XYZ) if Cart else point_XYZ
 
         # periodic boundarys
         r_local  = point_RTP[0]
@@ -459,8 +464,11 @@ class Mesh:
         thindex, th_el = np.divmod(th_local, self.dtheta)
         phindex, ph_el = np.divmod(ph_local, self.dphi)
         rindex, r_el = np.divmod(r_local, self.dr)
-        if r_local >= self.r_max:
+        if r_local > self.r_max:
             rindex = self.nr - 2
+        elif r_local == self.r_max or rindex >= self.nr - 1:
+            rindex = self.nr - 2
+            r_el = self.dr
 
         r_low = rindex * self.dr
         th_low = (thindex+1) * self.dtheta

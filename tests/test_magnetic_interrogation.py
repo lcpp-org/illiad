@@ -25,6 +25,27 @@ def test_radial_interpolation_reaches_both_endpoints(a, nr):
     np.testing.assert_allclose(field.evaluate(rtp, "toroidal"), low_level, rtol=0, atol=1e-12)
 
 
+@pytest.mark.parametrize("a,nr", [(0.25, 5), (0.19, 6), (0.19, 191)])
+def test_scalar_radial_nodes_and_wall_roundoff(tmp_path, a, nr):
+    field = Mesh(0.72, a)
+    radial = np.r_[np.linspace(1., 4., nr - 2), 7., 31.]
+    path = tmp_path / "scalar.npy"
+    np.save(path, np.broadcast_to(radial, (10, 8, nr)))
+    field.loadScalarField(path, [0, 1, 1])
+
+    def sample(rho):
+        return field.interpScalarField([rho, np.pi / 2, 0.], Cart=False)[0].item()
+
+    np.testing.assert_allclose([sample(r) for r in np.linspace(0., a, nr)], radial, rtol=0, atol=1e-12)
+    assert sample(np.nextafter(a, 0.)) == pytest.approx(31., abs=1e-12)
+    assert sample(a - 1e-6 * field.dr) == pytest.approx(31., abs=3e-5)
+    # Explicit exterior trial radii retain their remainder in the last cell.
+    assert sample(np.nextafter(a, np.inf)) == pytest.approx(7., abs=1e-12)
+
+    outside_xyz = [np.nextafter(field.R0 + a, np.inf), 0., 0.]
+    assert field.interpScalarField(outside_xyz)[0].item() == pytest.approx(31., abs=1e-12)
+
+
 def test_wall_fix_preserves_internal_exterior_evaluations():
     field = Mesh(1., 0.25)
     values = np.zeros((3, 3, 4, 4))
@@ -151,6 +172,7 @@ def test_public_wall_accepts_roundoff_in_all_modes(nodal_field):
     field, _ = nodal_field
     expected = field.evaluate([field.a, 0., 0.], "toroidal")
     outside_xyz = [np.nextafter(field.R0 + field.a, np.inf), 0., 0.]
+    np.testing.assert_array_equal(field.interpField(outside_xyz)[0], expected)
     np.testing.assert_array_equal(field.evaluate(outside_xyz, "xyz"), expected)
     np.testing.assert_array_equal(field.evaluate(outside_xyz, "cylindrical"), expected)
     np.testing.assert_array_equal(field.evaluate([np.nextafter(field.a, np.inf), 0., 0.], "toroidal"), expected)
