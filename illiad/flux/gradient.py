@@ -89,12 +89,18 @@ class FluxGradientor:
 
 
     def calculate_gradients(self, scalar):
-        """Calculate the RTP components of -grad(flux).
+        """Calculate the physical RTP components of -grad(scalar).
+
+        At the geometric axis the scalar should be single-valued for each
+        phi. Project the second-order one-sided radial field onto cos(theta)
+        and sin(theta) to recover E_R and E_Z.
+        Resolve that vector in each local basis without dividing by rho.
+        The clockwise toroidal component remains -d(scalar)/dphi / R0.
 
         Stores:
-            self.flux_grad_radial: Radial component of -grad(flux).
-            self.flux_grad_poloidal: Poloidal component of -grad(flux).
-            self.flux_grad_toroidal: Toroidal component of -grad(flux).
+            self.flux_grad_radial: Radial component of -grad(scalar).
+            self.flux_grad_poloidal: Poloidal component of -grad(scalar).
+            self.flux_grad_toroidal: Toroidal component of -grad(scalar).
         """
 
         # GRADIENT CALCULATION: remember to divide by the coordinate scale factors:
@@ -126,6 +132,15 @@ class FluxGradientor:
         flux_grad_toroidal = -flux_gradient_toroidal / (
             self.field.R0 + self.grid_rad * np.cos(self.grid_theta)
         )
+        if self.rads[0] == 0:
+            # On the uniform ring, cos and sin are orthogonal with mean square 1/2.
+            c, s = np.cos(self.thetas), np.sin(self.thetas)
+            radial = flux_grad_radial[:, :, 0]
+            e_R = 2 * np.mean(radial * c, axis=1, keepdims=True)
+            e_Z = 2 * np.mean(radial * s, axis=1, keepdims=True)
+            flux_grad_radial[:, :, 0] = e_R * c + e_Z * s
+            flux_grad_poloidal[:, :, 0] = -e_R * s + e_Z * c
+
         self.flux_grad_radial = flux_grad_radial
         self.flux_grad_poloidal = flux_grad_poloidal
         self.flux_grad_toroidal = flux_grad_toroidal
@@ -203,6 +218,10 @@ class FluxGradientor:
         self.efield_xyz_array_linear[0] = Ex_linear.reshape(self.efield_xyz_array_linear[0].shape)
         self.efield_xyz_array_linear[1] = Ey_linear.reshape(self.efield_xyz_array_linear[1].shape)
         self.efield_xyz_array_linear[2] = Ez_linear.reshape(self.efield_xyz_array_linear[2].shape)
+        if self.rads[0] == 0:
+            # Store one Cartesian value exactly, independent of basis rotation roundoff.
+            axis = self.efield_xyz_array_linear[:, 0]
+            axis[:] = axis[:, :1]
 
 
     def electric_field(self, scalar, *, lcfs_reader=None):

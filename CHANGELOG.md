@@ -5,6 +5,8 @@ Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ## [Unreleased]
 
+- Reconstruct a single Cartesian electric field at each geometric-axis
+  position from the radial derivatives around the poloidal ring (#108).
 - Fix NumPy scalar sampling at the vessel wall and account for roundoff
   when converting Cartesian wall points to mesh coordinates (#104).
 - Use trilinear interpolation in geometric `(rho, theta, phi)` for NumPy

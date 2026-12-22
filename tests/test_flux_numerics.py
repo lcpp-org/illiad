@@ -265,7 +265,6 @@ def test_cartesian_negative_gradient_of_potential():
     xyz = grad.electric_field(volts)
     er = -6*r - 2*np.cos(t)
     et = 2*np.sin(t)
-    et[:, :, 0] = 0  # coordinate-axis convention
     ep = -0.2*np.cos(p)/(mesh.R0 + r*np.cos(t))
     np.testing.assert_allclose(grad.flux_grad_radial, er, atol=1e-13)
     np.testing.assert_allclose(grad.flux_grad_poloidal, et, atol=0.013)
@@ -274,6 +273,27 @@ def test_cartesian_negative_gradient_of_potential():
     expected = np.array([horizontal*np.cos(p) - ep*np.sin(p),
                          -horizontal*np.sin(p) - ep*np.cos(p), er*np.sin(t) + et*np.cos(t)])
     np.testing.assert_allclose(xyz, expected.transpose(0, 3, 2, 1), atol=0.014)
+    # The periodic centered derivative of sin(phi) includes the seam at 2*pi.
+    q = 0.2*np.cos(phi)*np.sinc(2/len(phi))/mesh.R0
+    axis = np.array([-2*np.cos(phi) + q*np.sin(phi),
+                     2*np.sin(phi) + q*np.cos(phi), np.zeros_like(phi)])
+    np.testing.assert_allclose(xyz[:, 0, 0], axis, rtol=0, atol=1e-13)
+    np.testing.assert_array_equal(np.ptp(xyz[:, 0], axis=1), 0)
+
+
+@pytest.mark.parametrize("ntheta", [3, 7])
+def test_displaced_quadratic_axis_field(ntheta):
+    mesh = grid(ntheta)
+    phi = np.arange(1, 9)*np.pi/4
+    theta = np.arange(1, ntheta+1)[:, None]*2*np.pi/ntheta
+    r = np.linspace(0, mesh.r_max, mesh.nr)
+    volts = 25*(r*np.cos(theta) - 0.06)**2 + 50*(r*np.sin(theta) + 0.04)**2
+    grad = FluxGradientor(mesh, {"PHI_DEG": np.degrees(phi)})
+    xyz = grad.electric_field(np.broadcast_to(volts, (len(phi), *volts.shape)))
+    # E_R = 3 V/m and E_Z = -4 V/m at the geometric origin.
+    axis = np.array([3*np.cos(phi), -3*np.sin(phi), np.full_like(phi, -4)])
+    np.testing.assert_allclose(xyz[:, 0, 0], axis, rtol=0, atol=1e-13)
+    np.testing.assert_array_equal(np.ptp(xyz[:, 0], axis=1), 0)
 
 
 def test_alpha_scan_from_saved_grid(tmp_path):
@@ -288,4 +308,6 @@ def test_alpha_scan_from_saved_grid(tmp_path):
         # At theta=phi=2pi, Ex is the outward radial component.
         ex = gradient.electric_field(shape_profile(raw, alpha))[0, :, -1, -1]
         expected = alpha/mesh.r_max * (radii/mesh.r_max)**(alpha - 1)
+        # The alpha=1 cusp has no unique derivative, but no first harmonic either.
+        expected[0] = 0
         np.testing.assert_allclose(ex, expected, atol=1e-13)
