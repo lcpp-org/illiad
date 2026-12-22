@@ -83,12 +83,12 @@ fields and the output root start at the directory where you run ILLIAD.
 
 ### Check a configuration
 
-After running the [smoke test](../README.md#quick-start), save the following as
-`input_files/check.json` to inspect defaults on the coarse basis.
+After generating the [standard basis](../README.md#quick-start), save the
+following as `input_files/check.json` to inspect the integration defaults.
 
 ```json
 {
-  "ANALYSIS": {"MACHINE": "HIDRA", "BASIS": "smoke", "BFIELD": "check"},
+  "ANALYSIS": {"MACHINE": "HIDRA", "BASIS": "standard", "BFIELD": "check"},
   "INTEGRATION": {"NTHREADS": 1}
 }
 ```
@@ -104,13 +104,11 @@ print(case.configuration["INTEGRATION"])
 `resolve_config(input_file, stage, invocation_dir=None)` checks JSON and
 required ancestor metadata without starting a solver or writing outputs.
 Pass `invocation_dir` to change the base directory. The workflows perform
-additional checks on arrays and geometry. For the production mesh, use
-`"BASIS": "standard"` after generating it.
+additional checks on arrays and geometry.
 
 ## fieldsolver
 
-[Production example](../input_files/v2_fieldsolver.example.json) ·
-[Smoke example](../input_files/v2_fieldsolver_smoke.example.json) ·
+[Example input](../input_files/v2_fieldsolver.example.json) ·
 [Coil format and basis files](IO_ARCHITECTURE.md#magnetic-basis-generation)
 
 Put all three keys in `FIELDSOLVER`. This stage creates an immutable basis.

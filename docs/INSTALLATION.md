@@ -15,9 +15,8 @@ python -m illiad --version
 python -c "import warp as wp; print(wp.get_devices())"
 ```
 
-The [smoke test](../README.md#quick-start) exercises the field solver on a
-small mesh. If you already have a `smoke` basis, copy the smoke JSON and
-change `ANALYSIS.BASIS` before running it again.
+Once the environment checks pass, follow the [Quick start](../README.md#quick-start)
+to generate the HIDRA magnetic field basis.
 
 ## Windows PowerShell
 
@@ -28,7 +27,6 @@ interpreter directly. This also works when Windows blocks `illiad.exe`.
 ```powershell
 .\.venv\Scripts\python.exe -m pip install .
 .\.venv\Scripts\python.exe -m illiad --help
-.\.venv\Scripts\python.exe -m illiad fieldsolver input_files/v2_fieldsolver_smoke.example.json
 ```
 
 ## CPU and NVIDIA GPU
@@ -45,7 +43,7 @@ check above on the host that will perform the calculation.
 To force CPU execution for one command in Bash, use
 
 ```bash
-CUDA_VISIBLE_DEVICES=-1 python -m illiad fieldsolver input_files/v2_fieldsolver_smoke.example.json
+CUDA_VISIBLE_DEVICES=-1 python -m illiad fieldsolver input_files/v2_fieldsolver.example.json
 ```
 
 In PowerShell, set `$env:CUDA_VISIBLE_DEVICES = "-1"` before launching Python.

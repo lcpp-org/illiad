@@ -19,8 +19,8 @@ use `results` to find the numerical files under `data/`.
 
 ## Stage directories
 
-The [four example commands](../README.md#analysis-workflow) produce this
-hierarchy. The separate smoke test stops at `output/HIDRA/smoke/`.
+The [Quick start](../README.md#quick-start) and
+[analysis workflow](../README.md#analysis-workflow) produce this hierarchy.
 
 ```text
 output/HIDRA/

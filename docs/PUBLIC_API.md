@@ -139,8 +139,8 @@ Use `null` only where the reference explicitly allows it.
 
 The [basis generation contract](IO_ARCHITECTURE.md#magnetic-basis-generation)
 defines the geometry, mesh counts, coil set entries, and output safety policy.
-The production template supplies all three HIDRA bases used by the magnetic
-example. Use `v2_fieldsolver_smoke.example.json` for an inexpensive check.
+The template generates all three HIDRA coil fields used by the Poincaré
+example.
 
 ### `v2_poincare.example.json`
 

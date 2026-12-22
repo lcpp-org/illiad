@@ -2,9 +2,9 @@
 
 **Illinois Lagrangian Ion Advection and Deposition**
 
-ILLIAD models where impurity ions strike the wall of the HIDRA stellarator.
-It computes magnetic fields from coil geometry, traces field lines and
-follows individual ions through prescribed electric and magnetic fields.
+ILLIAD is a Python framework for modeling magnetic topology, trace impurity-ion transport and wall deposition in stellarator plasmas and their scrape-off layer (SOL).
+
+The code was developed for lithium evaporation experiments in the HIDRA stellarator at the University of Illinois Urbana-Champaign. ILLIAD connects reconstructed HIDRA fields to kinetic particle tracing so wall-deposition patterns can be compared with magnetic topology, background-plasma models, and lithium ion dynamics.
 
 [Install](#requirements-and-installation) · [Quick start](#quick-start) ·
 [JSON inputs and commands](docs/INPUTS.md) · [Python API](docs/PUBLIC_API.md)
@@ -45,23 +45,22 @@ python -m pip install .
 
 ## Quick start
 
-From the `illiad` directory, run a small magnetic field calculation.
+From the `illiad` directory, generate the basis files for HIDRA’s magnetic
+field. This calculation can take considerable time on CPU.
 
 ```bash
-python -m illiad fieldsolver input_files/v2_fieldsolver_smoke.example.json
+python -m illiad fieldsolver input_files/v2_fieldsolver.example.json
 ```
 
-Look for **`Finished 3 basis fields`**. The three coil fields are in
-`output/HIDRA/smoke/data/`. To repeat the test, give `ANALYSIS.BASIS`
-a new name in a copy of the JSON file.
+The solver writes the toroidal, helical and vertical coil fields to
+`output/HIDRA/standard/data/` as `tor.npy`, `hel.npy` and `vert.npy`.
 
 ## Analysis workflow
 
-The full HIDRA example uses a finer mesh and can take considerable time on
-CPU. Run these commands in order. For a Poincaré plot, stop after the second.
+With the [Quick start](#quick-start) basis in place, run these commands in
+order. For a Poincaré plot, stop after the first command.
 
 ```bash
-illiad fieldsolver input_files/v2_fieldsolver.example.json
 illiad poincare input_files/v2_poincare.example.json
 illiad flux-profile input_files/v2_flux_profile.example.json
 illiad boris input_files/v2_ion_transport.example.json
