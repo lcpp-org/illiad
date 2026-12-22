@@ -4,6 +4,7 @@ Notable changes to ILLIAD are recorded here. The project follows Semantic
 Versioning for the stable interfaces defined in `docs/PUBLIC_API.md`.
 
 ## [Unreleased]
+## [2.0.0-beta.1] - 2026-12-22
 
 - Reconstruct a single Cartesian electric field at each geometric-axis
   position from the radial derivatives around the poloidal ring (#108).

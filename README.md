@@ -9,7 +9,7 @@ The code was developed for lithium evaporation experiments in the HIDRA stellara
 [Install](#requirements-and-installation) · [Quick start](#quick-start) ·
 [JSON inputs and commands](docs/INPUTS.md) · [Python API](docs/PUBLIC_API.md)
 
-**v2.0 alpha** · Scientific verification and validation are ongoing.
+**v2.0 beta** · Scientific verification and validation are ongoing.
 
 ## Requirements and installation
 
