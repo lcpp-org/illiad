@@ -1,17 +1,18 @@
 # ILLIAD Public API
 
-This document defines the public interface on the ILLIAD v2.0 release branch. Interfaces
-not listed here are implementation details even when they are importable from
-a source checkout.
+[Workflow arguments](INPUTS.md#python-arguments) · [Field queries](#magnetic-field-interrogation) ·
+[Figures](#static-figures) · [Trajectory viewer](#trajectory-visualization) ·
+[Public imports](PUBLIC_NAMESPACE.md)
 
-The Python workflows and CLI use the same JSON inputs for basis generation, magnetic tracing,
-flux profiles, and ion transport. The Python namespace also exposes numerical
-routines for programmatic research use.
+This document describes the public ILLIAD v2.0 interface. The Python
+workflows and CLI share the [same JSON inputs](INPUTS.md). Numerical
+research interfaces are provisional. Other importable implementation
+details can change between versions.
 
 ## Versioning Policy
 
-ILLIAD follows [Semantic Versioning 2.0.0](https://semver.org/). The installed
-version is available as:
+ILLIAD follows [Semantic Versioning 2.0.0](https://semver.org/). To check the
+installed version, import `__version__`.
 
 ```python
 from illiad import __version__
@@ -19,12 +20,12 @@ from illiad import __version__
 
 For the 1.x series, incompatible changes to active command names, documented
 JSON keys, or stable Python utilities require a major release. Minor releases
-may add backward-compatible commands, keys, and functionality; patch releases
+may add backward-compatible commands, keys, and functionality. Patch releases
 contain backward-compatible fixes and documentation changes. Interfaces
 explicitly labeled provisional are excluded from these stability guarantees.
 
 Numerical results also depend on scientific inputs, dependency versions,
-stochastic sampling, and hardware; the version contract does not promise
+stochastic sampling, and hardware. The version alone does not guarantee
 bitwise-identical output.
 
 ## v2 stage configuration
@@ -32,8 +33,8 @@ bitwise-identical output.
 `illiad.config.resolve_config(input_file, stage, invocation_dir=None)` returns
 a `ResolvedConfig` exposing stage paths, the source filename and a JSON-native
 effective configuration. Invalid inputs or ancestors raise `ConfigError`.
-The stage schemas and validation boundaries are documented in
-[the I/O contract](IO_ARCHITECTURE.md#nested-stage-inputs).
+See the [configuration check](INPUTS.md#check-a-configuration) and
+[ancestor requirements](IO_ARCHITECTURE.md#nested-stage-inputs).
 
 ## Magnetic field interrogation
 
@@ -95,50 +96,51 @@ is undefined at zero magnitude.
 
 ## Installed Commands
 
-| Command | Python call | Purpose | Configuration |
-| --- | --- | --- | --- |
-| `illiad fieldsolver INPUTS` | `illiad.fieldsolve(path)` | Generate reusable magnetic basis arrays from coil geometry. | `input_files/v2_fieldsolver.example.json` |
-| `illiad poincare INPUTS` | `illiad.poincare(path)` | Trace field lines and reconstruct Poincare surfaces. | `input_files/v2_poincare.example.json` |
-| `illiad flux-profile INPUTS` | `illiad.flux_profile(path)` | Reconstruct a flux profile and optionally generate scalar and electric fields. | `input_files/v2_flux_profile.example.json` |
-| `illiad boris INPUTS` | `illiad.boris(path)` | Run full-orbit test-ion transport. | `input_files/v2_ion_transport.example.json` |
+| Command | Python call | JSON reference |
+| --- | --- | --- |
+| `illiad fieldsolver INPUTS` | `illiad.fieldsolve(path)` | [Coil basis](INPUTS.md#fieldsolver) |
+| `illiad poincare INPUTS` | `illiad.poincare(path)` | [Magnetic analysis](INPUTS.md#poincare) |
+| `illiad flux-profile INPUTS` | `illiad.flux_profile(path)` | [Profile and fields](INPUTS.md#flux-profile) |
+| `illiad boris INPUTS` | `illiad.boris(path)` | [Ion transport](INPUTS.md#boris) |
 
-Pass the path to one JSON file. Relative paths resolve from the working
-directory. Use `illiad --help`, `illiad <command> --help` or `illiad --version`.
-The module form accepts the same arguments, for example
-`python -m illiad flux-profile profile.json`.
+### Run the workflow from Python
 
-The CLI exits with 0 on success, 2 for usage or configuration errors and 1 for workflow failures.
+Save this script in the repository root. The main guard lets Poincaré workers start safely.
 
-After `import illiad`, pass a string or `pathlib.Path` to any workflow.
-All four inputs require `ANALYSIS.MACHINE` and `ANALYSIS.BASIS`.
-Poincaré adds `ANALYSIS.BFIELD` to identify the magnetic configuration.
-The profile and transport inputs retain that identifier and add
-`ANALYSIS.PROFILE` and then `ANALYSIS.RUN`.
-`fieldsolve` returns `None` and protects the named basis. The three
-downstream workflows also accept an existing
-`ResolvedConfig` for the matching stage and return the results dictionary
-published in the manifest. Python callers receive exceptions directly.
+```python
+from pathlib import Path
 
-Existing stages cause an error by default. To archive and replace a leaf
-stage, use `--rerun` or the keyword-only argument `rerun=True`, as in
-`illiad.poincare("magnetic.json", rerun=True)`. Field generation has no
-rerun option. See the [guarded Python example](../README.md#run-the-same-workflow-from-python)
-for multiprocessing.
+import illiad
+
+if __name__ == "__main__":
+    inputs = Path("input_files")
+    illiad.fieldsolve(inputs / "v2_fieldsolver.example.json")
+    illiad.poincare(inputs / "v2_poincare.example.json")
+    illiad.flux_profile(inputs / "v2_flux_profile.example.json")
+    results = illiad.boris(inputs / "v2_ion_transport.example.json")
+    print(results["N_WALL_IMPACTS"], "wall impacts")
+```
+
+`fieldsolve` returns `None`. The three downstream functions
+return the published results dictionary and accept a path or a matching
+`ResolvedConfig`. Python callers receive exceptions directly.
+
+See [command options and exit codes](INPUTS.md#commands) and
+[archive and rerun rules](IO_ARCHITECTURE.md#reruns-and-writer-claims).
 
 ## JSON Configuration Interface
 
-The templates in the command table above contain complete example inputs.
-Copy a template to a filename ending in `.json` before customizing
-it; ordinary JSON files are ignored so run-specific inputs are not committed
-accidentally. Values use JSON types, array-like values use arrays, and optional
-values use `null`.
+The [templates](../input_files/) show runnable cases. The
+[input reference](INPUTS.md) lists every writable key, including optional
+settings absent from the examples. Omit a key to request its default.
+Use `null` only where the reference explicitly allows it.
 
 ### `v2_fieldsolver.example.json`
 
 The [basis generation contract](IO_ARCHITECTURE.md#magnetic-basis-generation)
 defines the geometry, mesh counts, coil set entries, and output safety policy.
-The production template supplies all three HIDRA bases used by the magnetic
-example. Use `v2_fieldsolver_smoke.example.json` for an inexpensive check.
+The template generates all three HIDRA coil fields used by the Poincaré
+example.
 
 ### `v2_poincare.example.json`
 
@@ -152,26 +154,13 @@ manifest results are documented in the [magnetic stage contract](IO_ARCHITECTURE
 
 ### `v2_flux_profile.example.json`
 
-Run `illiad flux-profile INPUTS` or call
-`illiad.flux_profile(path)`.
-Both use the completed magnetic parent. `--rerun` (Python `rerun=True`)
-archives an existing leaf profile. A successful call returns the same results
-dictionary published in the manifest.
-
-By default, `FLUX.STRAIGHT_ANGLE` and `FLUX.PLOT_STRAIGHT_ANGLE` save numerical
-straight-angle coordinates and their plots on the `FLUX.NPHI` reconstruction
-planes. Set `STRAIGHT_ANGLE=false` to disable both unless explicitly requesting
-straight-angle plots, or set `PLOT_STRAIGHT_ANGLE=false` to keep coordinates
-without plots. The optional controls are `SL_NTHETA`
-(64), `SL_MODES` (8), `SL_REGULARIZATION` (1e-8), and `SL_MAX_REL_ERROR` (0.03
-of cross-section diameter). The manifest points to `data/straight_angle` and
-its `diagnostics.json`. Each plane NPZ stores `(surface, multiplicity, lobe)`
-rows and Fourier coefficients for `(R−R0, Z)` in metres in the order
-`[1, cos(θ), …, cos(Mθ), sin(θ), …, sin(Mθ)]`. `return_offset` identifies the
-chart within the stored toroidal interval. Island charts may permute across
-its seam. `frequency_per_return` counts local poloidal turns per
-return to that chart. `iota_sl` is its phase slope per computational toroidal
-turn. `global_iota` and `rational_iota` come from flux-surface classification.
+The profile can include [straight-angle coordinates](INPUTS.md#straight-angles).
+Each [plane NPZ](IO_ARCHITECTURE.md#straight-angle-files) stores Fourier
+coefficients for `(R−R0, Z)` in metres in the order
+`[1, cos(θ), …, cos(Mθ), sin(θ), …, sin(Mθ)]`. `return_offset` identifies
+the chart within the stored toroidal interval. Island charts may permute
+across its seam. `global_iota` and `rational_iota` come from flux-surface
+classification.
 
 For a new exponent on an existing gridded profile, call
 `illiad.flux.shape_profile(psi_norm_grid, alpha)`. The function returns a new
@@ -200,23 +189,11 @@ results = illiad.boris("input_files/v2_ion_transport.example.json")
 completed fieldsolver, magnetic and profile ancestors. `rerun=True` in Python corresponds
 to `--rerun`. The return value is the published transport results dictionary.
 
-`SAMPLING.POLOIDAL_ANGLE` defaults to `"geometric"`. Use `"straight"` to space
-emitters uniformly in straight-line poloidal angle on the existing launch
-contour. The parent profile must supply an accepted single-loop chart for
-`LAUNCH_SURFACE_INDEX` on every requested emitter plane. Use matching profile
-and emitter planes, for example by setting both `NPHI` values to the same count.
-
-The resolver stores the profile LCFS in `FLUX.LCFS_INDEX`. Omitting
-`SAMPLING.LAUNCH_SURFACE_INDEX` or setting it to `null` selects that LCFS for
-ion initialization. To reuse the profile and its electric field with a different
-emitter geometry, supply a zero-based Poincaré surface index from the magnetic
-manifest's `results.AVAILABLE_SURFACE_INDICES`. The returned results record
-`SELECTED_LCFS_INDEX` and the effective `LAUNCH_SURFACE_INDEX`.
-
-Each launch plane uses the flux Fourier fitter with the profile's fitting settings
-and the selected row's own local center. Signed shell offsets follow the local
-radial rays. The analytical outward normal supplies the emission direction when
-the electric field is zero or invalid.
+For `SAMPLING.POLOIDAL_ANGLE="straight"`, align the reconstruction,
+emitter and tracking counts as shown in [matching the grids](INPUTS.md#matching-the-grids).
+The results record `SELECTED_LCFS_INDEX` and `LAUNCH_SURFACE_INDEX`
+separately. See [emitter geometry](IO_ARCHITECTURE.md#ion-transport) for
+the local contour, offsets and direction convention.
 
 The workflow prepares the emitter-major initial conditions and publishes numerical arrays,
 plots and a log. `Boris.integrate` advances prepared ions with native Warp grids
@@ -289,6 +266,8 @@ ax.figure.colorbar(scatter, ax=ax, label="Energy (eV)")
 
 ## Trajectory visualization
 
+[Installation options](INSTALLATION.md#optional-packages) · [Script arguments](../misc_scripts/README.md#trajectories)
+
 `illiad.visualization.animate_ions` uses fastplotlib for interactive 3D ion
 playback and PNG/MP4 export. Pass `StagePaths` for one completed v2 transport
 run. Visualization reads the recorded stage products and writes media only
@@ -299,8 +278,8 @@ from illiad.stages import StagePaths
 from illiad.visualization import animate_ions
 
 run = StagePaths("HIDRA", "standard", "EXAMPLE_BFIELD", "EXAMPLE_PROFILE", "typ-001")
-animate_ions(run, particle_ids=[0, 4, 12], color="energy")
-animate_ions(run, frame=8, resolution=(1920, 1080), output="IonTracePreview.png")
+animate_ions(run, max_particles=3, color="energy")
+animate_ions(run, frame=0, resolution=(1920, 1080), output="IonTracePreview.png")
 animate_ions(run, history="path", frame_stride=2, fps=60, output="IonTraceAnim.mp4")
 ```
 
@@ -312,8 +291,9 @@ animate_ions(run, history="path", frame_stride=2, fps=60, output="IonTraceAnim.m
   and simulated counts along with the history mode.
 - Seek with the slider, step in either direction or jump to the ends. Drag
   to orbit and scroll to zoom. Play, pause, loop and adjust playback FPS
-  in the window. In a script the call returns `None` when the window
-  closes. Within an existing Qt application it returns a `QWidget` to retain.
+  in the window. The default rate is 30 FPS. In a script the call returns
+  `None` when the window closes. Within an existing Qt application it
+  returns a `QWidget` to retain.
 - Use `history="trail"` for fading points, `history="path"` for connected
   paths or `history="none"` for current markers alone. The default
   `history_length=24` is measured in saved levels. The viewer reports
@@ -339,7 +319,7 @@ animate_ions(run, history="path", frame_stride=2, fps=60, output="IonTraceAnim.m
   original particle IDs, or `"speed"` (km/s) or `"energy"` (eV) for scalar
   colors from the stored velocity and resolved mass. Scalar `cmap` accepts
   registered Matplotlib names, colormap objects, and the alias `"UIUC"`.
-  The default `"plasma"` string uses the O3 0.20–1.00 colormap segment.
+  The default `"plasma"` string uses the 0.20–1.00 colormap segment.
   Other names and all colormap objects use their full range. The scalar
   limits stay fixed across frames. The automatic limits are the minimum
   and maximum across the selected valid saved samples, including the
