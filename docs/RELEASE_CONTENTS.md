@@ -60,5 +60,5 @@ a documented download step.
 
 A scientific result should retain the ILLIAD version, configuration inputs,
 dependency environment, and provenance for separately distributed data.
-The alpha Git tag is `v2.0.0-alpha.1` and the Python package version is
-`2.0.0a1`.
+The beta Git tag is `v2.0.0-beta.1` and the Python package version is
+`2.0.0b1`.

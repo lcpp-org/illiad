@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from .workflows.poincare import run_poincare as poincare
     from .workflows.transport import run_ion_transport as boris
 
-__version__ = "2.0.0a1"
+__version__ = "2.0.0b1"
 
 __all__ = ["__version__", "fieldsolve", "poincare", "flux_profile", "boris"]
 
